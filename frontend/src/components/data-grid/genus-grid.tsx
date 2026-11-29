@@ -41,6 +41,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, Lock, Redo2, Replace, Rows3, Trash2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,6 +57,9 @@ import { diffGridRows, previewValue, type CellDiff, type GenusGridRow } from "./
 import { defaultFillMode, fillValues, formatSheetNumber, parseSheetNumber, type FillMode } from "./fill-series";
 import { SheetHScrollbar, SheetVScrollbar, SHEET_BAR_SIZE } from "./sheet-scrollbars";
 import { ScrollGuard } from "./scroll-guard";
+import { EditSessionGuard, PENDING_GRACE_MS, relocateActiveRow, sameIdOrder } from "./edit-session";
+import { classifyKey } from "./keyboard";
+import { jumpToEdge, movingCorner } from "./selection";
 import { useSheetGestures, type FillPlan, type SheetRange } from "./sheet-gestures";
 import { DRAFT_PREFIX, applyPastedToDrafts, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
 
@@ -299,6 +303,47 @@ export const normalizeBoolText = (v: unknown): string => {
   return isTrueText(t) ? "TRUE" : isFalseText(t) ? "FALSE" : t;
 };
 
+/**
+ * Cómo se abrió la edición de la celda (la fija el manejador de teclado/mouse de la grilla justo antes de que el motor la
+ * abra): escribir sobre la celda REEMPLAZA el contenido (el motor deja el texto seleccionado), mientras que F2 / Enter /
+ * doble clic editan lo que ya hay con el cursor al final, como Google Sheets.
+ */
+const editTrigger: { mode: "type" | "edit"; at: number } = { mode: "type", at: 0 };
+const EDIT_TRIGGER_TTL_MS = 1000;
+
+/** Cambia el valor de un <input> de forma que React lo registre como escrito por el usuario. */
+function setNativeInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+type CellComponent = Column<GenusGridRow, unknown, string>["component"];
+/**
+ * Un componente de celda ESTABLE por grilla y columna: si el padre recrea `columns` en cada recarga, React no ve un tipo
+ * de componente nuevo (que desmontaría todas las celdas, incluida la que se está editando) sino el mismo.
+ */
+const cellComponentCache = new WeakMap<object, Map<string, CellComponent>>();
+function stableCellComponent(
+  ctxKey: object,
+  colKey: string,
+  kind: "text" | "number" | "date" | "bool",
+  make: () => CellComponent
+): CellComponent {
+  let byCol = cellComponentCache.get(ctxKey);
+  if (!byCol) {
+    byCol = new Map();
+    cellComponentCache.set(ctxKey, byCol);
+  }
+  const id = `${colKey}\u0000${kind}`;
+  let comp = byCol.get(id);
+  if (!comp) {
+    comp = make();
+    byCol.set(id, comp);
+  }
+  return comp;
+}
+
 /** Celda: texto del motor + bloqueo visual/funcional si el registro/columna está protegido. */
 function GenusCell({
   base,
@@ -322,6 +367,17 @@ function GenusCell({
     const input = wrapRef.current?.querySelector("input");
     if (input) input.inputMode = kind === "number" ? "decimal" : kind === "date" ? "numeric" : "text";
   }, [kind]);
+
+  // F2 / Enter / doble clic: se edita lo que ya hay, con el cursor al final (el motor deja todo seleccionado para que escribir reemplace).
+  useLayoutEffect(() => {
+    if (!focus || reason || kind === "bool") return;
+    if (editTrigger.mode !== "edit" || Date.now() - editTrigger.at > EDIT_TRIGGER_TTL_MS) return;
+    const input = wrapRef.current?.querySelector("input");
+    if (input) {
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    }
+  }, [focus, reason, kind]);
 
   // Enter/escribir sobre una celda protegida: se cancela la edición y se avisa el motivo.
   useEffect(() => {
@@ -537,6 +593,14 @@ export function GenusGrid<T>({
 }: GenusGridProps<T>) {
   const [reasonText, setReasonText] = useState("");
   const gridRef = useRef<DataSheetGridRef>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  /** Guardia de la edición en curso: una recarga del servidor no puede mover/pisar la celda que se está escribiendo. */
+  const [editGuard] = useState(() => new EditSessionGuard());
+  /** Filas «sostenidas» mientras se edita: si la recarga cambia la estructura (altas/bajas/orden) la edición sigue sobre su registro. */
+  const [heldRows, setHeldRows] = useState<GenusGridRow[] | null>(null);
+  /** Registro (id) de la celda activa: tras una recarga que mueve filas la selección lo sigue. */
+  const activeIdRef = useRef<string | null>(null);
+  const syntheticKey = useRef(false);
   /** La hoja solo se mueve cuando la mueve el usuario: durante guardados/recargas se revierte cualquier salto ajeno. */
   const guardRef = useRef<ScrollGuard | null>(null);
   // Cambios pendientes de una sesión anterior (se cortó la conexión o se recargó): vuelven a la barra roja para reintentar.
@@ -647,10 +711,17 @@ export function GenusGrid<T>({
       ),
     [rows, columns, overlay, rowId, rowVersion, canEdit, readOnlyReason, draftRows, drafts]
   );
-  const gridRowsRef = useRef(gridRows);
+  // Si hay una edición en curso y la recarga cambió la estructura de la hoja, el motor sigue viendo las filas de antes.
+  const displayRows = useMemo(
+    () => (heldRows && !sameIdOrder(heldRows, gridRows) ? heldRows : gridRows),
+    [heldRows, gridRows]
+  );
+  const gridRowsRef = useRef(displayRows);
 
   // ---- avisos de celdas protegidas tocadas (pegar / suprimir / editar) ----
   const ctx = useRef<CellCtx>({ noteSkip: () => {}, noteTouch: () => {} });
+  /** Clave (estable) de los componentes de celda de ESTA grilla (ver stableCellComponent). */
+  const [cellCacheKey] = useState(() => ({}));
   const flushSkips = useCallback(() => {
     if (skipTimer.current) clearTimeout(skipTimer.current);
     skipTimer.current = null;
@@ -661,7 +732,7 @@ export function GenusGrid<T>({
   // Refs sincronizados tras cada render (los handlers del motor leen siempre lo último).
   useLayoutEffect(() => {
     rowByIdRef.current = rowById;
-    gridRowsRef.current = gridRows;
+    gridRowsRef.current = displayRows;
     draftsRef.current = drafts;
   });
   useLayoutEffect(() => {
@@ -713,9 +784,15 @@ export function GenusGrid<T>({
         disableKeys: false,
         disabled: false,
         columnData: undefined,
-        component: ((props: CellProps<GenusGridRow, unknown>) => (
-          <GenusCell {...props} base={base} colKey={col.key} kind={kind} ctx={ctx} />
-        )) as Column<GenusGridRow, unknown, string>["component"],
+        component: stableCellComponent(
+          cellCacheKey,
+          col.key,
+          kind,
+          () =>
+            ((props: CellProps<GenusGridRow, unknown>) => (
+              <GenusCell {...props} base={base} colKey={col.key} kind={kind} ctx={ctx} />
+            )) as CellComponent
+        ),
         copyValue: ({ rowData }) => (kind === "bool" ? (isTrueText(rowData[col.key]) ? "TRUE" : "FALSE") : String(rowData[col.key] ?? "")),
         deleteValue: ({ rowData }) => {
           const reason = rowData.__prot[col.key];
@@ -749,7 +826,7 @@ export function GenusGrid<T>({
         },
       };
     });
-  }, [columns, rowLabel]);
+  }, [columns, rowLabel, cellCacheKey]);
 
   const stickyRight = useMemo(
     () =>
@@ -1446,6 +1523,184 @@ export function GenusGrid<T>({
     }
   };
 
+  // ---- teclado y mouse «como Google Sheets» (edición directa, navegación y selección) ----
+  // El motor deja el foco en <body> mientras hay una celda seleccionada, así que las teclas se interceptan en el documento
+  // (fase de captura, antes que el motor) y SOLO cuando esta grilla tiene una celda activa y el foco no está en otro campo.
+  const pointerKind = useRef<string>("mouse");
+  useEffect(() => {
+    const isEditingNow = () => {
+      const el = document.activeElement;
+      return !!el && el.tagName === "INPUT" && el.classList.contains("dsg-input") && !!rootRef.current?.contains(el);
+    };
+    const isProtectedAt = (row: number, col: number) => {
+      const key = columnKeys[col];
+      const r = gridRowsRef.current[row];
+      return !r || !key || Boolean(r.__prot[key]);
+    };
+    const holdForEdit = (cell: { row: number; col: number }, mode: "type" | "edit") => {
+      if (columns[cell.col]?.kind === "bool" || isProtectedAt(cell.row, cell.col)) return;
+      editTrigger.mode = mode;
+      editTrigger.at = Date.now();
+      if (isEditingNow()) editGuard.confirm(cell);
+      else editGuard.begin(cell, Date.now());
+      setHeldRows((h) => h ?? gridRowsRef.current);
+      // Si el motor no abre la edición (tecla sin efecto), la sesión se suelta sola.
+      window.setTimeout(() => {
+        const cur = editGuard.editingCell;
+        if (editGuard.current !== "pending") return;
+        if (isEditingNow() && cur) editGuard.confirm(cur);
+        else if (editGuard.expire(Date.now())) setHeldRows(null);
+      }, PENDING_GRACE_MS + 40);
+    };
+    /** Reenvía al motor una tecla sintética (F2 / Enter / Escape) y espera a que React termine de aplicarla. */
+    const sendToEngine = (key: "F2" | "Enter" | "Escape") => {
+      syntheticKey.current = true;
+      try {
+        flushSync(() => {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true }));
+        });
+      } finally {
+        syntheticKey.current = false;
+      }
+    };
+    const scrollIntoView = (cell: { row: number; col: number }) => {
+      const sc = rootRef.current?.querySelector<HTMLElement>(".dsg-container");
+      if (!sc) return;
+      const top = cell.row * rowHeight;
+      const bottom = top + rowHeight * 2; // + fila de encabezado fija
+      if (top < sc.scrollTop) sc.scrollTop = top;
+      else if (bottom > sc.scrollTop + sc.clientHeight) sc.scrollTop = bottom - sc.clientHeight;
+    };
+
+    let clickEditPending = false;
+    const settleClickEdit = () => {
+      if (!clickEditPending) return;
+      clickEditPending = false;
+      if (isEditingNow()) sendToEngine("Escape");
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (syntheticKey.current) return;
+      settleClickEdit();
+      const active = activeRef.current;
+      if (!active) return;
+      const target = event.target as HTMLElement | null;
+      const neutral = !target || target === document.body || target === document.documentElement;
+      const fromGridInput = !!target && target.classList?.contains("dsg-input") && !!rootRef.current?.contains(target);
+      if (!neutral && !fromGridInput) return; // otro campo, botón o diálogo: no es de la grilla
+      const editing = isEditingNow();
+      const sel = selectionRef.current;
+      const singleCell = !sel || (sel.min.row === sel.max.row && sel.min.col === sel.max.col);
+      const intent = classifyKey(event, { editing, singleCell });
+      switch (intent.kind) {
+        case "tab":
+          tabDir.current = intent.dir;
+          return;
+        case "begin-edit-type":
+          holdForEdit(active, "type");
+          return;
+        case "begin-edit-caret":
+          holdForEdit(active, "edit");
+          return;
+        case "backspace-edit": {
+          if (columns[active.col]?.kind === "bool" || isProtectedAt(active.row, active.col)) return; // el motor lo resuelve (aviso/casilla)
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          holdForEdit(active, "edit");
+          sendToEngine("F2");
+          const input = document.activeElement;
+          if (input instanceof HTMLInputElement && input.classList.contains("dsg-input")) setNativeInputValue(input, "");
+          return;
+        }
+        case "move-up": {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const next = { col: active.col, row: Math.max(0, active.row - 1) };
+          gridRef.current?.setActiveCell(next);
+          scrollIntoView(next);
+          return;
+        }
+        case "commit-up": {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const next = { col: active.col, row: Math.max(0, active.row - 1) };
+          sendToEngine("Enter"); // confirma (y el motor baja)…
+          gridRef.current?.setActiveCell(next); // …y se vuelve a la fila de arriba
+          scrollIntoView(next);
+          return;
+        }
+        case "jump": {
+          const rowsNow = gridRowsRef.current;
+          const isEmpty = (r: number, c: number) => {
+            const key = columnKeys[c];
+            const row = rowsNow[r];
+            if (!row || !key) return true;
+            return columnByKey.get(key)?.kind === "bool" ? !isTrueText(row[key]) : String(row[key] ?? "").trim() === "";
+          };
+          const cursor = intent.extend ? movingCorner(active, sel) : active;
+          const to = jumpToEdge(cursor, intent.dir, isEmpty, rowsNow.length, columnKeys.length);
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (intent.extend) gridRef.current?.setSelection({ min: active, max: to });
+          else gridRef.current?.setActiveCell(to);
+          scrollIntoView(to);
+          return;
+        }
+        default:
+          return;
+      }
+    };
+
+    // Un clic sobre la celda que YA está activa no abre la edición con el mouse (como Sheets): se edita con doble clic / F2 / Enter.
+    // Con el dedo sí (no hay doble clic ni F2 en el celular).
+    const onPointerDown = (event: PointerEvent) => {
+      pointerKind.current = event.pointerType || "mouse";
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      const t = event.target as HTMLElement | null;
+      if (event.button !== 0 || !t || !rootRef.current?.contains(t)) return;
+      const cellEl = t.closest<HTMLElement>(".dsg-cell");
+      if (!cellEl || cellEl.classList.contains("dsg-cell-gutter") || cellEl.classList.contains("dsg-cell-header") || cellEl.classList.contains("dsg-cell-sticky-right")) return;
+      if (event.detail >= 2) {
+        clickEditPending = false;
+        editTrigger.mode = "edit";
+        editTrigger.at = Date.now();
+        return;
+      }
+      if (pointerKind.current !== "mouse" || event.shiftKey || event.ctrlKey || event.metaKey || isEditingNow()) return;
+      const activeEl = rootRef.current.querySelector<HTMLElement>(".dsg-active-cell");
+      if (!activeEl) return;
+      const a = activeEl.getBoundingClientRect();
+      const c = cellEl.getBoundingClientRect();
+      if (Math.abs(a.left - c.left) > 3 || Math.abs(a.top - c.top) > 3) return;
+      // el motor está por abrir la edición por este clic: se revierte apenas la abre (o antes de la próxima tecla)
+      clickEditPending = true;
+      window.setTimeout(settleClickEdit, 0);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("mousedown", onMouseDown, true);
+    };
+  }, [columnKeys, columnByKey, columns, editGuard, rowHeight]);
+
+  // Tras una recarga que MOVIÓ filas (altas/bajas/orden), la celda activa sigue sobre el mismo registro (no salta a otro).
+  // Solo actúa si cambió el ORDEN: con las mismas filas no hay nada que corregir (y evita pelear con una navegación en curso).
+  const prevRowsRef = useRef(displayRows);
+  useLayoutEffect(() => {
+    const prev = prevRowsRef.current;
+    prevRowsRef.current = displayRows;
+    if (sameIdOrder(prev, displayRows)) return;
+    const a = activeRef.current;
+    if (!a) return;
+    const el = document.activeElement;
+    if (el instanceof HTMLInputElement && el.classList.contains("dsg-input") && rootRef.current?.contains(el)) return; // editando: lo sostiene la guardia
+    const idx = relocateActiveRow(displayRows, a.row, activeIdRef.current);
+    if (idx != null) gridRef.current?.setActiveCell({ col: a.col, row: idx });
+  }, [displayRows]);
+
   // ---- buscar y reemplazar (solo celdas editables de registros reales; las calculadas/protegidas no se tocan) ----
   const findMatches = useMemo(() => {
     const needle = findText;
@@ -1761,7 +2016,7 @@ export function GenusGrid<T>({
     wrapRef,
     gridRef,
     rowHeight,
-    rowCount: gridRows.length,
+    rowCount: displayRows.length,
     colCount: columns.length,
     selectionRef,
     canFill: sheet && canEdit,
@@ -1796,7 +2051,7 @@ export function GenusGrid<T>({
       // Si cambian las columnas (otra pestaña/semana) el motor se remonta: sus encabezados no se actualizan en caliente.
       key={columns.map((c) => `${c.key}:${c.title}:${c.fixedWidth ? c.basis : ""}`).join("|")}
       ref={gridRef}
-      value={gridRows}
+      value={displayRows}
       onChange={(next) => handleChange(next)}
       columns={gridColumns}
       rowKey="__id"
@@ -1823,8 +2078,15 @@ export function GenusGrid<T>({
           : undefined
       }
       onSelectionChange={({ selection }) => describeSelection(selection)}
+      onFocus={({ cell }) => {
+        if (cell) editGuard.confirm({ row: cell.row, col: cell.col });
+      }}
+      onBlur={({ cell }) => {
+        if (editGuard.end(cell ? { row: cell.row, col: cell.col } : null)) setHeldRows(null);
+      }}
       onActiveCellChange={(arg) => {
         activeRef.current = arg.cell ? { col: arg.cell.col, row: arg.cell.row } : null;
+        activeIdRef.current = arg.cell ? (gridRowsRef.current[arg.cell.row]?.__id ?? null) : null;
         if (arg.cell) lastRangeRef.current = { min: { col: arg.cell.col, row: arg.cell.row }, max: { col: arg.cell.col, row: arg.cell.row } };
         if (!arg.cell) syncSelection(null);
         else if (!selectionRef.current || (selectionRef.current.min.row === selectionRef.current.max.row && selectionRef.current.min.col === selectionRef.current.max.col)) syncSelection(null);
@@ -1836,6 +2098,7 @@ export function GenusGrid<T>({
 
   return (
     <div
+      ref={rootRef}
       className="space-y-2"
       data-testid={testId}
       onKeyDownCapture={onKeyDownCapture}
