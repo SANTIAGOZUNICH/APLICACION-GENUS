@@ -31,6 +31,8 @@ jobs:
       # Tipos de PRODUCCIÓN (tsconfig.ci.json excluye los *.test.ts[x]). `tsc` con el tsconfig completo hoy arrastra
       # errores de tipos previos solo en archivos de prueba, por eso no se usa acá.
       - run: npx tsc --noEmit -p tsconfig.ci.json
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       - run: npx vitest run
       # `npm run lint` NO se ejecuta: el baseline del repo tiene errores/advertencias previos (ver frontend/AGENTS.md).
       # Sumarlo cuando el baseline quede limpio. Tampoco corre `next build` ni E2E con Postgres.
