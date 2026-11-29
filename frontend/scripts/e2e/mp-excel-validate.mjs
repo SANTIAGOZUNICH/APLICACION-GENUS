@@ -250,8 +250,9 @@ try {
     await mp.screenshot({ path: `${OUT}/05-vista-previa-relleno.png` });
     await mp.mouse.up();
   }
-  check("1 → arrastrar hacia abajo = 2, 3, 4, 5, 6 (serie)", await waitDb(async () => {
-    for (let i = 1; i <= 5; i++) if (Number((await compraBy(`${TAG} Compra ${String(i).padStart(2, "0")}`))?.cantidad) !== i + 1) return false;
+  // Como Google Sheets (PR 2): UN solo número se copia; la serie necesita dos o más (o Ctrl al soltar / «Rellenar en orden numérico»).
+  check("1 → arrastrar hacia abajo = 1, 1, 1, 1, 1 (un solo número se copia, como Google Sheets)", await waitDb(async () => {
+    for (let i = 1; i <= 5; i++) if (Number((await compraBy(`${TAG} Compra ${String(i).padStart(2, "0")}`))?.cantidad) !== 1) return false;
     return true;
   }));
   check("el relleno se guardó en la base sin ventanas", await noDialog(mp));
@@ -310,7 +311,7 @@ try {
   }
   check("autoscroll: arrastrar al borde inferior rellena más allá de las filas visibles", await waitDb(async () => {
     const last = await compraBy(`${TAG} Compra 13`);
-    return Number(last?.cantidad) > 100;
+    return Number(last?.cantidad) === 100; // un solo número se copia (Sheets): llegó hasta abajo
   }));
   await mp.screenshot({ path: `${OUT}/06-autoscroll.png` });
 
@@ -353,8 +354,8 @@ try {
   check("tablet: durante el arrastre con el dedo se ve la vista previa del rango", await tp.locator(`[data-testid=${GC}-fill-preview]`).isVisible());
   await tp.screenshot({ path: `${OUT}/09-tablet-arrastre.png` });
   await touch("touchEnd", 0, 0);
-  check("tablet: arrastrar con el dedo completa y guarda la serie (7 → 8, 9, 10, 11) en las filas siguientes", await waitDb(async () => {
-    for (let i = 1; i <= 4; i++) if (Number((await compraBy(`${TAG} Compra ${String(i).padStart(2, "0")}`))?.cantidad) !== 7 + i) return false;
+  check("tablet: arrastrar con el dedo completa y guarda la copia (7 → 7, 7, 7, 7; un solo número se copia) en las filas siguientes", await waitDb(async () => {
+    for (let i = 1; i <= 4; i++) if (Number((await compraBy(`${TAG} Compra ${String(i).padStart(2, "0")}`))?.cantidad) !== 7) return false;
     return true;
   }));
   await tab.ctx.close();

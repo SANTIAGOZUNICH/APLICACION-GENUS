@@ -109,6 +109,11 @@ export interface OperationalTableColumn<T> {
     noFill?: string;
     /** Con `noFill`: el relleno arrastrando escribe igual, pero pide confirmación y motivo (mueve stock). */
     fillWithReason?: boolean;
+    /**
+     * Columna cuyo valor asigna el SERVIDOR (ID único, correlativo, código generado): queda protegida con este motivo y
+     * nunca se pisa al pegar, rellenar arrastrando, cortar ni borrar.
+     */
+    serverManaged?: string;
   };
   /**
    * Por qué esta columna NO se edita en la planilla (p. ej. «TOTAL = bultos × cantidad: se calcula»). Se muestra en
@@ -431,6 +436,7 @@ function ExcelView<T>({
         sensitive: c.edit?.sensitive,
         noFill: c.edit ? c.edit.noFill : c.readOnlyReason ?? "Columna de solo lectura.",
         fillWithReason: c.edit?.fillWithReason,
+        serverManaged: c.edit?.serverManaged,
         getValue: (row: T) => textOf(c, row),
         protection: (row: T) => (c.edit ? (c.edit.protection?.(row) ?? null) : (c.readOnlyReason ?? "Columna de solo lectura.")),
         validate: c.edit?.validate,

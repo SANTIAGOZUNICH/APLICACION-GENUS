@@ -65,6 +65,8 @@ export function setWorkItemCellStoreForTests(s: WorkItemCellStore | null): void 
   storeOverride = s;
 }
 
+/** Campos de planificación que comparten una sola llamada canónica por trabajo (ver `updateWorkItemPlanningDurable`). */
+const PLANNING_FIELDS: ReadonlySet<string> = new Set(["client", "product", "plannedQuantity", "unit", "plannedDate", "deliveryDate", "notes"]);
 const nativeOf = (id: string) => id.slice("native:".length);
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
@@ -117,20 +119,55 @@ async function applyWorkItemCellChangesImpl(
     return { results, ok: false };
   }
 
-  // 2) Persistencia: una llamada canónica por celda, encadenando la versión por trabajo.
+  // 1b) Concurrencia ANTES de escribir (todo-o-nada ante versiones viejas): si algún trabajo cambió desde que el
+  // usuario lo cargó, no se guarda NINGUNA celda del lote y cada celda de ese trabajo informa el conflicto.
+  const stale = new Set<string>();
+  for (const p of plan) {
+    if (p.change.expectedVersion !== undefined && p.item.version !== undefined && p.change.expectedVersion !== p.item.version) stale.add(p.change.id);
+  }
+  if (stale.size > 0) {
+    for (const p of plan) {
+      results[p.index] = stale.has(p.change.id)
+        ? { index: p.index, ok: false, code: "CONFLICT", message: "Este trabajo fue modificado mientras lo estabas editando (conflicto de versión) — actualizá y revisá antes de guardar." }
+        : { index: p.index, ok: false, code: "INVALID", message: "No se guardó: otro trabajo del mismo lote tuvo un conflicto de versión." };
+    }
+    return { results, ok: false };
+  }
+
+  // 2) Persistencia: los campos de planificación de un mismo trabajo viajan en UNA llamada canónica (una versión, una
+  // auditoría por trabajo, no 5 transacciones por fila); lote/VTO, responsable y realizadas conservan su llamada propia.
   const versionOf = new Map<string, number>();
   const clientVersion = new Map<string, number>();
-  for (const p of plan) {
-    const key = p.change.id;
-    if (!clientVersion.has(key)) clientVersion.set(key, p.change.expectedVersion);
+  const by = actor.displayName || actor.email;
+  const expectedFor = (key: string, change: WorkItemCellChange) => {
+    if (!clientVersion.has(key)) clientVersion.set(key, change.expectedVersion);
     // Edición encadenada sobre nuestra propia versión SOLO si el cliente partía de la misma versión original.
-    const expected =
-      versionOf.has(key) && p.change.expectedVersion === clientVersion.get(key) ? versionOf.get(key)! : p.change.expectedVersion;
-    const by = actor.displayName || actor.email;
-    try {
-      const row =
-        p.change.field === "finishedQty"
-          ? await store.correctFinishedQty(nativeOf(key), {
+    return versionOf.has(key) && change.expectedVersion === clientVersion.get(key) ? versionOf.get(key)! : change.expectedVersion;
+  };
+  const planningGroups = new Map<string, typeof plan>();
+  const single: typeof plan = [];
+  for (const p of plan) {
+    if (PLANNING_FIELDS.has(p.change.field)) planningGroups.set(p.change.id, [...(planningGroups.get(p.change.id) ?? []), p]);
+    else single.push(p);
+  }
+  const jobs: Array<{ entries: typeof plan; run: (key: string) => Promise<{ version: number }> }> = [];
+  for (const [key, entries] of planningGroups) {
+    jobs.push({
+      entries,
+      run: async () => {
+        const input: Record<string, unknown> = { reason: entries.map((e) => e.change.reason?.trim()).find(Boolean) ?? null, updatedBy: by, updatedBySector: actor.sector, expectedVersion: expectedFor(key, entries[0]!.change) };
+        for (const e of entries) input[e.change.field] = e.value;
+        return store.updatePlanning(nativeOf(key), input as unknown as UpdateWorkItemPlanningInput);
+      },
+    });
+  }
+  for (const p of single) {
+    jobs.push({
+      entries: [p],
+      run: async (key) => {
+        const expected = expectedFor(key, p.change);
+        return p.change.field === "finishedQty"
+          ? store.correctFinishedQty(nativeOf(key), {
               finishedQty: p.value ?? "",
               expectedFinishedQty: p.change.expectedValue ?? null,
               reason: p.change.reason ?? "",
@@ -139,27 +176,28 @@ async function applyWorkItemCellChangesImpl(
               expectedVersion: expected,
             })
           : p.change.field === "assignee"
-          ? await store.updateAssignee(nativeOf(key), { assignee: p.value ?? "", reason: p.change.reason ?? null, updatedBy: by, updatedBySector: actor.sector, expectedVersion: expected })
-          : p.change.field === "packagingLote" || p.change.field === "packagingVto"
-          ? await store.updateLoteVto(nativeOf(key), {
+          ? store.updateAssignee(nativeOf(key), { assignee: p.value ?? "", reason: p.change.reason ?? null, updatedBy: by, updatedBySector: actor.sector, expectedVersion: expected })
+          : store.updateLoteVto(nativeOf(key), {
               [p.change.field]: p.value,
               reason: p.change.reason ?? "",
               updatedBy: by,
               updatedBySector: actor.sector,
               expectedVersion: expected,
-            } as UpdateLoteVtoInput)
-          : await store.updatePlanning(nativeOf(key), {
-              [p.change.field]: p.value,
-              reason: p.change.reason ?? null,
-              updatedBy: by,
-              updatedBySector: actor.sector,
-              expectedVersion: expected,
-            } as UpdateWorkItemPlanningInput);
+            } as UpdateLoteVtoInput);
+      },
+    });
+  }
+  // Se respeta el orden en que el usuario envió las celdas (por la primera celda de cada trabajo / grupo).
+  jobs.sort((a, b) => a.entries[0]!.index - b.entries[0]!.index);
+  for (const job of jobs) {
+    const key = job.entries[0]!.change.id;
+    try {
+      const row = await job.run(key);
       versionOf.set(key, row.version);
-      results[p.index] = { index: p.index, ok: true, version: row.version };
+      for (const e of job.entries) results[e.index] = { index: e.index, ok: true, version: row.version };
     } catch (err) {
       const c = classify(err);
-      results[p.index] = { index: p.index, ok: false, code: c.code, message: c.message };
+      for (const e of job.entries) results[e.index] = { index: e.index, ok: false, code: c.code, message: c.message };
     }
   }
   return { results, ok: results.every((r) => r?.ok) };

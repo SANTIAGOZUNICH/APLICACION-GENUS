@@ -55,6 +55,9 @@ import {
 import { friendlySaveError } from "@/lib/ui/friendly-error";
 import { diffGridRows, previewValue, type CellDiff, type GenusGridRow } from "./grid-changes";
 import { defaultFillMode, fillValues, formatSheetNumber, parseSheetNumber, type FillMode } from "./fill-series";
+import { isBlankMatrix, parseHtmlTable, parseTsv, serializeTsv, type Matrix } from "./clipboard-tsv";
+import { planPaste } from "./paste-plan";
+import { describeOmitted, planBatch, type BatchCell } from "./batch-plan";
 import { SheetHScrollbar, SheetVScrollbar, SHEET_BAR_SIZE } from "./sheet-scrollbars";
 import { ScrollGuard } from "./scroll-guard";
 import { EditSessionGuard, PENDING_GRACE_MS, relocateActiveRow, sameIdOrder } from "./edit-session";
@@ -90,8 +93,16 @@ export interface GenusGridColumn<T> {
   cellClassName?: (row: T) => string | undefined;
   /** Nota de trazabilidad de la celda (null = sin nota): marca visible y texto al pasar el mouse. No bloquea. */
   cellNote?: (row: T) => string | null;
-  /** Modo planilla: motivo por el que el relleno arrastrando NO escribe en esta columna (calculada, mueve stock…). */
+  /**
+   * Motivo por el que el relleno arrastrando, el pegado y el cortado NO escriben en esta columna (calculada, mueve stock…).
+   * Suprimir sigue pudiendo vaciarla (corrección persistente), como siempre.
+   */
   noFill?: string;
+  /**
+   * Columna cuyo valor lo asigna el SERVIDOR (ID único, número correlativo, código generado): la celda queda protegida
+   * con este motivo — no se escribe, ni se pega, rellena, corta o borra encima, aunque el usuario tenga permiso de edición.
+   */
+  serverManaged?: string;
   /**
    * Con `noFill`: el relleno arrastrando SÍ escribe en esta columna, pero pasa por la confirmación con motivo (mueve
    * stock). Borrar (Delete) sigue bloqueado. Sin esto una serie 1, 2 → 3, 4… sobre kg se descartaba sin explicación.
@@ -268,12 +279,16 @@ interface PreviewState {
   skipped: { rowLabel: string; columnTitle: string; reason: string }[];
   /** Aviso (existencias reales) que se muestra en la confirmación conjunta. */
   stockNote?: string;
+  /** Avisos del pegado/relleno (celdas calculadas omitidas, filas que no entraron…). */
+  notes?: string[];
 }
 
 interface FailedBatch {
   id: number;
   changes: GenusGridCellChange[];
   message: string;
+  /** Celdas rechazadas con su motivo (para mostrar el detalle de un pegado/relleno grande). */
+  details?: { label: string; message: string }[];
 }
 
 interface CellCtx {
@@ -290,6 +305,8 @@ function makeDraftId(): string {
   });
 }
 
+/** Celdas que el servidor rechazó solo porque OTRA celda del mismo lote falló (el lote es todo-o-nada). */
+const COLLATERAL_RE = /otra celda del mismo|otro trabajo del mismo|no se guard[óo]: .*mismo (pegado|lote)/i;
 const cellKey = (rowId: string, columnKey: string) => `${rowId}\u0000${columnKey}`;
 /** Celdas por solicitud al guardar (el servidor acepta hasta 1000). */
 const COMMIT_CHUNK = 400;
@@ -668,6 +685,8 @@ export function GenusGrid<T>({
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const batchSeq = useRef(restored.reduce((m, b) => Math.max(m, b.id), 0));
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Valores recién enviados por celda: el motor puede «devolver» el mismo valor al soltar el foco (eco) y no debe guardarse dos veces. */
+  const recentSent = useRef(new Map<string, { value: string; at: number }>());
   const skips = useRef<{ rowLabel: string; columnTitle: string; reason: string }[]>([]);
   const skipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -688,7 +707,7 @@ export function GenusGrid<T>({
           if (col.cellClassName) out.__cls![col.key] = col.cellClassName(row);
           const ov = overlay[cellKey(id, col.key)];
           out[col.key] = ov ? ov.value : col.getValue(row);
-          out.__prot[col.key] = canEdit ? (col.protection?.(row) ?? null) : (readOnlyReason ?? "Tu sector no puede editar esta tabla.");
+          out.__prot[col.key] = canEdit ? (col.serverManaged ?? col.protection?.(row) ?? null) : (readOnlyReason ?? "Tu sector no puede editar esta tabla.");
           if (ov) out.__st[col.key] = ov.status;
         }
         return out;
@@ -870,6 +889,10 @@ export function GenusGrid<T>({
       setNotice(null);
       setSaveState("saving");
       guardRef.current?.lock(3000);
+      {
+        const at = Date.now();
+        for (const c of changes) recentSent.current.set(cellKey(c.rowId, c.columnKey), { value: c.newValue.trim(), at });
+      }
       if (!opts.keepRedo) {
         redoStack.current = [];
         setRedoDepth(0);
@@ -951,11 +974,16 @@ export function GenusGrid<T>({
           markSaved(savedChanges.length);
         }
         if (!result.ok) {
-          const message = friendlySaveError({ message: result.failures?.[0]?.message ?? result.message ?? "" }, "No se pudo guardar.");
+          // Detalle por celda rechazada: primero los motivos propios, al final las celdas arrastradas por otra rechazada del mismo lote.
+          const msgByCell = new Map((result.failures ?? []).map((f) => [cellKey(f.rowId, f.columnKey), f.message] as const));
+          const details = failedChanges
+            .map((c) => ({ label: `${c.rowLabel} · ${c.columnTitle}`, message: friendlySaveError({ message: msgByCell.get(cellKey(c.rowId, c.columnKey)) ?? result.message ?? "" }, "No se pudo guardar.") }))
+            .sort((a, b) => Number(COLLATERAL_RE.test(a.message)) - Number(COLLATERAL_RE.test(b.message)));
+          const message = details.find((d) => !COLLATERAL_RE.test(d.message))?.message ?? friendlySaveError({ message: result.failures?.[0]?.message ?? result.message ?? "" }, "No se pudo guardar.");
           setSaveState("error");
           setFailed((prev) => {
             const id = opts.retryOf ?? ++batchSeq.current;
-            const entry = { id, changes: failedChanges, message };
+            const entry = { id, changes: failedChanges, message, details: details.length > 1 ? details.slice(0, 200) : undefined };
             return prev.some((b) => b.id === id) ? prev.map((b) => (b.id === id ? entry : b)) : [...prev, entry];
           });
         }
@@ -1212,6 +1240,7 @@ export function GenusGrid<T>({
           return;
         }
         void runCommit(changes, { useLatestVersion: true, recordUndo: true });
+        if (extraNotes.length > 0) setNotice(extraNotes.join(" · "));
         return;
       }
       // Una sola celda que solo necesita motivo: se pide en la misma planilla (Enter guarda, Escape cancela).
@@ -1221,19 +1250,47 @@ export function GenusGrid<T>({
         return;
       }
       setReasonText("");
-      setPreview({ changes, invalid, skipped, reasonPrompt });
+      setPreview({ changes, invalid, skipped, reasonPrompt, notes: extraNotes.length ? extraNotes : undefined });
     },
     [columnByKey, rowLabel, rowVersion, runCommit, reasonRequired, reasonInline, previewThreshold, sheet]
   );
 
   const handleChange = useCallback(
     (next: GenusGridRow[]) => {
-      const diffs = diffGridRows(gridRowsRef.current, next, columnKeys);
+      const nowMs = Date.now();
+      const diffs = diffGridRows(gridRowsRef.current, next, columnKeys).filter((d) => {
+        const sent = recentSent.current.get(cellKey(d.rowId, d.columnKey));
+        return !(sent && sent.value === d.newValue.trim() && nowMs - sent.at < 2000);
+      });
       const skipped = flushSkips();
       setFillChip(null);
       processDiffs(diffs, skipped);
     },
     [columnKeys, flushSkips, processDiffs]
+  );
+
+  // ---- celda → información para planificar un lote (pegar / cortar / rellenar / borrar un rango) ----
+  const cellInfoAt = useCallback(
+    (r: number, c: number): BatchCell | null => {
+      const row = gridRowsRef.current[r];
+      const key = columnKeys[c];
+      const col = key ? columnByKey.get(key) : undefined;
+      if (!row || !key || !col) return null;
+      const source = rowByIdRef.current.get(row.__id);
+      const kind = col.kind ?? "text";
+      const raw = String(row[key] ?? "");
+      return {
+        rowId: row.__id,
+        rowLabel: source ? rowLabel(source) : isDraftRowId(row.__id) ? "Fila nueva" : row.__id,
+        columnKey: key,
+        columnTitle: col.title,
+        kind,
+        current: kind === "bool" ? (isTrueText(raw) ? "TRUE" : "FALSE") : raw,
+        protectedReason: row.__prot[key] ?? null,
+        noFill: col.noFill && !col.fillWithReason ? col.noFill : null,
+      };
+    },
+    [columnKeys, columnByKey, rowLabel]
   );
 
   // ---- relleno arrastrando (controlador de la esquina de la selección) ----
@@ -1245,12 +1302,12 @@ export function GenusGrid<T>({
       const rowsSrc = rowsNow.slice(source.min.row, source.max.row + 1);
       if (rowsSrc.length === 0 || srcColKeys.length === 0) return;
       const sourceIds = rowsSrc.map((r) => r.__id);
-      const candidates: Array<{ row: number; key: string; value: string }> = [];
+      const candidates: Array<{ row: number; col: number; value: string }> = [];
       let usedMode: FillMode = "copy";
       const kindOf = (key: string): "text" | "number" | "date" => { const k = columnByKey.get(key)?.kind ?? "text"; return k === "bool" ? "text" : k; };
       if (plan.axis === "v") {
         const count = plan.target.max.row - plan.target.min.row + 1;
-        for (const key of srcColKeys) {
+        srcColKeys.forEach((key, i) => {
           const srcVals = rowsSrc.map((r) => String(r[key] ?? ""));
           const base = defaultFillMode(srcVals, kindOf(key));
           const mode: FillMode = forceMode ?? (plan.invert ? (base === "series" ? "copy" : "series") : base);
@@ -1258,9 +1315,9 @@ export function GenusGrid<T>({
           const vals = fillValues(srcVals, count, plan.direction, mode, kindOf(key));
           vals.forEach((value, k) => {
             const row = plan.direction === 1 ? source.max.row + 1 + k : source.min.row - 1 - k;
-            candidates.push({ row, key, value });
+            candidates.push({ row, col: source.min.col + i, value });
           });
-        }
+        });
       } else {
         const count = plan.target.max.col - plan.target.min.col + 1;
         const kinds = new Set(srcColKeys.map(kindOf));
@@ -1273,40 +1330,31 @@ export function GenusGrid<T>({
           const vals = fillValues(srcVals, count, plan.direction, mode, kind);
           vals.forEach((value, k) => {
             const colIdx = plan.direction === 1 ? source.max.col + 1 + k : source.min.col - 1 - k;
-            const key = columnKeys[colIdx];
-            if (key) candidates.push({ row: source.min.row + i, key, value });
+            if (columnKeys[colIdx]) candidates.push({ row: source.min.row + i, col: colIdx, value });
           });
         });
       }
-      const diffs: CellDiff[] = [];
-      const skipped: PreviewState["skipped"] = [];
-      let omitted = 0;
-      for (const cand of candidates) {
-        const row = rowsNow[cand.row];
-        const col = columnByKey.get(cand.key);
-        if (!row || !col) continue;
-        const current = String(row[cand.key] ?? "");
-        if (current.trim() === cand.value.trim()) continue;
-        const prot = row.__prot[cand.key];
-        if (prot) {
-          skipped.push({ rowLabel: row.__id, columnTitle: col.title, reason: prot });
-          continue;
+      // Lo que mueve stock con motivo propio no se rellena arrastrando (se edita la celda con su motivo).
+      let stockOmitted = 0;
+      const writes = candidates.filter((cand) => {
+        const info = cellInfoAt(cand.row, cand.col);
+        if (!info || info.protectedReason || info.current.trim() === cand.value.trim()) return true; // lo resuelve planBatch
+        const col = columnByKey.get(info.columnKey);
+        const probe: GenusGridCellChange = { rowId: info.rowId, columnKey: info.columnKey, columnTitle: info.columnTitle, rowLabel: info.rowLabel, oldValue: info.current, newValue: cand.value, rowVersion: "" };
+        if (!info.noFill && reasonRequired?.([probe]) && !col?.fillWithReason) {
+          stockOmitted += 1;
+          return false;
         }
-        if (col.noFill && !col.fillWithReason) {
-          omitted += 1;
-          continue;
-        }
-        const probe: GenusGridCellChange = { rowId: row.__id, columnKey: cand.key, columnTitle: col.title, rowLabel: row.__id, oldValue: current, newValue: cand.value, rowVersion: row.__version };
-        if (reasonRequired?.([probe]) && !col.fillWithReason) {
-          omitted += 1; // mueve stock: no se rellena arrastrando (se edita la celda con su motivo)
-          continue;
-        }
-        diffs.push({ rowId: row.__id, columnKey: cand.key, oldValue: current, newValue: cand.value });
-      }
+        return true;
+      });
+      const batch = planBatch(writes, cellInfoAt, { coerce: false, skipNoFill: true });
       const rowsTouched = new Set(candidates.map((c) => c.row)).size;
       const notes: string[] = [];
-      if (omitted > 0) notes.push(`${omitted} celda${omitted === 1 ? "" : "s"} omitida${omitted === 1 ? "" : "s"}: columna calculada o que mueve stock (se edita con su motivo)`);
-      processDiffs(diffs, skipped, notes, FILL_AUTO_REASON);
+      const omittedNote = describeOmitted(batch.omitted);
+      if (omittedNote) notes.push(omittedNote);
+      if (stockOmitted > 0) notes.push(`${stockOmitted} celda${stockOmitted === 1 ? "" : "s"} omitida${stockOmitted === 1 ? "" : "s"}: mueve${stockOmitted === 1 ? "" : "n"} stock (se edita con su motivo)`);
+      processDiffs(batch.diffs, batch.skipped, notes, FILL_AUTO_REASON);
+      const diffs = batch.diffs;
       setFillChip({
         plan,
         mode: usedMode,
@@ -1314,7 +1362,7 @@ export function GenusGrid<T>({
         note: `${diffs.length} celda${diffs.length === 1 ? "" : "s"} en ${rowsTouched} fila${rowsTouched === 1 ? "" : "s"} visible${rowsTouched === 1 ? "" : "s"}`,
       });
     },
-    [columnKeys, columnByKey, processDiffs, reasonRequired]
+    [columnKeys, columnByKey, processDiffs, reasonRequired, cellInfoAt]
   );
 
   // ---- eliminar filas (modo planilla): sin motivo ni confirmación, con Deshacer ----
@@ -1347,6 +1395,38 @@ export function GenusGrid<T>({
       setNotice(friendlySaveError(err, "No se pudo eliminar."));
     }
   }, [rowDelete, rowLabel, markSaved]);
+
+  // Al cerrar la revisión de cambios (guardar o cancelar) la selección vuelve a donde estaba: el clic sobre el diálogo le
+  // quita el foco a la grilla (el motor suelta la celda activa), y quien pegó/rellenó/borró sigue trabajando desde ahí.
+  const hadPreviewRef = useRef(false);
+  useEffect(() => {
+    if (preview) {
+      hadPreviewRef.current = true;
+      return;
+    }
+    if (!hadPreviewRef.current) return;
+    hadPreviewRef.current = false;
+    const r = lastRangeRef.current;
+    if (!r) return;
+    const release = () => {
+      // El foco que devuelve el diálogo a un botón impediría las teclas de la grilla (solo atiende con el foco en la página).
+      const ae = document.activeElement;
+      if (ae instanceof HTMLElement && ae.tagName === "BUTTON" && !ae.closest('[role="dialog"]')) ae.blur();
+    };
+    const t = window.setTimeout(() => {
+      const g = gridRef.current;
+      if (!g) return;
+      release();
+      if (r.min.row === r.max.row && r.min.col === r.max.col) g.setActiveCell(r.min);
+      else g.setSelection({ min: r.min, max: r.max });
+    }, 60);
+    // Radix devuelve el foco al terminar la animación de cierre: se suelta otra vez después.
+    const t2 = window.setTimeout(release, 400);
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(t2);
+    };
+  }, [preview]);
 
   const MIN_INLINE_REASON = 8;
   const applyInlineReason = (text: string) => {
@@ -1761,22 +1841,148 @@ export function GenusGrid<T>({
     },
     [draftRows, canEdit, columns, minBlank, scheduleDraftSubmit]
   );
-  useEffect(() => {
-    if (!draftRows || !canEdit) return;
-    const onPaste = (e: ClipboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      // Si se está escribiendo en un campo de texto fuera de la planilla (buscador, diálogos), no se interviene.
-      if (target && target !== document.body && (target as Node) !== (document as unknown as Node) && !wrapRef.current?.contains(target) && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
-      const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (pasteTextIntoDrafts(text)) {
+
+  // ---- portapapeles: copiar / cortar / pegar rangos (TSV de Google Sheets y Excel) ----
+  // Un solo listener en el documento (fase de captura, antes que el del motor): el motor copia sin comillas, no replica un
+  // valor sobre un rango en ambas direcciones y pega celda por celda sin respetar el tipo de la columna.
+  const currentSelection = useCallback((): SheetRange | null => {
+    const sel = selectionRef.current;
+    if (sel) return sel;
+    const a = activeRef.current;
+    return a ? { min: a, max: a } : null;
+  }, []);
+  /** Texto de las celdas de un rango (lo que ve el usuario; las casillas como TRUE/FALSE). */
+  const copyMatrix = useCallback(
+    (r: SheetRange): Matrix => {
+      const out: Matrix = [];
+      for (let ri = r.min.row; ri <= r.max.row; ri += 1) {
+        const line: string[] = [];
+        for (let ci = r.min.col; ci <= r.max.col; ci += 1) line.push(cellInfoAt(ri, ci)?.current ?? "");
+        out.push(line);
+      }
+      return out;
+    },
+    [cellInfoAt]
+  );
+  /** Lo último copiado desde la grilla: permite copiar y pegar celdas vacías (el portapapeles del navegador no distingue «vacío»). */
+  const lastCopy = useRef<{ text: string; matrix: Matrix } | null>(null);
+  const writeClipboard = useCallback(
+    (matrix: Matrix, e?: ClipboardEvent) => {
+      const text = serializeTsv(matrix);
+      lastCopy.current = { text, matrix };
+      const html = `<table>${matrix.map((row) => `<tr>${row.map((c) => `<td>${c.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r?\n/g, "<br/>")}</td>`).join("")}</tr>`).join("")}</table>`;
+      if (e?.clipboardData) {
+        e.clipboardData.setData("text/plain", text);
+        e.clipboardData.setData("text/html", html);
+        return Promise.resolve(true);
+      }
+      return navigator.clipboard.writeText(text).then(() => true, () => false);
+    },
+    []
+  );
+  /** Aplica una matriz pegada sobre la selección (o la celda activa): tipos, protegidas, un solo lote. */
+  const applyPasteMatrix = useCallback(
+    (matrix: Matrix, range: SheetRange) => {
+      const rowsNow = gridRowsRef.current;
+      const plan = planPaste(matrix, range, { rows: rowsNow.length, cols: columnKeys.length });
+      if (!plan) return;
+      const batch = planBatch(plan.writes, cellInfoAt, { coerce: true, skipNoFill: true });
+      const notes: string[] = [];
+      if (plan.clippedRows > 0) notes.push(`${plan.clippedRows} fila${plan.clippedRows === 1 ? "" : "s"} del pegado no entra${plan.clippedRows === 1 ? "" : "n"} en la tabla y se omiti${plan.clippedRows === 1 ? "ó" : "eron"}`);
+      if (plan.clippedCols > 0) notes.push(`${plan.clippedCols} columna${plan.clippedCols === 1 ? "" : "s"} del pegado no entra${plan.clippedCols === 1 ? "" : "n"} en la tabla y se omiti${plan.clippedCols === 1 ? "ó" : "eron"}`);
+      const omittedNote = describeOmitted(batch.omitted);
+      if (omittedNote) notes.push(omittedNote);
+      if (batch.diffs.length === 0 && batch.skipped.length === 0 && notes.length === 0) {
+        setNotice(batch.unchanged > 0 ? "El pegado no cambia nada: las celdas ya tenían esos valores." : null);
+      }
+      setFillChip(null);
+      processDiffs(batch.diffs, batch.skipped, notes);
+      const { min, max } = plan.covered;
+      if (max.row > min.row || max.col > min.col) window.setTimeout(() => gridRef.current?.setSelection({ min, max }), 0);
+    },
+    [columnKeys, cellInfoAt, processDiffs]
+  );
+  /** Texto del portapapeles → matriz (TSV entre comillas; si no hay texto, la tabla HTML). */
+  const matrixFromClipboard = useCallback((text: string, html?: string): Matrix | null => {
+    if (lastCopy.current && lastCopy.current.text === text) return lastCopy.current.matrix;
+    if (text !== "") return parseTsv(text);
+    const fromHtml = html ? parseHtmlTable(html) : null;
+    return fromHtml && !isBlankMatrix(fromHtml) ? fromHtml : null;
+  }, []);
+  /** Pega texto (Ctrl+V o el botón «Pegar»). Devuelve false si no hay nada que pegar. */
+  const pasteText = useCallback(
+    (text: string, html?: string): boolean => {
+      if (pasteTextIntoDrafts(text)) return true;
+      const matrix = matrixFromClipboard(text, html);
+      if (!matrix) {
+        setNotice("El portapapeles no tiene texto para pegar.");
+        return false;
+      }
+      const range = currentSelection();
+      if (!range) {
+        setNotice("Tocá la celda donde empieza el pegado y después pegá.");
+        return false;
+      }
+      applyPasteMatrix(matrix, range);
+      return true;
+    },
+    [pasteTextIntoDrafts, matrixFromClipboard, currentSelection, applyPasteMatrix]
+  );
+  /** Vacía un rango (Cortar): solo celdas editables y no calculadas; nunca elimina registros. */
+  const clearRange = useCallback(
+    (r: SheetRange) => {
+      const writes: { row: number; col: number; value: string }[] = [];
+      for (let ri = r.min.row; ri <= r.max.row; ri += 1) {
+        for (let ci = r.min.col; ci <= r.max.col; ci += 1) writes.push({ row: ri, col: ci, value: cellInfoAt(ri, ci)?.kind === "bool" ? "FALSE" : "" });
+      }
+      const batch = planBatch(writes, cellInfoAt, { coerce: false, skipNoFill: true });
+      const note = describeOmitted(batch.omitted);
+      setFillChip(null);
+      processDiffs(batch.diffs, batch.skipped, note ? [note] : []);
+    },
+    [cellInfoAt, processDiffs]
+  );
+  const clipboardRef = useRef<(e: ClipboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    clipboardRef.current = (e) => {
+      if (!activeRef.current) return;
+      const t = e.target as HTMLElement | null;
+      // Un campo de texto (celda en edición, buscador, diálogos) se queda con su portapapeles nativo.
+      if (t && t !== document.body && (t as Node) !== (document as unknown as Node) && t.tagName) {
+        const isField = /^(TEXTAREA|SELECT)$/.test(t.tagName) || (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "checkbox") || t.isContentEditable;
+        if (isField || t.closest('[role="dialog"]:not([data-testid$="-fill-menu"])')) return;
+      }
+      const range = currentSelection();
+      if (!range) return;
+      if (e.type === "copy" || e.type === "cut") {
+        const matrix = copyMatrix(range);
+        if (!e.clipboardData) return;
+        void writeClipboard(matrix, e);
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (e.type === "cut") {
+          if (canEdit) clearRange(range);
+          else setNotice("Tu sector no puede editar esta tabla: se copió sin borrar nada.");
+        }
+        return;
+      }
+      if (e.type === "paste") {
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        const html = e.clipboardData?.getData("text/html") ?? "";
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        pasteText(text, html);
       }
     };
-    document.addEventListener("paste", onPaste, true);
-    return () => document.removeEventListener("paste", onPaste, true);
-  }, [draftRows, canEdit, pasteTextIntoDrafts]);
-
+  });
+  useEffect(() => {
+    const on = (e: Event) => clipboardRef.current(e as ClipboardEvent);
+    const types = ["copy", "cut", "paste"] as const;
+    for (const t of types) document.addEventListener(t, on, true);
+    return () => {
+      for (const t of types) document.removeEventListener(t, on, true);
+    };
+  }, []);
 
   // ---- barra táctil: copiar / pegar / borrar / rellenar hacia abajo sin teclado físico ----
   const currentRange = useCallback((): SheetRange | null => {
@@ -1788,50 +1994,20 @@ export function GenusGrid<T>({
   const touchCopy = useCallback(async () => {
     const r = currentRange();
     if (!r) return setNotice("Tocá una celda (o mantené y arrastrá para elegir un rango) y después «Copiar».");
-    const lines = gridRowsRef.current.slice(r.min.row, r.max.row + 1).map((row) => columnKeys.slice(r.min.col, r.max.col + 1).map((k) => String(row[k] ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"));
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      setNotice(`Copiado: ${lines.length} fila${lines.length === 1 ? "" : "s"} × ${r.max.col - r.min.col + 1} columna${r.max.col === r.min.col ? "" : "s"}.`);
-    } catch {
-      setNotice("El navegador no permitió copiar. Probá con el teclado (Ctrl+C) o permití el portapapeles.");
-    }
-  }, [columnKeys, currentRange]);
+    const matrix = copyMatrix(r);
+    const ok = await writeClipboard(matrix);
+    setNotice(ok ? `Copiado: ${matrix.length} fila${matrix.length === 1 ? "" : "s"} × ${r.max.col - r.min.col + 1} columna${r.max.col === r.min.col ? "" : "s"}.` : "El navegador no permitió copiar. Probá con el teclado (Ctrl+C) o permití el portapapeles.");
+  }, [currentRange, copyMatrix, writeClipboard]);
   const touchPaste = useCallback(async () => {
-    const r = currentRange();
-    if (!r) return setNotice("Tocá la celda donde empieza el pegado y después «Pegar».");
+    if (!currentRange()) return setNotice("Tocá la celda donde empieza el pegado y después «Pegar».");
     let text = "";
     try {
       text = await navigator.clipboard.readText();
     } catch {
       return setNotice("El navegador no permitió leer el portapapeles. Permitilo o pegá con el teclado (Ctrl+V).");
     }
-    if (pasteTextIntoDrafts(text)) return;
-    const matrix = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map((l) => l.split("\t"));
-    if (matrix.length === 0 || (matrix.length === 1 && matrix[0]!.length === 1 && matrix[0]![0] === "")) return setNotice("El portapapeles está vacío.");
-    const rowsNow = gridRowsRef.current;
-    const diffs: CellDiff[] = [];
-    const skipped: PreviewState["skipped"] = [];
-    const put = (ri: number, ci: number, raw: string) => {
-      const row = rowsNow[ri];
-      const key = columnKeys[ci];
-      const col = key ? columnByKey.get(key) : undefined;
-      if (!row || !key || !col) return;
-      const value = raw.replace(/[\r\n]+/g, " ").trim();
-      const current = String(row[key] ?? "");
-      if (current.trim() === value) return;
-      const prot = row.__prot[key];
-      if (prot) return void skipped.push({ rowLabel: row.__id, columnTitle: col.title, reason: prot });
-      if (col.noFill && !col.fillWithReason) return;
-      diffs.push({ rowId: row.__id, columnKey: key, oldValue: current, newValue: value });
-    };
-    if (matrix.length === 1 && matrix[0]!.length === 1 && (r.max.row > r.min.row || r.max.col > r.min.col)) {
-      // Un solo valor sobre un rango: llena todo el rango (como Excel).
-      for (let ri = r.min.row; ri <= r.max.row; ri += 1) for (let ci = r.min.col; ci <= r.max.col; ci += 1) put(ri, ci, matrix[0]![0]!);
-    } else {
-      matrix.forEach((cells, i) => cells.forEach((v, j) => put(r.min.row + i, r.min.col + j, v)));
-    }
-    processDiffs(diffs, skipped, [`Pegado: ${diffs.length} celda${diffs.length === 1 ? "" : "s"}`]);
-  }, [columnKeys, columnByKey, currentRange, processDiffs, pasteTextIntoDrafts]);
+    pasteText(text);
+  }, [currentRange, pasteText]);
   const touchClear = useCallback(() => {
     const r = currentRange();
     if (!r) return setNotice("Tocá una celda o un rango y después «Borrar».");
@@ -2006,9 +2182,7 @@ export function GenusGrid<T>({
   };
 
   // El marco de scroll del motor (para las barras propias y los gestos): se relee si el motor se remonta.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
   useLayoutEffect(() => {
-    if (!sheet) return;
     const el = wrapRef.current?.querySelector<HTMLElement>(".dsg-container") ?? null;
     setScroller((prev) => (prev === el ? prev : el));
   });
@@ -2019,7 +2193,7 @@ export function GenusGrid<T>({
     rowCount: displayRows.length,
     colCount: columns.length,
     selectionRef,
-    canFill: sheet && canEdit,
+    canFill: canEdit,
     onFill: (plan) => applyFill(plan),
     testId,
   });
@@ -2032,14 +2206,14 @@ export function GenusGrid<T>({
   const fillChipValid = fillChip && fillChip.sourceIds.every((id, i) => gridRows[fillChip.plan.source.min.row + i]?.__id === id);
 
   useEffect(() => {
-    if (!scroller) return;
+    if (!scroller || !sheet) return;
     const g = new ScrollGuard(scroller, window);
     guardRef.current = g;
     return () => {
       g.destroy();
       if (guardRef.current === g) guardRef.current = null;
     };
-  }, [scroller]);
+  }, [scroller, sheet]);
   // Llegaron datos nuevos (recarga tras guardar, filas nuevas, borradores): ventana de protección del scroll.
   useEffect(() => {
     guardRef.current?.lock(2500);
@@ -2252,7 +2426,7 @@ export function GenusGrid<T>({
         </div>
       ) : null}
 
-      {sheet && fillChipValid && fillChip ? (
+      {fillChipValid && fillChip ? (
         <div className="flex flex-wrap items-center gap-2 text-xs" data-testid={`${testId}-fill-chip`} role="group" aria-label="Opciones de relleno">
           <span className="text-[var(--os-text-muted)]">Relleno: {fillChip.note}</span>
           {(["series", "copy"] as const).map((m) => (
@@ -2313,6 +2487,19 @@ export function GenusGrid<T>({
               <Button type="button" size="sm" variant="secondary" className="h-6 px-2 text-xs" onClick={() => discardFailed(batch)}>
                 Descartar
               </Button>
+              {batch.details && batch.details.length > 1 ? (
+                <details className="w-full text-[11px]" data-testid={`${testId}-failed-details`}>
+                  <summary className="cursor-pointer font-medium">Ver las {batch.details.length} celdas rechazadas</summary>
+                  <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5">
+                    {batch.details.slice(0, 60).map((d, i) => (
+                      <li key={i}>
+                        {d.label}: {d.message}
+                      </li>
+                    ))}
+                  </ul>
+                  {batch.details.length > 60 ? <p>… y {batch.details.length - 60} más.</p> : null}
+                </details>
+              ) : null}
               {onReload && /Recarg|modific/i.test(batch.message) && (
                 <Button type="button" size="sm" variant="secondary" className="h-6 px-2 text-xs" onClick={onReload}>
                   Recargar datos
@@ -2388,7 +2575,10 @@ export function GenusGrid<T>({
             </div>
           </>
         ) : (
-          dsg
+          <div className="genus-grid-frame" ref={wrapRef} data-testid={`${testId}-frame`}>
+            {dsg}
+            {sheetOverlay}
+          </div>
         )}
       </div>
 
@@ -2463,6 +2653,11 @@ export function GenusGrid<T>({
           </DialogHeader>
           {preview && (
             <div className="space-y-3 text-sm">
+              {preview.notes && preview.notes.length > 0 && (
+                <p className="rounded border border-[var(--os-border)] px-3 py-2 text-xs text-[var(--os-text-muted)]" data-testid={`${testId}-preview-notes`}>
+                  {preview.notes.join(" · ")}
+                </p>
+              )}
               {preview.stockNote && (
                 <p className="rounded border border-amber-400/60 bg-amber-400/10 px-3 py-2 text-xs" data-testid={`${testId}-stock-note`}>
                   {preview.stockNote}

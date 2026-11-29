@@ -36,7 +36,7 @@ describe("relleno de series (como Excel)", () => {
   it("texto sin número y columnas de texto con números NO se convierten: copia", () => {
     expect(canSeries(["Proveedor"], "text")).toBe(false);
     expect(fillValues(["Proveedor"], 2, 1, "series", "text")).toEqual(["Proveedor", "Proveedor"]);
-    expect(defaultFillMode(["1"], "number")).toBe("series");
+    expect(defaultFillMode(["1", "2"], "number")).toBe("series");
     expect(defaultFillMode(["abc"], "number")).toBe("copy");
     expect(defaultFillMode(["", "2"], "number")).toBe("copy");
   });
@@ -47,6 +47,31 @@ describe("relleno de series (como Excel)", () => {
   });
   it("no inventa serie si el origen mezcla tipos", () => {
     expect(fillValues(["1", "x"], 2, 1, "series", "number")).toEqual(["1", "x"]);
+  });
+  it("como Google Sheets: UN número se copia por defecto; dos o más continúan la serie", () => {
+    expect(defaultFillMode(["5"], "number")).toBe("copy");
+    expect(defaultFillMode(["26582", "26583"], "number")).toBe("series");
+    expect(fillValues(["26582", "26583"], 3, 1, defaultFillMode(["26582", "26583"], "number"), "number")).toEqual(["26584", "26585", "26586"]);
+    expect(fillValues(["26582", "26583"], 2, -1, "series", "number")).toEqual(["26581", "26580"]);
+    expect(fillValues(["7"], 3, 1, defaultFillMode(["7"], "number"), "number")).toEqual(["7", "7", "7"]);
+  });
+  it("una fecha continúa día a día por defecto; dos fechas con el mismo día del mes continúan mes a mes", () => {
+    expect(defaultFillMode(["01/03/2026"], "date")).toBe("series");
+    expect(fillValues(["15/01/2026", "15/02/2026"], 3, 1, "series", "date")).toEqual(["15/03/2026", "15/04/2026", "15/05/2026"]);
+    expect(fillValues(["15/03/2026", "15/02/2026"], 2, 1, "series", "date")).toEqual(["15/01/2026", "15/12/2025"]);
+    expect(fillValues(["15/02/2026", "15/01/2026"], 2, -1, "series", "date")).toEqual(["15/03/2026", "15/04/2026"]);
+  });
+  it("días de la semana y meses continúan en ciclo (con la mayúscula del origen)", () => {
+    expect(fillValues(["lunes"], 3, 1, "series", "text")).toEqual(["martes", "miércoles", "jueves"]);
+    expect(fillValues(["Sábado"], 3, 1, "series", "text")).toEqual(["Domingo", "Lunes", "Martes"]);
+    expect(fillValues(["ENE", "MAR"], 2, 1, "series", "text")).toEqual(["MAY", "JUL"]);
+    expect(fillValues(["Noviembre"], 2, 1, "series", "text")).toEqual(["Diciembre", "Enero"]);
+    expect(fillValues(["lunes"], 2, -1, "series", "text")).toEqual(["domingo", "sábado"]);
+    expect(defaultFillMode(["Miércoles"], "text")).toBe("series");
+  });
+  it("patrón de texto no numérico: se repite en ciclo (A, B → A, B, A)", () => {
+    expect(defaultFillMode(["A", "B"], "text")).toBe("copy");
+    expect(fillValues(["A", "B"], 3, 1, "copy", "text")).toEqual(["A", "B", "A"]);
   });
   it("count 0 o sin origen no devuelve nada", () => {
     expect(fillValues(["1"], 0, 1, "series", "number")).toEqual([]);
