@@ -15,6 +15,8 @@ export interface GenusGridRow {
   __note?: Record<string, string | null>;
   /** Clase extra por celda calculada junto con la fila: así la celda se repinta cuando cambia el dato (p. ej. semáforo). */
   __cls?: Record<string, string | undefined>;
+  /** columna → coincidencia de «Buscar» en esta celda («cur» = la actual). */
+  __find?: Record<string, "m" | "cur">;
   [columnKey: string]: unknown;
 }
 
