@@ -1,4 +1,4 @@
-# Grilla «como Google Sheets» — auditoría (PR 1 y PR 2 de 4)
+# Grilla «como Google Sheets» — auditoría (PR 1, PR 2 y PR 3 de 4)
 
 Alcance: el componente compartido `src/components/data-grid/genus-grid.tsx` (motor `react-datasheet-grid` 4.11.6, MIT).
 Fecha de la auditoría: sobre `origin/main` (1370d3d).
@@ -35,7 +35,8 @@ Modo planilla (`sheet`, con relleno, deshacer, barras gruesas, filas en blanco):
 - Cola local de cambios fallidos (`queueKey`): sobrevive a recargas, reintenta al volver la conexión.
 - Concurrencia: al enviar se usa la **última versión conocida** del registro (para encadenar ediciones propias). Si otro
   usuario cambió la celda y el usuario no recargó, el servidor devuelve `CONFLICT` (error visible, nada se pisa). Si una
-  recarga ya trajo la versión ajena **antes** de confirmar, hoy se sobrescribe en silencio → brecha PR 3.
+  recarga ya trajo la versión ajena **antes** de confirmar, antes de PR 3 se sobrescribía en silencio; **PR 3 lo cierra**
+  con el valor esperado por celda (ver §8).
 
 ## 4. Pérdida de foco, refresco y caracteres perdidos — antes de PR 1
 
@@ -71,13 +72,13 @@ Leyenda: OK = ya existía · **PR1** = implementado en esta entrega · PRn = asi
 | Guardado agrupado transaccional | Una operación por acción (hasta 400 celdas/solicitud). Inventario/MP/ME: transaccional todo-o-nada. Plan semanal: validación y versiones todo-o-nada **antes** de escribir; persistencia por trabajo (ver §7) | **PR2** |
 | Manija de relleno 4 direcciones, series, previsualización | **En todas las tablas editables**: 4 direcciones, vista previa del rango, series numéricas/fechas (día y mes)/texto con número/días y meses, patrones en ciclo; un número se copia (como Sheets), Ctrl al soltar invierte | **PR2** |
 | IDs correlativos gestionados por servidor | Flag de columna `serverManaged` (celda protegida: no se escribe, pega, rellena, corta ni borra) + `noFill` para calculadas. Ninguna tabla actual lo necesita aún: se marca al conectar columnas con ID/correlativo | **PR2** (mecanismo) |
-| Deshacer/rehacer | Solo `sheet`, local y re-guardando el valor viejo (**puede revertir cambios ajenos**); no cubre pegados/arrastres de forma persistente | PR3 |
-| Buscar / reemplazar | Existe un panel (solo celdas editables) sin Ctrl+F/Ctrl+H | PR3 |
-| Menú contextual | Deshabilitado (`disableContextMenu`) | PR3 |
-| Redimensionar columnas, encabezados fijos, ordenar/filtrar | `sheet` + `SheetViewBar` (ancho/orden/filtro); encabezado fijo OK | PR3 |
-| Barra de fórmulas | No | PR3 |
-| Conflicto concurrente tras recarga | Ver §3 (usar valor esperado por celda) | PR3 |
-| Extender a todas las tablas compatibles | `sheet` solo en 2 vistas | PR4 |
+| Deshacer/rehacer | **Todas las tablas editables**: Ctrl/Cmd+Z, Ctrl+Y, Ctrl+Shift+Z y botones; una edición, un pegado, un relleno o un borrado de rango = UNA acción; se persiste por la misma ruta de lotes (sin pedidos por celda) y **nunca pisa lo que otra persona cambió** (§8) | **PR3** |
+| Buscar / reemplazar | Ctrl+F / Ctrl+H (panel en la grilla), alcance tabla / columna / selección, resaltado, anterior/siguiente, vista previa del conteo, reemplazo masivo = un lote, respeta protegidas/solo lectura/calculadas | **PR3** |
+| Menú contextual | Clic derecho y pulsación larga: copiar, cortar, pegar, borrar contenido, rellenar abajo/derecha (Ctrl+D / Ctrl+R), deshacer/rehacer, buscar; insertar/eliminar fila solo si la tabla declara `rowOps` / `rowDelete` | **PR3** |
+| Redimensionar columnas, encabezados fijos, ordenar/filtrar | Todas las tablas: arrastrar el borde / doble clic para autoajustar (se recuerda por navegador), ▲▼ y filtro en el encabezado (vista; no cambia datos); encabezado fijo OK | **PR3** |
+| Barra de fórmulas | Barra de contenido: valor completo de la celda activa, editable (Enter guarda, Esc cancela); solo lectura en celdas protegidas. **Fórmulas (`=SUMA…`): fuera de alcance** (la grilla no tiene motor de fórmulas) | **PR3** |
+| Conflicto concurrente tras recarga | Valor esperado por celda en el cliente + `expectedVersion` del servidor (§8) | **PR3** |
+| Extender a todas las tablas compatibles | `sheet` solo en 2 vistas; el resto de PR 3 ya vale en todas | PR4 |
 | Validaciones/permisos no evadibles al pegar/arrastrar/borrar | OK: servidor revalida; protegidas se omiten | todas |
 
 ## 6. Qué cambió en PR 1
@@ -154,3 +155,76 @@ patrón entre columnas de tipos mezclados se tratan como texto (copia en ciclo).
 
 E2E: `npm run test:e2e:grilla-sheets-pr2` (portapapeles real de Chromium, mouse real en la manija, conteo de solicitudes,
 protegidas, 403 directo, 409, pegado masivo 50×6, persistencia en Postgres tras recargar).
+
+
+## 8. Qué cambió en PR 3 (deshacer/rehacer, buscar y reemplazar, menú contextual, columnas)
+
+Módulos puros con tests: `cell-conflict.ts` (valor esperado por celda), `find-replace.ts`, `fill-edge.ts` (Ctrl+D / Ctrl+R),
+`grid-view.ts` (orden y filtro), `column-width.ts`. Todo vive en `genus-grid.tsx` y vale para las ~25 tablas; **no hay
+cambios de servidor ni de esquema** y **no se agregó ninguna dependencia** (todo con React + el motor MIT ya presente).
+
+### Deshacer / rehacer y valor esperado
+
+- Cada guardado confirmado deja su inverso en una pila (50 acciones, solo en memoria de la pestaña: al recargar se vacía,
+  pero lo ya guardado/deshecho queda en Postgres). Un pegado, relleno, reemplazo o borrado de rango es **un** elemento.
+  Deshacer/rehacer viaja por `onCommit` → las mismas rutas de lote (`/work-items/cells`, `/inventory/cells`), así que
+  conserva permisos, validaciones, motivo, versiones y auditoría (`operational_events` / `inv_audit`).
+- **Valor esperado por celda.** Antes de enviar cualquier cambio se compara el valor que el usuario VIO (`oldValue`; para
+  deshacer, lo que la hoja mostraba tras guardar) con lo que la hoja tiene **ahora**: si otra persona la cambió y la lista ya
+  lo trae, la celda no se envía. En una edición normal queda en rojo con «Conflicto (409): … ahora dice «X». No se pisó»
+  (Reintentar sigue sin pisar: vuelve a comparar). En deshacer/rehacer la celda se **omite y se informa** en el aviso, y el
+  resto se revierte. Un cambio ajeno en OTRA celda de la misma fila no es conflicto.
+- Si el cambio ajeno todavía no se cargó, lo frena el servidor: `expectedVersion` por trabajo → `409 CONFLICT` (todo-o-nada
+  por lote en Plan semanal) y la barra roja lo muestra; nada se pisa.
+- El valor esperado del deshacer es el que la hoja muestra tras guardar (el servidor puede normalizar «12.5» → «12,5»).
+- Atajos con celda activa de esta grilla y foco fuera de otros campos (Ctrl+Z en una celda en edición o en un campo conserva su
+  deshacer de texto nativo).
+
+### Buscar y reemplazar
+
+Ctrl+F / Ctrl+H (o el botón) abren un panel dentro de la grilla. **Solo se captura si hay una celda activa de esa grilla (o el
+foco está en su panel)**: con el foco en otro campo o fuera de la grilla el navegador conserva Ctrl+F. Alcance: toda la tabla,
+una columna o la selección; mayúsculas y celda completa; contador «n de total», siguiente/anterior (Enter / Shift+Enter),
+resaltado de todas las coincidencias y de la actual, vista previa («se reemplazarían N celdas en M filas»), confirmación si
+N > 1 y **un solo lote** con Deshacer. Protegidas, solo lectura y gestionadas por el servidor no se tocan y se cuentan en la vista
+previa; las columnas calculadas (`noFill`) tampoco. Esc cierra y deja la celda activa sobre la coincidencia.
+
+### Menú contextual
+
+Clic derecho (o pulsación larga con el dedo: 650 ms sin mover, y el evento `contextmenu` de Android). Copiar, cortar, pegar (pide
+permiso de portapapeles al navegador), borrar contenido (nunca elimina registros), rellenar abajo / a la derecha, deshacer, rehacer,
+buscar. **Insertar y eliminar filas aparecen solo en modo planilla y solo si la tabla declara `rowOps` / `rowDelete`**
+(operaciones ya autorizadas, con sus propias reglas y su Deshacer). Rellenar abajo/derecha copia la primera fila/columna del
+rango (o la celda de arriba/izquierda si es una sola) y pasa por el mismo lote.
+
+### Columnas, vista y barra de contenido
+
+- Ancho: arrastrar el borde del encabezado o doble clic (autoajuste al texto más ancho); se guarda en `localStorage` por tabla
+  (`genus-grid-widths:<testId>`); «Restablecer anchos».
+- Orden (▲▼) y filtro por columna en el encabezado de **todas** las tablas: es una vista (no cambia ni reordena datos). Con una
+  vista activa, insertar/mover filas se desactiva (el orden visible no es el de la hoja) y hay «Quitar orden / filtros». En modo
+  planilla ya existía `SheetViewBar` a nivel de pantalla; ambos conviven (el de la grilla se aplica encima).
+- Encabezado fijo: ya existía (el motor lo mantiene al desplazar).
+- Barra de contenido: muestra el valor completo de la última celda activa y permite editarlo con el mismo flujo de guardado
+  (validación, motivo, vista previa, deshacer); el valor esperado es el que mostraba al empezar a escribir.
+
+### Pruebas
+
+Unitarias: `cell-conflict`, `find-replace`, `fill-edge`, `grid-view`, `column-width`. E2E Chromium
+`npm run test:e2e:grilla-sheets-pr3` (54 comprobaciones; teclado/mouse/portapapeles reales, Postgres descartable): deshacer un pegado masivo
+persistido tras recargar, rehacer, deshacer con cambio ajeno (no cargado → 409; ya cargado → se omite esa celda), conflicto en
+edición normal, buscar/reemplazar con protegidas, menú contextual, ancho/orden/filtro, barra de contenido.
+
+Regresión: `grilla-sheets` 50/50 y `grilla-sheets-pr2` 54/54. `mp-planilla-vista` queda 27/29 igual que en la base (falla «Tipo» de
+Ingresos, previo a este PR). Dos pruebas viejas leían el contador de buscar («N celdas en M filas»): el texto nuevo lo conserva
+(«1 de 12 · 12 celdas en 12 filas»). Hallazgo de integración con el motor: mide las columnas una sola vez por id, así que un ancho
+nuevo se aplica al soltar el borde (guía mientras se arrastra) volviendo a montar la tabla y restaurando scroll y celda activa.
+
+### Límites y brechas para PR 4
+
+- La pila de deshacer vive en la pestaña (no sobrevive a recargar ni se comparte). Una acción de modo planilla que mezcla celdas
+  «normales» y celdas con motivo (stock) se guarda en dos lotes y se deshace en dos pasos.
+- Pulsación larga táctil implementada pero **sin E2E táctil** (no hay dispositivo real); verificar en PR 4 junto con la barra táctil.
+- Ancho recordado por navegador (no por usuario/servidor). Sin fórmulas ni formatos de celda.
+- PR 4: `sheet` en el resto de las tablas compatibles empezando por Producción / Plan semanal, relleno con motivo en stock,
+  validar el menú y el panel de búsqueda en tablet/teléfono, y unificar `SheetViewBar` con el orden/filtro de encabezado.

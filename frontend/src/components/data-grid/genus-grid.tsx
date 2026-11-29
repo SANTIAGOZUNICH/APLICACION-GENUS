@@ -42,7 +42,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, Lock, Redo2, Replace, Rows3, Trash2, Undo2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, Filter, Lock, Redo2, Replace, Rows3, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -62,6 +62,11 @@ import { SheetHScrollbar, SheetVScrollbar, SHEET_BAR_SIZE } from "./sheet-scroll
 import { ScrollGuard } from "./scroll-guard";
 import { EditSessionGuard, PENDING_GRACE_MS, relocateActiveRow, sameIdOrder } from "./edit-session";
 import { classifyKey } from "./keyboard";
+import { describeConflicts, reverseForUndo, splitByExpected } from "./cell-conflict";
+import { findMatches as findAllMatches, planReplace, stepMatch, type FindCell } from "./find-replace";
+import { applyView, EMPTY_VIEW, isViewActive, nextSort, type GridViewState } from "./grid-view";
+import { autofitWidth, clampWidth, parseWidths } from "./column-width";
+import { planEdgeFill } from "./fill-edge";
 import { jumpToEdge, movingCorner } from "./selection";
 import { useSheetGestures, type FillPlan, type SheetRange } from "./sheet-gestures";
 import { DRAFT_PREFIX, applyPastedToDrafts, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
@@ -223,6 +228,65 @@ export interface GenusGridRowCheck {
 }
 
 const ROW_CHECK_GUTTER = 72;
+
+/** Encabezado de columna: orden (▲▼), filtro y borde para redimensionar. Lee su estado de un contexto (no remonta el motor). */
+interface HeaderCtxValue {
+  view: GridViewState;
+  onSort: (key: string) => void;
+  onFilter: (key: string, text: string) => void;
+  onResizeStart: (key: string, e: React.MouseEvent) => void;
+  onAutofit: (key: string) => void;
+}
+const HeaderContext = createContext<HeaderCtxValue | null>(null);
+
+function GridHeaderTitle({ colKey, title }: { colKey: string; title: string }) {
+  const h = useContext(HeaderContext);
+  const [filtering, setFiltering] = useState(false);
+  if (!h) return <>{title}</>;
+  const sort = h.view.sort?.key === colKey ? h.view.sort.dir : null;
+  const filter = h.view.filters[colKey] ?? "";
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <div className="genus-head" data-testid={`genus-head-${colKey}`}>
+      {filtering ? (
+        <input
+          autoFocus
+          value={filter}
+          placeholder="Filtrar…"
+          className="genus-head-filter"
+          data-testid={`genus-head-filter-${colKey}`}
+          onMouseDown={stop}
+          onClick={stop}
+          onChange={(e) => h.onFilter(colKey, e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" || e.key === "Escape") setFiltering(false);
+          }}
+          onBlur={() => setFiltering(false)}
+        />
+      ) : (
+        <span className="genus-head-title" title={title}>{title}</span>
+      )}
+      <button type="button" className={`genus-head-btn ${sort ? "is-on" : ""}`} aria-label={`Ordenar por ${title}`} title="Ordenar (clic: ascendente, descendente, sin orden)" data-testid={`genus-head-sort-${colKey}`} onMouseDown={stop} onClick={(e) => { e.stopPropagation(); h.onSort(colKey); }}>
+        {sort === "desc" ? <ChevronDown className="size-3" aria-hidden="true" /> : <ChevronUp className="size-3" aria-hidden="true" />}
+      </button>
+      <button type="button" className={`genus-head-btn ${filter ? "is-on" : ""}`} aria-label={`Filtrar ${title}`} title="Filtrar esta columna" data-testid={`genus-head-filterbtn-${colKey}`} onMouseDown={stop} onClick={(e) => { e.stopPropagation(); setFiltering((f) => !f); }}>
+        <Filter className="size-3" aria-hidden="true" />
+      </button>
+      <span
+        className="genus-resize-grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Ancho de ${title}`}
+        title="Arrastrá para cambiar el ancho; doble clic para autoajustar"
+        data-testid={`genus-grip-${colKey}`}
+        onMouseDown={(e) => h.onResizeStart(colKey, e)}
+        onClick={stop}
+        onDoubleClick={(e) => { e.stopPropagation(); h.onAutofit(colKey); }}
+      />
+    </div>
+  );
+}
 
 // Contexto (no `columnData`): la grilla reutiliza sus celdas y no vuelve a leer `columnData` al cambiar la selección.
 const RowCheckContext = createContext<GenusGridRowCheck | null>(null);
@@ -674,9 +738,33 @@ export function GenusGrid<T>({
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
+  /** Alcance: "" = toda la tabla, FIND_SELECTION = el rango que estaba seleccionado, otro valor = esa columna. */
   const [findCol, setFindCol] = useState("");
+  const [findRange, setFindRange] = useState<SheetRange | null>(null);
   const [findCase, setFindCase] = useState(false);
-  const [replaceConfirm, setReplaceConfirm] = useState(false);
+  const [findWhole, setFindWhole] = useState(false);
+  // Posición de la coincidencia actual y confirmación del reemplazo masivo: valen solo para la búsqueda en que se hicieron.
+  const [findPos, setFindPos] = useState({ sig: "", idx: 0 });
+  const [confirmSig, setConfirmSig] = useState<string | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  // Ancho de columnas elegido por el usuario (arrastrando el borde o con doble clic): se recuerda en este navegador.
+  const widthsKey = `genus-grid-widths:${testId}`;
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    try {
+      return typeof window === "undefined" ? {} : parseWidths(window.localStorage.getItem(widthsKey));
+    } catch {
+      return {};
+    }
+  });
+  const [view, setView] = useState<GridViewState>(EMPTY_VIEW);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; range: SheetRange } | null>(null);
+  // Barra de contenido: la última celda activa (sigue ahí aunque el foco pase a la barra).
+  const [barCell, setBarCell] = useState<{ rowId: string; columnKey: string; row: number; col: number } | null>(null);
+  const [barDraft, setBarDraft] = useState<string | null>(null);
+  /** Valor que la barra mostraba al empezar a escribir (el «valor esperado» de esa edición). */
+  const [barBase, setBarBase] = useState("");
+  /** Valor guardado por nosotros por celda (para no confundir la lista que aún no se refrescó con un cambio ajeno). */
+  const lastOwn = useRef(new Map<string, { oldValue: string; newValue: string }>());
   const draftsRef = useRef(drafts);
   const draftTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const applyDraftDiffsRef = useRef<(diffs: CellDiff[]) => void>(() => {});
@@ -697,9 +785,19 @@ export function GenusGrid<T>({
   const columnKeys = useMemo(() => columns.map((c) => c.key), [columns]);
 
   // ---- filas del motor (valores en texto + overlay optimista) ----
-  const gridRows = useMemo<GenusGridRow[]>(
+  // Orden/filtro de la VISTA (no cambia datos): índices de `rows` a mostrar.
+  const viewOrder = useMemo(() => {
+    if (!isViewActive(view)) return null;
+    return applyView(
+      rows.length,
+      (i, key) => columnByKey.get(key)?.getValue(rows[i]!) ?? "",
+      (key) => columnByKey.get(key)?.kind ?? "text",
+      view
+    );
+  }, [rows, view, columnByKey]);
+  const plainRows = useMemo<GenusGridRow[]>(
     () =>
-      rows.map((row) => {
+      (viewOrder ? viewOrder.map((i) => rows[i]!) : rows).map((row) => {
         const id = rowId(row);
         const out: GenusGridRow = { __id: id, __version: rowVersion(row), __prot: {}, __st: {}, __note: {}, __cls: {} };
         for (const col of columns) {
@@ -728,8 +826,51 @@ export function GenusGrid<T>({
             })
           : []
       ),
-    [rows, columns, overlay, rowId, rowVersion, canEdit, readOnlyReason, draftRows, drafts]
+    [rows, viewOrder, columns, overlay, rowId, rowVersion, canEdit, readOnlyReason, draftRows, drafts]
   );
+  const FIND_SELECTION = "__selection__";
+  const findSig = `${findText}\u0000${findCase}\u0000${findWhole}\u0000${findCol}`;
+  const findIdx = findPos.sig === findSig ? findPos.idx : 0;
+  const setFindIdx = (idx: number) => setFindPos({ sig: findSig, idx });
+  const replaceConfirm = confirmSig === `${findSig}\u0000${replaceText}`;
+  const setReplaceConfirm = (on: boolean) => setConfirmSig(on ? `${findSig}\u0000${replaceText}` : null);
+  const findCells = useMemo<FindCell[]>(() => {
+    if (!findOpen || !findText) return [];
+    const out: FindCell[] = [];
+    plainRows.forEach((row, r) => {
+      columns.forEach((col, c) => {
+        out.push({
+          row: r,
+          col: c,
+          rowId: row.__id,
+          columnKey: col.key,
+          value: String(row[col.key] ?? ""),
+          protectedReason: row.__prot[col.key] ?? null,
+          noFill: Boolean(col.noFill && !col.fillWithReason),
+          real: !isDraftRowId(row.__id),
+        });
+      });
+    });
+    return out;
+  }, [findOpen, findText, plainRows, columns]);
+  const findOpts = useMemo(() => ({ needle: findText, matchCase: findCase, wholeCell: findWhole }), [findText, findCase, findWhole]);
+  const findScope = useMemo(
+    () => (findCol === FIND_SELECTION && findRange ? { range: findRange } : findCol && findCol !== FIND_SELECTION ? { columnKey: findCol } : {}),
+    [findCol, findRange]
+  );
+  const matches = useMemo(() => (findOpen ? findAllMatches(findCells, findOpts, findScope) : []), [findOpen, findCells, findOpts, findScope]);
+  const curIdx = matches.length ? Math.min(Math.max(findIdx, 0), matches.length - 1) : -1;
+  // Resaltado de coincidencias (solo las filas con coincidencia se clonan).
+  const gridRows = useMemo<GenusGridRow[]>(() => {
+    if (matches.length === 0) return plainRows;
+    const byRow = new Map<number, Record<string, "m" | "cur">>();
+    matches.forEach((m, i) => {
+      const cur = byRow.get(m.row) ?? {};
+      cur[m.columnKey] = i === curIdx ? "cur" : "m";
+      byRow.set(m.row, cur);
+    });
+    return plainRows.map((row, r) => (byRow.has(r) ? { ...row, __find: byRow.get(r) } : row));
+  }, [plainRows, matches, curIdx]);
   // Si hay una edición en curso y la recarga cambió la estructura de la hoja, el motor sigue viendo las filas de antes.
   const displayRows = useMemo(
     () => (heldRows && !sameIdOrder(heldRows, gridRows) ? heldRows : gridRows),
@@ -792,11 +933,11 @@ export function GenusGrid<T>({
       };
       return {
         id: col.key,
-        title: col.title,
+        title: <GridHeaderTitle colKey={col.key} title={col.title} />,
         headerClassName: `genus-col-${colIndex}`,
-        basis: col.basis ?? 140,
-        minWidth: col.fixedWidth ? (col.basis ?? 140) : (col.minWidth ?? 80),
-        grow: col.fixedWidth ? 0 : 1,
+        basis: colWidths[col.key] ?? col.basis ?? 140,
+        minWidth: colWidths[col.key] ?? (col.fixedWidth ? (col.basis ?? 140) : (col.minWidth ?? 80)),
+        grow: colWidths[col.key] != null || col.fixedWidth ? 0 : 1,
         // shrink 0: en pantallas angostas la grilla hace scroll horizontal interno (no rompe el layout).
         shrink: 0,
         keepFocus: false,
@@ -841,11 +982,13 @@ export function GenusGrid<T>({
           if (kind === "bool") classes.push("genus-cell-bool");
           const extra = rowData.__cls?.[key];
           if (extra) classes.push(extra);
+          const found = rowData.__find?.[key];
+          if (found) classes.push(found === "cur" ? "genus-cell-match genus-cell-match-cur" : "genus-cell-match");
           return classes.join(" ") || undefined;
         },
       };
     });
-  }, [columns, rowLabel, cellCacheKey]);
+  }, [columns, rowLabel, cellCacheKey, colWidths]);
 
   const stickyRight = useMemo(
     () =>
@@ -884,7 +1027,7 @@ export function GenusGrid<T>({
   const runCommit = useCallback(
     (
       changes: GenusGridCellChange[],
-      opts: { useLatestVersion: boolean; recordUndo: boolean; retryOf?: number; recordRedo?: boolean; keepRedo?: boolean }
+      opts: { useLatestVersion: boolean; recordUndo: boolean; retryOf?: number; recordRedo?: boolean; keepRedo?: boolean; conflictMode?: "fail" | "skip" }
     ) => {
       setNotice(null);
       setSaveState("saving");
@@ -905,10 +1048,28 @@ export function GenusGrid<T>({
       const job = queue.current.then(async () => {
         // Deja que el re-render del guardado anterior termine: así las versiones leídas son las confirmadas por la base.
         if (opts.useLatestVersion) await new Promise((resolve) => window.setTimeout(resolve, 80));
-        const toSend = changes.map((c) => {
+        // Valor esperado por celda: si otra persona cambió la celda desde que se vio (la lista ya trae su cambio), NO se
+        // pisa. Las ediciones normales la dejan en rojo (conflicto); deshacer/rehacer la omite y lo avisa.
+        const currentOf = (rowId: string, columnKey: string): string | null => {
+          const row = rowByIdRef.current.get(rowId);
+          const col = columnByKey.get(columnKey);
+          return row && col ? col.getValue(row) : null;
+        };
+        const { ok: expectedOk, conflicts } = splitByExpected(changes, currentOf, (k) => columnByKey.get(k)?.kind ?? "text", lastOwn.current);
+        const conflictKeys = new Set(conflicts.map((c) => cellKey(c.change.rowId, c.change.columnKey)));
+        const skipMode = opts.conflictMode === "skip";
+        const toSend = expectedOk.map((c) => {
           const latest = opts.useLatestVersion ? rowByIdRef.current.get(c.rowId) : undefined;
           return latest ? { ...c, rowVersion: rowVersion(latest) } : c;
         });
+        if (conflicts.length > 0 && skipMode) {
+          setOverlay((prev) => {
+            const next = { ...prev };
+            for (const k of conflictKeys) delete next[k];
+            return next;
+          });
+          setNotice(`Deshacer/rehacer parcial: ${describeConflicts(conflicts)}. No se pisó el cambio ajeno.`);
+        }
         // Guardado por LOTES: todas las celdas de una fila viajan juntas (comparten versión); un lote no supera CHUNK celdas.
         const chunks: GenusGridCellChange[][] = [];
         {
@@ -927,6 +1088,15 @@ export function GenusGrid<T>({
         let result: GenusGridCommitResult = { ok: true };
         const failures: NonNullable<GenusGridCommitResult["failures"]> = [];
         const okChunks = new Set<GenusGridCellChange[]>();
+        const conflictFailures = skipMode
+          ? []
+          : conflicts.map((c) => ({
+              rowId: c.change.rowId,
+              columnKey: c.change.columnKey,
+              message: `Conflicto (409): otra persona cambió esta celda${c.current === null ? " (el registro ya no existe)" : ` (ahora dice «${c.current}»)`}. No se pisó. Recargá los datos y volvé a aplicar tu cambio.`,
+            }));
+        if (conflictFailures.length > 0) result = { ok: false, message: conflictFailures[0]!.message };
+        failures.push(...conflictFailures);
         for (const chunk of chunks) {
           let r: GenusGridCommitResult;
           try {
@@ -961,7 +1131,11 @@ export function GenusGrid<T>({
         const savedChanges = result.ok ? toSend : toSend.filter((c) => !failedSet.has(cellKey(c.rowId, c.columnKey)));
         if (savedChanges.length > 0) {
           if (opts.retryOf != null && result.ok) setFailed((prev) => prev.filter((b) => b.id !== opts.retryOf));
-          const reversed = savedChanges.map((c) => ({ ...c, oldValue: c.newValue, newValue: c.oldValue }));
+          for (const c of savedChanges) lastOwn.current.set(cellKey(c.rowId, c.columnKey), { oldValue: c.oldValue, newValue: c.newValue });
+          if (lastOwn.current.size > 5000) lastOwn.current.clear();
+          // Deshacer espera lo que la hoja MUESTRA tras guardar (el servidor puede normalizar el valor).
+          if (opts.recordUndo || opts.recordRedo) await new Promise((resolve) => window.setTimeout(resolve, 120));
+          const reversed = reverseForUndo(savedChanges, currentOf);
           if (opts.recordUndo) {
             undoStack.current.push(reversed);
             undoStack.current = undoStack.current.slice(-50);
@@ -972,7 +1146,7 @@ export function GenusGrid<T>({
             setRedoDepth(redoStack.current.length);
           }
           markSaved(savedChanges.length);
-        }
+        } else if (result.ok) setSaveState("idle");
         if (!result.ok) {
           // Detalle por celda rechazada: primero los motivos propios, al final las celdas arrastradas por otra rechazada del mismo lote.
           const msgByCell = new Map((result.failures ?? []).map((f) => [cellKey(f.rowId, f.columnKey), f.message] as const));
@@ -992,7 +1166,7 @@ export function GenusGrid<T>({
       void job.finally(() => guardRef.current?.lock(3000));
       return job;
     },
-    [onCommit, rowVersion, markSaved]
+    [onCommit, rowVersion, markSaved, columnByKey]
   );
 
   const discardFailed = useCallback((batch: FailedBatch) => {
@@ -1047,13 +1221,13 @@ export function GenusGrid<T>({
   const undoLast = useCallback(() => {
     const batch = undoStack.current.pop();
     setUndoDepth(undoStack.current.length);
-    if (batch) void runCommit(batch, { useLatestVersion: true, recordUndo: false, recordRedo: true, keepRedo: true });
+    if (batch) void runCommit(batch, { useLatestVersion: true, recordUndo: false, recordRedo: true, keepRedo: true, conflictMode: "skip" });
   }, [runCommit]);
 
   const redoLast = useCallback(() => {
     const batch = redoStack.current.pop();
     setRedoDepth(redoStack.current.length);
-    if (batch) void runCommit(batch, { useLatestVersion: true, recordUndo: true, keepRedo: true });
+    if (batch) void runCommit(batch, { useLatestVersion: true, recordUndo: true, keepRedo: true, conflictMode: "skip" });
   }, [runCommit]);
 
   // ---- filas en blanco: se crean recién cuando están completas; mientras tanto viven en el navegador ----
@@ -1488,31 +1662,15 @@ export function GenusGrid<T>({
     [columnKeys]
   );
 
-  // ---- Modo planilla: Ctrl+Z / Ctrl+Y valen con una celda activa aunque el foco esté en la página (el motor no enfoca nada) ----
-  useEffect(() => {
-    if (!sheet) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!activeRef.current || !(event.ctrlKey || event.metaKey)) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      const key = event.key.toLowerCase();
-      if (key === "z" && !event.shiftKey) {
-        event.preventDefault();
-        undoLast();
-      } else if (key === "y" || (key === "z" && event.shiftKey)) {
-        event.preventDefault();
-        redoLast();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [sheet, undoLast, redoLast]);
-
   // ---- filas como en Excel: insertar en blanco y mover (el orden queda guardado en el servidor) ----
   const rowOpBusy = useRef(false);
   const runRowOp = useCallback(
     async (kind: "above" | "below" | "up" | "down") => {
       if (!rowOps || rowOpBusy.current) return;
+      if (isViewActive(view)) {
+        setNotice("Quitá el orden o los filtros de la vista para insertar o mover filas (el orden de la hoja no es el que ves).");
+        return;
+      }
       // Al tocar un botón de la barra el motor suelta la selección: se usa la última (como hace el resto de la barra).
       const sel = selectionRef.current ?? lastRangeRef.current;
       if (!sel) return;
@@ -1568,7 +1726,7 @@ export function GenusGrid<T>({
         rowOpBusy.current = false;
       }
     },
-    [rowOps, markSaved]
+    [rowOps, markSaved, view]
   );
   const runRowOpRef = useRef(runRowOp);
   useEffect(() => {
@@ -1590,17 +1748,8 @@ export function GenusGrid<T>({
     return () => document.removeEventListener("keydown", onKey, true);
   }, [sheet, rowOps, testId]);
 
-  // ---- Ctrl+Z (fuera de un input) ----
   const onKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Tab") tabDir.current = event.shiftKey ? -1 : 1;
-    if (sheet) return; // en modo planilla lo maneja el listener global (ver arriba)
-    const key = event.key.toLowerCase();
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z") {
-      if ((event.target as HTMLElement).tagName === "INPUT") return;
-      event.preventDefault();
-      event.stopPropagation();
-      undoLast();
-    }
   };
 
   // ---- teclado y mouse «como Google Sheets» (edición directa, navegación y selección) ----
@@ -1781,40 +1930,6 @@ export function GenusGrid<T>({
     if (idx != null) gridRef.current?.setActiveCell({ col: a.col, row: idx });
   }, [displayRows]);
 
-  // ---- buscar y reemplazar (solo celdas editables de registros reales; las calculadas/protegidas no se tocan) ----
-  const findMatches = useMemo(() => {
-    const needle = findText;
-    if (!findOpen || !needle) return { diffs: [] as CellDiff[], rows: 0, first: null as { row: number; col: number } | null };
-    const flags = findCase ? "g" : "gi";
-    const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-    const diffs: CellDiff[] = [];
-    const rowSet = new Set<string>();
-    let first: { row: number; col: number } | null = null;
-    gridRows.forEach((row, rowIdx) => {
-      if (isDraftRowId(row.__id)) return;
-      columns.forEach((col, colIdx) => {
-        if (findCol && col.key !== findCol) return;
-        if (col.noFill || row.__prot[col.key]) return;
-        const current = String(row[col.key] ?? "");
-        re.lastIndex = 0;
-        if (!re.test(current)) return;
-        re.lastIndex = 0;
-        const next = current.replace(re, () => replaceText);
-        if (next.trim() === current.trim()) return;
-        diffs.push({ rowId: row.__id, columnKey: col.key, oldValue: current, newValue: next.trim() });
-        rowSet.add(row.__id);
-        if (!first) first = { row: rowIdx, col: colIdx };
-      });
-    });
-    return { diffs, rows: rowSet.size, first };
-  }, [findOpen, findText, replaceText, findCol, findCase, gridRows, columns]);
-  const doReplaceAll = () => {
-    if (findMatches.diffs.length === 0) return;
-    processDiffs(findMatches.diffs, [], [`Reemplazo: ${findMatches.diffs.length} celda${findMatches.diffs.length === 1 ? "" : "s"} en ${findMatches.rows} fila${findMatches.rows === 1 ? "" : "s"} (se puede deshacer)`]);
-    setReplaceConfirm(false);
-    setFindOpen(false);
-  };
-
   // ---- pegar varias filas (Excel/Sheets) sobre las filas en blanco: se mapea a las columnas editables y se crean al completarse ----
   const pasteTextIntoDrafts = useCallback(
     (text: string): boolean => {
@@ -1849,7 +1964,8 @@ export function GenusGrid<T>({
     const sel = selectionRef.current;
     if (sel) return sel;
     const a = activeRef.current;
-    return a ? { min: a, max: a } : null;
+    // Sin celda activa (el clic en un menú o en la barra de contenido la suelta) se usa la última selección conocida.
+    return a ? { min: a, max: a } : lastRangeRef.current;
   }, []);
   /** Texto de las celdas de un rango (lo que ve el usuario; las casillas como TRUE/FALSE). */
   const copyMatrix = useCallback(
@@ -2117,6 +2233,391 @@ export function GenusGrid<T>({
   );
 
   const baseHeight = height ?? Math.min(maxHeight, (gridRows.length + 1) * rowHeight + 24);
+  // ---- PR 3: buscar y reemplazar (Ctrl+F / Ctrl+H), rellenar abajo/derecha, menú contextual, barra de contenido, ancho ----
+  const scrollCellIntoView = useCallback(
+    (cell: { row: number; col: number }) => {
+      const sc = rootRef.current?.querySelector<HTMLElement>(".dsg-container");
+      if (!sc) return;
+      const top = cell.row * rowHeight;
+      const bottom = top + rowHeight * 2; // + fila de encabezado fija
+      if (top < sc.scrollTop) sc.scrollTop = top;
+      else if (bottom > sc.scrollTop + sc.clientHeight) sc.scrollTop = bottom - sc.clientHeight;
+      const head = sc.querySelector<HTMLElement>(`.dsg-cell-header.genus-col-${cell.col}`);
+      if (head) {
+        const h = head.getBoundingClientRect();
+        const c = sc.getBoundingClientRect();
+        if (h.left < c.left + 60) sc.scrollLeft -= c.left + 60 - h.left;
+        else if (h.right > c.right) sc.scrollLeft += h.right - c.right;
+      }
+    },
+    [rowHeight]
+  );
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const openFind = useCallback(
+    (focusReplace = false) => {
+      const r = selectionRef.current;
+      const multi = !!r && (r.max.row > r.min.row || r.max.col > r.min.col);
+      setFindRange(multi ? { min: { ...r!.min }, max: { ...r!.max } } : null);
+      setFindCol((c) => (multi ? FIND_SELECTION : c === FIND_SELECTION ? "" : c));
+      setConfirmSig(null);
+      setFindOpen(true);
+      // El motor atiende las teclas del documento mientras haya una celda activa (escribir empezaría a editarla): se suelta.
+      gridRef.current?.setActiveCell(null);
+      // El motor puede devolver el foco a la página justo después de la tecla: se reintenta hasta que el campo lo tenga.
+      const want = focusReplace && canEdit ? "replace" : "find";
+      [0, 60, 200, 450].forEach((ms) =>
+        window.setTimeout(() => {
+          const el = want === "replace" ? replaceInputRef.current : findInputRef.current;
+          if (el && document.activeElement !== el) {
+            el.focus();
+            el.select();
+          }
+        }, ms)
+      );
+    },
+    [canEdit]
+  );
+  const currentMatch = curIdx >= 0 ? matches[curIdx] : undefined;
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    setConfirmSig(null);
+    const m = currentMatch;
+    // El foco vuelve a la grilla, sobre la coincidencia actual (como Sheets).
+    window.setTimeout(() => {
+      if (m) gridRef.current?.setActiveCell({ col: m.col, row: m.row });
+      else if (lastRangeRef.current) gridRef.current?.setActiveCell(lastRangeRef.current.min);
+    }, 30);
+  }, [currentMatch]);
+  const goMatch = (dir: 1 | -1) => {
+    setConfirmSig(null);
+    setFindIdx(stepMatch(curIdx, matches.length, dir));
+  };
+  const curRow = currentMatch?.rowId;
+  const curCol = currentMatch?.columnKey;
+  useEffect(() => {
+    if (findOpen && currentMatch) scrollCellIntoView(currentMatch);
+    // solo cuando cambia la coincidencia actual
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOpen, curRow, curCol, scrollCellIntoView]);
+  const replacePlan = useMemo(
+    () => (findOpen && findText ? planReplace(findCells, findOpts, replaceText, findScope) : null),
+    [findOpen, findText, findCells, findOpts, replaceText, findScope]
+  );
+  const replaceBlockedNote = (p: { blockedProtected: number; blockedCalculated: number }): string[] => {
+    const out: string[] = [];
+    if (p.blockedProtected > 0) out.push(`${p.blockedProtected} coincidencia${p.blockedProtected === 1 ? "" : "s"} en celdas protegidas / solo lectura no se modifica${p.blockedProtected === 1 ? "" : "n"}`);
+    if (p.blockedCalculated > 0) out.push(`${p.blockedCalculated} en columnas calculadas no se modifica${p.blockedCalculated === 1 ? "" : "n"}`);
+    return out;
+  };
+  const doReplaceAll = () => {
+    const p = replacePlan;
+    if (!p || p.diffs.length === 0) return;
+    setReplaceConfirm(false);
+    processDiffs(p.diffs, [], [`Reemplazo: ${p.diffs.length} celda${p.diffs.length === 1 ? "" : "s"} en ${p.rows} fila${p.rows === 1 ? "" : "s"} (un solo lote; se puede deshacer)`, ...replaceBlockedNote(p)]);
+  };
+  const doReplaceOne = () => {
+    const m = currentMatch;
+    if (!m) return;
+    const p = planReplace(findCells, findOpts, replaceText, findScope, { rowId: m.rowId, columnKey: m.columnKey });
+    if (p.diffs.length === 0) {
+      setNotice(p.blockedProtected + p.blockedCalculated > 0 ? "Esa celda es protegida, de solo lectura o calculada: no se reemplaza." : "Esa celda ya tiene ese valor.");
+      goMatch(1);
+      return;
+    }
+    processDiffs(p.diffs, [], []);
+  };
+
+  const fillEdge = useCallback(
+    (dir: "down" | "right", rangeArg?: SheetRange) => {
+      if (!canEdit) return;
+      const r = rangeArg ?? currentRange();
+      if (!r) return;
+      const writes = planEdgeFill(r, dir, (row, col) => cellInfoAt(row, col)?.current ?? "", { rows: gridRowsRef.current.length, cols: columnKeys.length });
+      if (writes.length === 0) {
+        setNotice(dir === "down" ? "No hay una celda de arriba para copiar." : "No hay una celda a la izquierda para copiar.");
+        return;
+      }
+      const batch = planBatch(writes, cellInfoAt, { coerce: false, skipNoFill: true });
+      const note = describeOmitted(batch.omitted);
+      setFillChip(null);
+      processDiffs(batch.diffs, batch.skipped, note ? [note] : []);
+    },
+    [canEdit, currentRange, cellInfoAt, columnKeys, processDiffs]
+  );
+
+  // Atajos: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Ctrl+D / Ctrl+R, Ctrl+F / Ctrl+H. Solo con una celda activa de ESTA grilla (o con el foco en su
+  // buscador / barra de contenido): con el foco en otro campo o en otra parte de la página no se secuestra nada.
+  const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  const findOpenRef = useRef(false);
+  useLayoutEffect(() => {
+    findOpenRef.current = findOpen;
+    shortcutRef.current = (event) => {
+      if (event.key === "Escape" && findOpen && !event.ctrlKey && !event.metaKey) {
+        const t0 = event.target as HTMLElement | null;
+        const neutral0 = !t0 || t0 === document.body || t0 === document.documentElement;
+        if (!t0?.closest?.('[role="dialog"]') && !t0?.classList?.contains("dsg-input") && (neutral0 || !!(t0 && rootRef.current?.contains(t0)))) {
+          event.preventDefault();
+          closeFind();
+        }
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (!["z", "y", "f", "h", "d", "r"].includes(key)) return;
+      const t = event.target as HTMLElement | null;
+      if (t?.closest?.('[role="dialog"]')) return;
+      const neutral = !t || t === document.body || t === document.documentElement;
+      const inRoot = !!t && !!rootRef.current?.contains(t);
+      const inPanel = inRoot && !!t?.closest?.("[data-grid-panel]");
+      const editingCell = inRoot && !!t?.classList?.contains("dsg-input");
+      if (key === "f" || key === "h") {
+        if (!inPanel && (editingCell || !activeRef.current || !(neutral || inRoot))) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        openFind(key === "h");
+        return;
+      }
+      if (t?.closest?.("input, textarea, select, [contenteditable='true']")) return; // el campo se queda con su propio deshacer
+      // Con la búsqueda abierta la celda activa se soltó (para que escribir no la edite): deshacer/rehacer siguen valiendo.
+      if (!activeRef.current && !(findOpen && (key === "z" || key === "y") && (neutral || inRoot))) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (key === "z" && !event.shiftKey) undoLast();
+      else if (key === "y" || (key === "z" && event.shiftKey)) redoLast();
+      else if (key === "d" && !event.shiftKey) fillEdge("down");
+      else if (key === "r" && !event.shiftKey) fillEdge("right");
+    };
+  });
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => shortcutRef.current(e);
+    document.addEventListener("keydown", on, true);
+    return () => document.removeEventListener("keydown", on, true);
+  }, []);
+
+  // ---- menú contextual (clic derecho / pulsación larga) ----
+  const openCtxMenu = useCallback(
+    (x: number, y: number) => {
+      const r = currentRange();
+      if (!r) return;
+      setCtxMenu({ x, y, range: { min: { ...r.min }, max: { ...r.max } } });
+    },
+    [currentRange]
+  );
+  const onContextMenuRoot = (e: React.MouseEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.closest("input, textarea, select, [data-grid-panel]")) return; // menú nativo de los campos de texto
+    const cellEl = t.closest(".dsg-cell");
+    if (!cellEl || cellEl.classList.contains("dsg-cell-header") || cellEl.classList.contains("dsg-cell-sticky-right")) return;
+    e.preventDefault();
+    const { clientX, clientY } = e;
+    window.setTimeout(() => openCtxMenu(clientX, clientY), 0); // el motor ya seleccionó la celda del clic
+  };
+  // Pulsación larga con el dedo (iOS no dispara «contextmenu»): abre el mismo menú.
+  useEffect(() => {
+    let timer: number | null = null;
+    let origin: { x: number; y: number } | null = null;
+    const clear = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+    };
+    const down = (e: PointerEvent) => {
+      clear();
+      if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+      const t = e.target as HTMLElement | null;
+      const cellEl = t?.closest?.(".dsg-cell");
+      if (!cellEl || !rootRef.current?.contains(cellEl) || cellEl.classList.contains("dsg-cell-header") || cellEl.classList.contains("dsg-cell-sticky-right")) return;
+      origin = { x: e.clientX, y: e.clientY };
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (origin) openCtxMenu(origin.x, origin.y);
+      }, 650);
+    };
+    const move = (e: PointerEvent) => {
+      if (origin && Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) clear();
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", clear, true);
+    document.addEventListener("pointercancel", clear, true);
+    return () => {
+      clear();
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", clear, true);
+      document.removeEventListener("pointercancel", clear, true);
+    };
+  }, [openCtxMenu]);
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+      if (e instanceof PointerEvent && (e.target as HTMLElement | null)?.closest?.(".genus-ctx-menu")) return;
+      setCtxMenu(null);
+    };
+    document.addEventListener("pointerdown", close, true);
+    document.addEventListener("keydown", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("pointerdown", close, true);
+      document.removeEventListener("keydown", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [ctxMenu]);
+  const runCtx = async (id: string) => {
+    const menu = ctxMenu;
+    setCtxMenu(null);
+    if (!menu) return;
+    const r = menu.range;
+    // Que la selección siga siendo la del clic aunque el menú haya tomado el foco.
+    lastRangeRef.current = { min: { ...r.min }, max: { ...r.max } };
+    switch (id) {
+      case "copy":
+      case "cut": {
+        const matrix = copyMatrix(r);
+        const ok = await writeClipboard(matrix);
+        if (!ok) return setNotice("El navegador no permitió copiar. Probá con el teclado (Ctrl+C) o permití el portapapeles.");
+        if (id === "cut") clearRange(r);
+        else setNotice(`Copiado: ${matrix.length} fila${matrix.length === 1 ? "" : "s"} × ${r.max.col - r.min.col + 1} columna${r.max.col === r.min.col ? "" : "s"}.`);
+        return;
+      }
+      case "paste": {
+        let text = "";
+        try {
+          text = await navigator.clipboard.readText();
+        } catch {
+          return setNotice("El navegador no permitió leer el portapapeles. Permitilo o pegá con el teclado (Ctrl+V).");
+        }
+        return void pasteText(text);
+      }
+      case "clear":
+        return clearRange(r);
+      case "filldown":
+        return fillEdge("down", r);
+      case "fillright":
+        return fillEdge("right", r);
+      case "row-above":
+        return void runRowOp("above");
+      case "row-below":
+        return void runRowOp("below");
+      case "row-delete":
+        return void deleteSelectedRows();
+      case "undo":
+        return undoLast();
+      case "redo":
+        return redoLast();
+      case "find":
+        return openFind(false);
+    }
+  };
+
+  // ---- barra de contenido de la celda activa (valor completo; se edita y se guarda al confirmar) ----
+  const barRowIdx = barCell ? displayRows.findIndex((r) => r.__id === barCell.rowId) : -1;
+  const barRow = barRowIdx >= 0 ? displayRows[barRowIdx] : undefined;
+  const barCol = barCell ? columnByKey.get(barCell.columnKey) : undefined;
+  const barShown = barRow && barCol ? String(barRow[barCol.key] ?? "") : "";
+  const barProtected = barRow && barCol ? (barRow.__prot[barCol.key] ?? null) : null;
+  const commitBar = () => {
+    const draft = barDraft;
+    setBarDraft(null);
+    if (draft === null || !barRow || !barCol) return;
+    const kind = barCol.kind ?? "text";
+    const value = kind === "bool" ? normalizeBoolText(draft) : draft.trim();
+    if (value === barBase.trim()) return;
+    if (barProtected) {
+      setNotice(`Celda protegida: ${barProtected}`);
+      return;
+    }
+    processDiffs([{ rowId: barRow.__id, columnKey: barCol.key, oldValue: barBase, newValue: value }], []);
+    window.setTimeout(() => gridRef.current?.setActiveCell({ col: columnKeys.indexOf(barCol.key), row: barRowIdx }), 30);
+  };
+
+  // ---- ancho de columnas: arrastrar el borde o doble clic para autoajustar ----
+  useEffect(() => {
+    try {
+      if (Object.keys(colWidths).length > 0 || window.localStorage.getItem(widthsKey) !== null) window.localStorage.setItem(widthsKey, JSON.stringify(colWidths));
+    } catch {
+      /* solo esta sesión */
+    }
+  }, [colWidths, widthsKey]);
+  // El motor mide las columnas una sola vez (las deja en caché por id): para que tome un ancho nuevo se vuelve a montar con otra
+  // clave, y se restauran el desplazamiento y la celda activa. Por eso mientras se arrastra solo se dibuja una guía.
+  const restoreRef = useRef<{ top: number; left: number; active: { col: number; row: number } | null } | null>(null);
+  const applyWidths = useCallback((update: (prev: Record<string, number>) => Record<string, number>) => {
+    const sc = rootRef.current?.querySelector<HTMLElement>(".dsg-container");
+    restoreRef.current = { top: sc?.scrollTop ?? 0, left: sc?.scrollLeft ?? 0, active: activeRef.current ? { ...activeRef.current } : null };
+    setColWidths(update);
+  }, []);
+  useEffect(() => {
+    const r = restoreRef.current;
+    if (!r) return;
+    restoreRef.current = null;
+    const id = window.requestAnimationFrame(() => {
+      const sc = rootRef.current?.querySelector<HTMLElement>(".dsg-container");
+      if (sc) {
+        sc.scrollTop = r.top;
+        sc.scrollLeft = r.left;
+      }
+      if (r.active) gridRef.current?.setActiveCell(r.active);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [colWidths]);
+  const [resizeGuide, setResizeGuide] = useState<{ x: number; top: number; height: number } | null>(null);
+  const onResizeStart = useCallback(
+    (key: string, e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const headEl = (e.currentTarget as HTMLElement).closest<HTMLElement>(".dsg-cell-header");
+      const startW = headEl?.getBoundingClientRect().width ?? 120;
+      const startX = e.clientX;
+      const box = rootRef.current?.querySelector<HTMLElement>(".dsg-container")?.getBoundingClientRect();
+      let w = clampWidth(startW);
+      const move = (ev: MouseEvent) => {
+        w = clampWidth(startW + ev.clientX - startX);
+        setResizeGuide({ x: startX + (w - startW), top: box?.top ?? 0, height: box?.height ?? 0 });
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move, true);
+        document.removeEventListener("mouseup", up, true);
+        setResizeGuide(null);
+        if (Math.abs(w - startW) >= 1) applyWidths((prev) => ({ ...prev, [key]: w }));
+      };
+      document.addEventListener("mousemove", move, true);
+      document.addEventListener("mouseup", up, true);
+    },
+    [applyWidths]
+  );
+  const onAutofit = useCallback(
+    (key: string) => {
+      const col = columnByKey.get(key);
+      if (!col) return;
+      const sample = rootRef.current?.querySelector<HTMLElement>(".dsg-cell:not(.dsg-cell-header):not(.dsg-cell-gutter)");
+      const font = sample ? getComputedStyle(sample).font : "14px sans-serif";
+      const ctx2d = document.createElement("canvas").getContext("2d");
+      const measure = (text: string) => {
+        if (!ctx2d) return text.length * 8;
+        ctx2d.font = font;
+        return ctx2d.measureText(text).width;
+      };
+      const values = gridRowsRef.current.slice(0, 2000).map((r) => String(r[key] ?? ""));
+      const w = autofitWidth(col.title, values, measure);
+      applyWidths((prev) => ({ ...prev, [key]: w }));
+    },
+    [columnByKey, applyWidths]
+  );
+  const headerCtx = useMemo<HeaderCtxValue>(
+    () => ({
+      view,
+      onSort: (key) => setView((v) => ({ ...v, sort: nextSort(v.sort, key) })),
+      onFilter: (key, text) => setView((v) => ({ ...v, filters: { ...v.filters, [key]: text } })),
+      onResizeStart,
+      onAutofit,
+    }),
+    [view, onResizeStart, onAutofit]
+  );
+
   // Hoja continua: la barra horizontal fija tiene que verse SIN bajar la página (escritorio y tablet). Lo que hay
   // arriba de la grilla (barra de vista, avisos, filas en blanco) cambia, así que se mide el pie real y se achica el
   // alto de la hoja lo que sobre; nunca por debajo de MIN_SHEET_HEIGHT ni por encima del alto calculado.
@@ -2219,11 +2720,36 @@ export function GenusGrid<T>({
     guardRef.current?.lock(2500);
   }, [rows, drafts, columns]);
 
+  const ctxItems: ({ id: string; label: string; hint?: string; disabled?: boolean } | "hr")[] = (() => {
+    if (!ctxMenu) return [];
+    const r = ctxMenu.range;
+            const canRows = sheet && canEdit;
+    const items: ({ id: string; label: string; hint?: string; disabled?: boolean } | "hr")[] = [
+              { id: "copy", label: "Copiar", hint: "Ctrl+C" },
+              ...(canEdit
+                ? ([
+                    { id: "cut", label: "Cortar", hint: "Ctrl+X" },
+                    { id: "paste", label: "Pegar", hint: "Ctrl+V" },
+                    { id: "clear", label: "Borrar contenido", hint: "Supr" },
+                    "hr",
+                    { id: "filldown", label: "Rellenar abajo", hint: "Ctrl+D", disabled: r.min.row === r.max.row && r.min.row === 0 },
+                    { id: "fillright", label: "Rellenar a la derecha", hint: "Ctrl+R", disabled: r.min.col === r.max.col && r.min.col === 0 },
+                  ] as const)
+                : []),
+              ...(canRows && rowOps ? (["hr", { id: "row-above", label: "Insertar fila arriba" }, { id: "row-below", label: "Insertar fila abajo" }] as const) : []),
+              ...(canRows && rowDelete ? ([{ id: "row-delete", label: r.max.row > r.min.row ? `Eliminar ${r.max.row - r.min.row + 1} filas` : "Eliminar fila" }] as const) : []),
+              "hr",
+              ...(canEdit ? ([{ id: "undo", label: "Deshacer", hint: "Ctrl+Z", disabled: undoDepth === 0 }, { id: "redo", label: "Rehacer", hint: "Ctrl+Y", disabled: redoDepth === 0 }] as const) : []),
+              { id: "find", label: "Buscar y reemplazar…", hint: "Ctrl+F" },
+            ];
+    return items;
+  })();
   const dsg = (
     <RowCheckContext.Provider value={rowCheck ?? null}>
+    <HeaderContext.Provider value={headerCtx}>
     <DataSheetGrid<GenusGridRow>
       // Si cambian las columnas (otra pestaña/semana) el motor se remonta: sus encabezados no se actualizan en caliente.
-      key={columns.map((c) => `${c.key}:${c.title}:${c.fixedWidth ? c.basis : ""}`).join("|")}
+      key={`${columns.map((c) => `${c.key}:${c.title}:${c.fixedWidth ? c.basis : ""}`).join("|")}#${JSON.stringify(colWidths)}`}
       ref={gridRef}
       value={displayRows}
       onChange={(next) => handleChange(next)}
@@ -2261,12 +2787,19 @@ export function GenusGrid<T>({
       onActiveCellChange={(arg) => {
         activeRef.current = arg.cell ? { col: arg.cell.col, row: arg.cell.row } : null;
         activeIdRef.current = arg.cell ? (gridRowsRef.current[arg.cell.row]?.__id ?? null) : null;
+        if (arg.cell) {
+          const rid = gridRowsRef.current[arg.cell.row]?.__id;
+          const ck = columnKeys[arg.cell.col];
+          if (rid && ck) setBarCell((prev) => (prev && prev.rowId === rid && prev.columnKey === ck && prev.row === arg.cell!.row && prev.col === arg.cell!.col ? prev : { rowId: rid, columnKey: ck, row: arg.cell!.row, col: arg.cell!.col }));
+          setBarDraft(null);
+        }
         if (arg.cell) lastRangeRef.current = { min: { col: arg.cell.col, row: arg.cell.row }, max: { col: arg.cell.col, row: arg.cell.row } };
         if (!arg.cell) syncSelection(null);
         else if (!selectionRef.current || (selectionRef.current.min.row === selectionRef.current.max.row && selectionRef.current.min.col === selectionRef.current.max.col)) syncSelection(null);
         onActiveCellChange(arg);
       }}
     />
+    </HeaderContext.Provider>
     </RowCheckContext.Provider>
   );
 
@@ -2276,6 +2809,7 @@ export function GenusGrid<T>({
       className="space-y-2"
       data-testid={testId}
       onKeyDownCapture={onKeyDownCapture}
+      onContextMenu={onContextMenuRoot}
     >
       <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
         <span data-testid={`${testId}-status`} data-state={saveState} className="font-medium">
@@ -2331,46 +2865,102 @@ export function GenusGrid<T>({
               Eliminar {selectedRowCount > 1 ? `${selectedRowCount} filas` : "fila"}
             </Button>
           ) : null}
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            onClick={undoLast}
-            disabled={undoDepth === 0}
-            data-testid={`${testId}-undo`}
-          >
-            <Undo2 className="size-3.5" aria-hidden="true" />
-            Deshacer
+          {canEdit ? (
+            <>
+              <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={undoLast} disabled={undoDepth === 0} data-testid={`${testId}-undo`} title="Deshacer (Ctrl+Z): vuelve a guardar el valor anterior, salvo en celdas que otra persona cambió después">
+                <Undo2 className="size-3.5" aria-hidden="true" />
+                Deshacer
+              </Button>
+              <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={redoLast} disabled={redoDepth === 0} data-testid={`${testId}-redo`} title="Rehacer (Ctrl+Y / Ctrl+Shift+Z)">
+                <Redo2 className="size-3.5" aria-hidden="true" />
+                Rehacer
+              </Button>
+            </>
+          ) : null}
+          <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={() => openFind(false)} data-testid={`${testId}-find-btn`} title="Buscar y reemplazar (Ctrl+F / Ctrl+H)">
+            <Replace className="size-3.5" aria-hidden="true" />
+            Buscar y reemplazar
           </Button>
-          {sheet && canEdit ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={() => { setReplaceConfirm(false); setFindOpen(true); }}
-              data-testid={`${testId}-find-btn`}
-            >
-              <Replace className="size-3.5" aria-hidden="true" />
-              Buscar y reemplazar
+          {isViewActive(view) ? (
+            <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={() => setView(EMPTY_VIEW)} data-testid={`${testId}-clear-view`} title="Quita el orden y los filtros de las columnas (no cambia ningún dato)">
+              <X className="size-3.5" aria-hidden="true" />
+              Quitar orden / filtros
             </Button>
           ) : null}
-          {sheet ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              onClick={redoLast}
-              disabled={redoDepth === 0}
-              data-testid={`${testId}-redo`}
-            >
-              <Redo2 className="size-3.5" aria-hidden="true" />
-              Rehacer
+          {Object.keys(colWidths).length > 0 ? (
+            <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" onClick={() => applyWidths(() => ({}))} data-testid={`${testId}-reset-widths`} title="Vuelve al ancho original de las columnas">
+              Restablecer anchos
             </Button>
           ) : null}
         </div>
+      </div>
+
+      {findOpen ? (
+        <div className="flex flex-wrap items-center gap-2 rounded border border-[var(--os-border)] bg-[var(--os-surface)] p-2 text-xs" role="search" data-grid-panel data-testid={`${testId}-find-panel`}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeFind(); } }}>
+          <input ref={findInputRef} value={findText} onChange={(e) => setFindText(e.target.value)} placeholder="Buscar" aria-label="Buscar" autoComplete="off"
+            className="h-8 w-44 rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-2" data-testid={`${testId}-find-text`}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); goMatch(e.shiftKey ? -1 : 1); } }} />
+          <span className="min-w-20 text-[var(--os-text-muted)]" data-testid={`${testId}-find-count`} aria-live="polite">
+            {findText ? `${matches.length ? `${curIdx + 1} de ${matches.length} · ` : "Sin resultados · "}${matches.length} celda${matches.length === 1 ? "" : "s"} en ${new Set(matches.map((m) => m.rowId)).size} fila${new Set(matches.map((m) => m.rowId)).size === 1 ? "" : "s"}` : "Escribí qué buscar."}
+          </span>
+          <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" disabled={matches.length === 0} onClick={() => goMatch(-1)} data-testid={`${testId}-find-prev`} aria-label="Anterior"><ChevronUp className="size-3.5" aria-hidden="true" /></Button>
+          <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" disabled={matches.length === 0} onClick={() => goMatch(1)} data-testid={`${testId}-find-next`} aria-label="Siguiente"><ChevronDown className="size-3.5" aria-hidden="true" /></Button>
+          <select value={findCol} onChange={(e) => setFindCol(e.target.value)} aria-label="Dónde buscar" className="h-8 rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-1" data-testid={`${testId}-find-col`}>
+            <option value="">Toda la tabla</option>
+            {findRange ? <option value={FIND_SELECTION}>Solo la selección</option> : null}
+            {columns.map((c) => (<option key={c.key} value={c.key}>Columna: {c.title}</option>))}
+          </select>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={findCase} onChange={(e) => setFindCase(e.target.checked)} data-testid={`${testId}-find-case`} /> Mayúsculas</label>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={findWhole} onChange={(e) => setFindWhole(e.target.checked)} data-testid={`${testId}-find-whole`} /> Celda completa</label>
+          {canEdit ? (
+            <>
+              <input ref={replaceInputRef} value={replaceText} onChange={(e) => { setReplaceText(e.target.value); setReplaceConfirm(false); }} placeholder="Reemplazar por" aria-label="Reemplazar por" autoComplete="off"
+                className="h-8 w-40 rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-2" data-testid={`${testId}-replace-text`}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); doReplaceOne(); } }} />
+              <Button type="button" variant="secondary" size="sm" className="h-7 px-2 text-xs" disabled={matches.length === 0} onClick={doReplaceOne} data-testid={`${testId}-replace-one`}>Reemplazar</Button>
+              {replaceConfirm ? (
+                <Button type="button" size="sm" className="h-7 px-2 text-xs" disabled={!replacePlan || replacePlan.diffs.length === 0} onClick={doReplaceAll} data-testid={`${testId}-replace-confirm`}>
+                  Confirmar: reemplazar {replacePlan?.diffs.length ?? 0} celda{replacePlan?.diffs.length === 1 ? "" : "s"}
+                </Button>
+              ) : (
+                <Button type="button" size="sm" className="h-7 px-2 text-xs" disabled={!replacePlan || replacePlan.diffs.length === 0} onClick={() => ((replacePlan?.diffs.length ?? 0) > 1 ? setReplaceConfirm(true) : doReplaceAll())} data-testid={`${testId}-replace-all`}>
+                  Reemplazar todo
+                </Button>
+              )}
+              {replacePlan && findText ? (
+                <span className="w-full text-[11px] text-[var(--os-text-muted)]" data-testid={`${testId}-replace-preview`}>
+                  Se reemplazarían {replacePlan.diffs.length} celda{replacePlan.diffs.length === 1 ? "" : "s"} en {replacePlan.rows} fila{replacePlan.rows === 1 ? "" : "s"}, en un solo lote y con Deshacer
+                  {replaceBlockedNote(replacePlan).length ? ` · ${replaceBlockedNote(replacePlan).join(" · ")}` : ""}.
+                </span>
+              ) : null}
+            </>
+          ) : null}
+          <Button type="button" variant="secondary" size="sm" className="ml-auto h-7 px-2 text-xs" onClick={closeFind} data-testid={`${testId}-find-close`}>Cerrar</Button>
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-2 text-xs" data-grid-panel data-testid={`${testId}-formula-bar`}>
+        <span className="min-w-24 max-w-64 shrink-0 truncate font-medium text-[var(--os-text-muted)]" data-testid={`${testId}-formula-label`} title={barRow && barCol ? `${barCol.title} · fila ${barRowIdx + 1}` : ""}>
+          {barRow && barCol ? `${barCol.title} · ${barRowIdx + 1}` : "Celda"}
+        </span>
+        <input
+          value={barDraft ?? barShown}
+          readOnly={!barRow || !canEdit || Boolean(barProtected) || (barCol?.kind === "bool")}
+          onChange={(e) => { if (barDraft === null) setBarBase(barShown); setBarDraft(e.target.value); }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") { e.preventDefault(); commitBar(); }
+            else if (e.key === "Escape") { e.preventDefault(); setBarDraft(null); window.setTimeout(() => barCell && gridRef.current?.setActiveCell({ col: barCell.col, row: barCell.row }), 0); }
+          }}
+          onBlur={() => { if (barDraft !== null) commitBar(); }}
+          aria-label="Contenido de la celda activa"
+          title={barProtected ? `Protegida: ${barProtected}` : "Contenido completo de la celda activa (Enter guarda, Esc cancela)"}
+          autoComplete="off"
+          className="h-7 min-w-0 flex-1 rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-2 read-only:text-[var(--os-text-muted)]"
+          data-testid={`${testId}-formula-input`}
+        />
+        {barProtected ? <Lock className="size-3.5 shrink-0 text-[var(--os-text-muted)]" aria-label={barProtected} /> : null}
       </div>
 
       {sheet && canEdit ? (
@@ -2594,48 +3184,31 @@ export function GenusGrid<T>({
       ) : null}
       {hint && <p className="text-[11px] text-[var(--os-text-muted)]">{hint}</p>}
 
-      <Dialog open={findOpen} onOpenChange={(o) => { setFindOpen(o); if (!o) setReplaceConfirm(false); }}>
-        <DialogContent className="max-w-md" data-testid={`${testId}-find-dialog`}>
-          <DialogHeader>
-            <DialogTitle>Buscar y reemplazar</DialogTitle>
-            <DialogDescription>Solo cambia celdas editables. Las columnas calculadas o protegidas no se tocan. Se puede deshacer.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 text-sm">
-            <label className="block">Buscar<input value={findText} onChange={(e) => { setFindText(e.target.value); setReplaceConfirm(false); }} className="mt-1 min-h-11 w-full rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-3" data-testid={`${testId}-find-text`} autoComplete="off" /></label>
-            <label className="block">Reemplazar por<input value={replaceText} onChange={(e) => { setReplaceText(e.target.value); setReplaceConfirm(false); }} className="mt-1 min-h-11 w-full rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-3" data-testid={`${testId}-replace-text`} autoComplete="off" /></label>
-            <label className="block">En la columna
-              <select value={findCol} onChange={(e) => { setFindCol(e.target.value); setReplaceConfirm(false); }} className="mt-1 min-h-11 w-full rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-2" data-testid={`${testId}-find-col`}>
-                <option value="">Todas las editables</option>
-                {columns.filter((c) => !c.noFill).map((c) => (<option key={c.key} value={c.key}>{c.title}</option>))}
-              </select>
-            </label>
-            <label className="flex min-h-11 items-center gap-2"><input type="checkbox" className="size-5" checked={findCase} onChange={(e) => setFindCase(e.target.checked)} /> Distinguir mayúsculas</label>
-            <p className="text-xs text-[var(--os-text-muted)]" data-testid={`${testId}-find-count`}>
-              {findText ? `${findMatches.diffs.length} celda${findMatches.diffs.length === 1 ? "" : "s"} en ${findMatches.rows} fila${findMatches.rows === 1 ? "" : "s"}` : "Escribí qué buscar."}
-            </p>
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setFindOpen(false)}>Cerrar</Button>
-            <Button
-              variant="secondary"
-              disabled={!findMatches.first}
-              onClick={() => { if (findMatches.first) { setFindOpen(false); gridRef.current?.setActiveCell({ col: findMatches.first.col, row: findMatches.first.row }); } }}
-              data-testid={`${testId}-find-go`}
-            >
-              Ir a la primera
-            </Button>
-            {replaceConfirm ? (
-              <Button disabled={findMatches.diffs.length === 0} onClick={doReplaceAll} data-testid={`${testId}-replace-confirm`}>
-                Confirmar: reemplazar {findMatches.diffs.length} celda{findMatches.diffs.length === 1 ? "" : "s"}
-              </Button>
+      {resizeGuide ? <div aria-hidden="true" style={{ position: "fixed", left: resizeGuide.x, top: resizeGuide.top, height: resizeGuide.height, width: 2, background: "var(--os-teal, #0f766e)", zIndex: 70, pointerEvents: "none" }} data-testid={`${testId}-resize-guide`} /> : null}
+
+      {ctxMenu ? (
+        <div
+          className="genus-ctx-menu"
+          role="menu"
+          aria-label="Menú de celdas"
+          data-testid={`${testId}-ctx-menu`}
+          style={{ left: Math.max(4, Math.min(ctxMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 240)), top: Math.max(4, Math.min(ctxMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 380)) }}
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {ctxItems.map((it, i) =>
+            it === "hr" ? (
+              <hr key={`hr${i}`} />
             ) : (
-              <Button disabled={findMatches.diffs.length === 0} onClick={() => (findMatches.diffs.length > 1 ? setReplaceConfirm(true) : doReplaceAll())} data-testid={`${testId}-replace-all`}>
-                Reemplazar todo
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              <button key={it.id} type="button" role="menuitem" disabled={it.disabled} onClick={() => void runCtx(it.id)} data-testid={`${testId}-ctx-${it.id}`}>
+                <span>{it.label}</span>
+                {it.hint ? <kbd>{it.hint}</kbd> : null}
+              </button>
+            )
+          )}
+        </div>
+      ) : null}
 
       <Dialog open={preview !== null} onOpenChange={(open) => !open && setPreview(null)}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" data-testid={`${testId}-preview`}>
