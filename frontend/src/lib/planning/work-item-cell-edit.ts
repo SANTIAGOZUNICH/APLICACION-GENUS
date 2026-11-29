@@ -141,4 +141,5 @@ export type WorkItemCellResultCode = "NOT_FOUND" | "PROTECTED" | "INVALID" | "CO
 export type WorkItemCellResult =
   | { index: number; ok: true; version: number }
   | { index: number; ok: false; code: WorkItemCellResultCode; message: string };
-export const MAX_WORK_ITEM_CELL_CHANGES = 200;
+/** Igual al lote de la grilla (400): un pegado/relleno grande viaja en UNA solicitud. */
+export const MAX_WORK_ITEM_CELL_CHANGES = 400;

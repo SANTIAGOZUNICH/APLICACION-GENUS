@@ -94,6 +94,40 @@ describe.skipIf(Boolean(PROBLEM))(`Producción edita planificación en Postgres 
     expect(ev.map((e) => e.note)).toEqual(["Asignación de lote", "Vencimiento del lote", "Reasignación de lote", "Desasignar: lote equivocado"]);
   });
 
+  it("lote de celdas (pegar / rellenar): varios trabajos × varios campos en una operación — una versión y una auditoría por trabajo; versión vieja = nada se escribe", async () => {
+    const apply = await cells();
+    const a = `native:${ids.elab}`;
+    const b = `native:${ids.env}`;
+    const va = await version(ids.elab);
+    const vb = await version(ids.env);
+    const evBefore = Number((await q("select count(*)::int n from operational_events where work_item_id = any($1::uuid[])", [[ids.elab, ids.env]]))[0]!.n);
+    const res = await apply(prod, [
+      { id: a, field: "client", value: "IT LOTE A", expectedVersion: va },
+      { id: b, field: "client", value: "IT LOTE B", expectedVersion: vb },
+      { id: a, field: "plannedQuantity", value: "1234,5", expectedVersion: va },
+      { id: b, field: "plannedQuantity", value: "12.5", expectedVersion: vb },
+      { id: a, field: "notes", value: "nota lote A", expectedVersion: va },
+      { id: b, field: "notes", value: "nota lote B", expectedVersion: vb },
+    ]);
+    expect(res.ok).toBe(true);
+    expect(res.results.every((r) => r.ok)).toBe(true);
+    const rows = await q("select id, client, planned_quantity, notes, version from work_items where id = any($1::uuid[]) order by client", [[ids.elab, ids.env]]);
+    expect(rows.map((r) => [r.client, r.planned_quantity, r.notes])).toEqual([["IT LOTE A", "1234.5", "nota lote A"], ["IT LOTE B", "12.5", "nota lote B"]]);
+    expect(rows.map((r) => Number(r.version))).toEqual([va + 1, vb + 1]);
+    const evAfter = Number((await q("select count(*)::int n from operational_events where work_item_id = any($1::uuid[])", [[ids.elab, ids.env]]))[0]!.n);
+    expect(evAfter - evBefore).toBe(2);
+    // un trabajo con versión vieja en el lote: no se escribe NINGUNA celda (todo-o-nada ante conflicto)
+    const stale = await apply(prod, [
+      { id: a, field: "notes", value: "NO DEBE GUARDARSE A", expectedVersion: va + 1 },
+      { id: b, field: "notes", value: "NO DEBE GUARDARSE B", expectedVersion: vb },
+    ]);
+    expect(stale.ok).toBe(false);
+    expect(stale.results[1]).toMatchObject({ ok: false, code: "CONFLICT" });
+    const after = await q("select notes, version from work_items where id = any($1::uuid[]) order by client", [[ids.elab, ids.env]]);
+    expect(after.map((r) => r.notes)).toEqual(["nota lote A", "nota lote B"]);
+    expect(after.map((r) => Number(r.version))).toEqual([va + 1, vb + 1]);
+  });
+
   it("trabajo informado por el sector: Producción corrige sin motivo obligatorio; decidido por Calidad → bloqueado con el procedimiento", async () => {
     const { completeWorkDurable } = await repo();
     const apply = await cells();

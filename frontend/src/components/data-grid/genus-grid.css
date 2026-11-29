@@ -103,6 +103,14 @@
   align-items: stretch;
   min-width: 0;
 }
+.genus-grid {
+  --genus-sheet-accent: var(--os-teal, #12bfb7);
+}
+/* Tablas que no son «hoja continua»: el marco solo ubica el controlador de relleno y la vista previa del rango. */
+.genus-grid-frame {
+  position: relative;
+  min-width: 0;
+}
 .genus-sheet-frame {
   position: relative;
   flex: 1 1 auto;

@@ -174,11 +174,34 @@ describe("applyWorkItemCellChanges (servicio sobre funciones canónicas)", () =>
     expect(r.results[1]).toMatchObject({ ok: false, code: "INVALID" });
   });
 
-  it("varias celdas del mismo trabajo se encadenan sobre la versión resultante", async () => {
+  it("varias celdas de planificación del mismo trabajo viajan en UNA llamada canónica (una versión)", async () => {
     const r = await applyWorkItemCellChanges(produccion, [ch("client", "OTRO"), ch("notes", "urgente")], "2026-10-08");
     expect(r.ok).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]).toMatchObject({ fn: "planning", input: { client: "OTRO", notes: "urgente", expectedVersion: 3 } });
+    expect(fake.rows.get("native:w1")).toMatchObject({ client: "OTRO", notes: "urgente", version: 4 });
+    expect(r.results.map((x) => x.ok)).toEqual([true, true]);
+  });
+
+  it("planificación + lote del mismo trabajo se encadenan sobre la versión resultante", async () => {
+    const r = await applyWorkItemCellChanges(produccion, [ch("client", "OTRO"), ch("packagingLote", "L-9", { reason: "Corrección de lote real" })], "2026-10-08");
+    expect(r.ok).toBe(true);
     expect(fake.calls.map((c) => c.input.expectedVersion)).toEqual([3, 4]);
-    expect(fake.rows.get("native:w1")).toMatchObject({ client: "OTRO", notes: "urgente", version: 5 });
+  });
+
+  it("pegado grande: hasta 400 celdas en una operación; más se rechaza", async () => {
+    const many = Array.from({ length: 401 }, () => ch("notes", "x"));
+    await expect(applyWorkItemCellChanges(produccion, many, "2026-10-08")).rejects.toThrow(/Máximo 400/);
+  });
+
+  it("versión vieja en un trabajo del lote: NO se escribe ninguna celda (todo-o-nada) y se informa el conflicto", async () => {
+    fake.rows.set("native:w2", base({ id: "native:w2" }));
+    fake.rows.get("native:w2")!.version = 9;
+    const r = await applyWorkItemCellChanges(produccion, [ch("client", "A"), { ...ch("client", "B"), id: "native:w2" }], "2026-10-08");
+    expect(r.ok).toBe(false);
+    expect(fake.calls).toHaveLength(0);
+    expect(r.results[0]).toMatchObject({ ok: false, code: "INVALID" });
+    expect(r.results[1]).toMatchObject({ ok: false, code: "CONFLICT" });
   });
 
   it("protegidos: estado/firmas, corrección de realizadas SIN motivo, decididos/cerrados y no nativos NO llegan a la base", async () => {

@@ -1,4 +1,4 @@
-# Grilla «como Google Sheets» — auditoría (PR 1 de 4)
+# Grilla «como Google Sheets» — auditoría (PR 1 y PR 2 de 4)
 
 Alcance: el componente compartido `src/components/data-grid/genus-grid.tsx` (motor `react-datasheet-grid` 4.11.6, MIT).
 Fecha de la auditoría: sobre `origin/main` (1370d3d).
@@ -66,11 +66,11 @@ Leyenda: OK = ya existía · **PR1** = implementado en esta entrega · PRn = asi
 | Selección: arrastre, Shift+clic, Shift+flechas, encabezados, fila, esquina, Ctrl+A, auto-scroll, resaltado, rangos sin editar | OK (motor); se agregan tests de mouse/teclado reales | PR1 (test) |
 | Ctrl+flechas a bordes de bloque de datos | Saltaba a los extremos de la tabla → ahora como Sheets (`selection.ts`), con Shift extiende | PR1 |
 | Selección táctil | `sheet-gestures.tsx` (modo planilla). Sin E2E táctil | verificar PR4 |
-| Ctrl+C/X/V, TSV desde/hacia Sheets/Excel, tipos, pegar valores | Copiar/pegar TSV OK; **cortar no existe**; tipos básicos (número/fecha) por columna | PR2 |
-| Borrar múltiples celdas | OK (sheet: directo; resto: preview) | PR2 (revisar) |
-| Guardado agrupado transaccional | Por lotes por fila, **no transaccional** entre filas | PR2 |
-| Manija de relleno 4 direcciones, series, previsualización | Existe solo en `sheet` (series, 4 direcciones, chip); falta en tablas no-sheet | PR2 |
-| IDs correlativos gestionados por servidor | No | PR2 |
+| Ctrl+C/X/V, TSV desde/hacia Sheets/Excel, tipos, pegar valores | **Implementado**: copiar con comillas (saltos de línea/tabs/comillas), cortar (= copiar + vaciar editables, sin eliminar registros), pegar TSV (`\r\n`, comillas), coerción por tipo de columna, un valor replica sobre el rango, mosaico, recorte; Ctrl+Shift+V = mismo pegado de solo valores | **PR2** |
+| Borrar múltiples celdas | OK: una operación (lote); en tablas no-planilla pide revisar (> 1 borrado) | **PR2** (revisado) |
+| Guardado agrupado transaccional | Una operación por acción (hasta 400 celdas/solicitud). Inventario/MP/ME: transaccional todo-o-nada. Plan semanal: validación y versiones todo-o-nada **antes** de escribir; persistencia por trabajo (ver §7) | **PR2** |
+| Manija de relleno 4 direcciones, series, previsualización | **En todas las tablas editables**: 4 direcciones, vista previa del rango, series numéricas/fechas (día y mes)/texto con número/días y meses, patrones en ciclo; un número se copia (como Sheets), Ctrl al soltar invierte | **PR2** |
+| IDs correlativos gestionados por servidor | Flag de columna `serverManaged` (celda protegida: no se escribe, pega, rellena, corta ni borra) + `noFill` para calculadas. Ninguna tabla actual lo necesita aún: se marca al conectar columnas con ID/correlativo | **PR2** (mecanismo) |
 | Deshacer/rehacer | Solo `sheet`, local y re-guardando el valor viejo (**puede revertir cambios ajenos**); no cubre pegados/arrastres de forma persistente | PR3 |
 | Buscar / reemplazar | Existe un panel (solo celdas editables) sin Ctrl+F/Ctrl+H | PR3 |
 | Menú contextual | Deshabilitado (`disableContextMenu`) | PR3 |
@@ -90,3 +90,67 @@ Props públicas sin cambios. E2E: `npm run test:e2e:grilla-sheets`.
 
 Limitación conocida del motor (previa): dos clics muy seguidos (<~100 ms) en encabezado→número de fila a veces se
 ignoran; a ritmo humano no ocurre. No se tocó.
+
+
+## 7. Qué cambió en PR 2 (copiar, cortar, pegar, arrastrar, autocompletar)
+
+Módulos puros con tests: `clipboard-tsv.ts` (parser/serializador TSV tipo Sheets/Excel; tabla HTML como respaldo),
+`cell-coerce.ts` (coerción por tipo: números `1.234,5`/`1,234.5`/`12.5`, fechas `dd/mm/aaaa`/ISO/con hora, casillas),
+`paste-plan.ts` (un valor sobre rango, mosaico, recorte), `batch-plan.ts` (de «escribir estos valores» a cambios por celda,
+con protegidas informadas y calculadas omitidas) y `fill-series.ts` extendido (Sheets: un número se copia, dos o más
+continúan la serie; fechas día a día o mes a mes; días/meses en ciclo; texto con número final; patrón en ciclo).
+En `genus-grid.tsx`: un listener de `copy`/`cut`/`paste` en el documento (captura, antes del motor) y la manija de
+relleno en **todas** las tablas editables (antes solo `sheet`). Copiar/cortar/pegar/rellenar/borrar un rango =
+**una** operación de guardado (el lote se parte solo cada 400 celdas).
+
+### Decisiones
+
+- **Atomicidad.** Inventario/MP/ME ya guardan el lote en una transacción todo-o-nada (hasta 1000 celdas). Plan semanal
+  (`PATCH /api/v1/work-items/cells`, ahora hasta **400** celdas): (1) valida TODO el lote antes de escribir (valores,
+  permisos por celda, motivos); (2) **nuevo:** verifica las versiones de todos los trabajos antes de escribir, así que una
+  versión vieja (409) no deja el lote a medias; (3) los campos de planificación de un mismo trabajo viajan en UNA llamada
+  canónica (una versión y una auditoría por trabajo, no cinco transacciones por fila). Lo que no es transaccional entre
+  trabajos distintos es la persistencia (una transacción por trabajo): ante una carrera entre la verificación y la
+  escritura o un fallo de base, el resultado es **parcial con reporte por celda**: las confirmadas se limpian, las
+  rechazadas quedan en rojo con «Reintentar / Descartar» y un detalle desplegable de las celdas rechazadas con su motivo.
+  Una transacción única exigiría reescribir las funciones canónicas de planificación (fuera de alcance).
+- **Columnas que no se pisan.** Protegidas por política (`protection`), solo lectura y `serverManaged` (ID/correlativo del
+  servidor) se informan y no se tocan; las calculadas (`noFill`) se **omiten** al pegar, rellenar y cortar (con aviso).
+  Suprimir sigue pudiendo vaciar una calculada (corrección persistente), como antes. El servidor revalida todo (403/409).
+- **Confirmación.** Se conserva la revisión previa de las tablas no-planilla (más de 5 celdas, borrado múltiple, celdas
+  protegidas, columnas sensibles); en modo `sheet` sigue guardando directo. Es una confirmación, no otra solicitud: el
+  guardado es uno.
+- **Pegado vacío.** Un portapapeles sin texto no borra nada (el navegador no distingue «vacío» de «no hay texto»); copiar
+  y pegar celdas vacías **dentro de la grilla** sí funciona (se recuerda lo último copiado).
+- **Pegar «solo valores».** La grilla solo maneja texto plano (sin formatos, fórmulas ni notas), así que Ctrl+V y
+  Ctrl+Shift+V hacen lo mismo.
+- **Saltos de línea dentro de una celda.** Se leen y se copian entre comillas como Sheets, pero una celda de la grilla es
+  de una sola línea: al pegar se convierten en espacio.
+- **Mover rangos por arrastre: queda FUERA.** Arrastrar el borde de una selección para mover celdas implica borrar el
+  origen y escribir el destino en dos registros (con permisos, versiones y auditoría distintos) y no es atómico en
+  Plan semanal; riesgo de pérdida de datos. Cortar + pegar cubre el caso con confirmación de cada paso.
+
+### Pruebas y estado de las suites
+
+- Unitarias nuevas: `clipboard-tsv`, `cell-coerce`, `paste-plan`, `batch-plan`, `fill-series` (Sheets), servicio de celdas de
+  trabajos (lote, 400 celdas, todo-o-nada ante versión vieja) e integración Postgres (`produccion-edicion.db`).
+- E2E nuevos: `test:e2e:grilla-sheets-pr2` (54 comprobaciones). PR 1 (`grilla-sheets`) sigue verde.
+- Cambio de criterio que afecta a una prueba vieja: **un solo número se copia** (Sheets); antes se incrementaba (Excel). Se
+  actualizaron 3 expectativas de `mp-excel-validate.mjs` (1 → 1,1,1,…; 100 → 100…; tablet 7 → 7,7,7,7). Con Ctrl al soltar
+  o con el selector «Rellenar en orden numérico» se obtiene la serie.
+- Ya fallaban en `main` (no son de esta área): `planillas-edicion-celda` (fila PL-R-1 no encontrada), `mp-planilla` (4:
+  políticas del hotfix #192 — Producción edita MP, sin rechazo por versión vieja), `mp-filas-vacias` (8/18 en main),
+  `deposito-excel` (idéntico en main), `mp-excel` («integridad»), `mp-stock-fill` (espera una confirmación conjunta que el
+  hotfix #192 quitó: `INVENTORY_FILL_WITH_REASON` vacío) y `plan-semanal.e2e` 7, 8, 14, 15 (textos/políticas de motivo viejos).
+- Hallazgo ajeno a PR 2: la campana de avisos (`NotificationBell`) vuelve a pedir `/api/v1/notifications` ≈ 50 veces por
+  segundo en cualquier pantalla (también en `main`); las pruebas nuevas la responden vacía para no saturar el servidor.
+
+### Brechas que siguen (PR 3 / PR 4)
+
+Deshacer/rehacer persistente y seguro frente a cambios ajenos (también de pegados y rellenos), buscar con Ctrl+F/H, menú
+contextual, barra de fórmulas, redimensionar/ordenar/filtrar en todas las tablas, valor esperado por celda para el
+conflicto tras recarga (PR 3); `sheet` en más tablas y relleno con motivo en columnas de stock (PR 4). Las series con
+patrón entre columnas de tipos mezclados se tratan como texto (copia en ciclo).
+
+E2E: `npm run test:e2e:grilla-sheets-pr2` (portapapeles real de Chromium, mouse real en la manija, conteo de solicitudes,
+protegidas, 403 directo, 409, pegado masivo 50×6, persistencia en Postgres tras recargar).
