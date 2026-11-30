@@ -372,6 +372,7 @@ export function MetricasView() {
 
         <ExcelOrList
           tableId="metricas"
+          continuous
           rows={sortedMetrics}
           rowKey={(m) => m.id}
           canEditCells={!showArchived && !schemaPending}

@@ -78,7 +78,7 @@ process.on("unhandledRejection", (e) => console.log("unhandledRejection", String
 let patches = [];
 const resetPatches = () => { patches = []; };
 async function openPlan(email) {
-  const c = await browser.newContext({ baseURL: BASE, viewport: { width: 2200, height: 1100 } });
+  const c = await browser.newContext({ baseURL: BASE, viewport: { width: 2200, height: 800 } });
   await c.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
   const p = await c.newPage();
   await p.clock.setFixedTime(DAY);
@@ -117,14 +117,14 @@ async function cellOf(client, col) {
 }
 /** Elemento de la celda (no un localizador por posición: la hoja virtualizada reordena las filas del DOM al desplazarse). */
 async function cellHandle(client, col) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 200; i++) {
     const h = await grid().evaluateHandle((g, [c, colIdx]) => {
       const row = [...g.querySelectorAll(".dsg-row:not(.dsg-row-header)")].find((r) => [...r.querySelectorAll("input")].some((x) => x.value === c));
       return row ? (row.querySelectorAll(".dsg-cell")[colIdx] ?? null) : null;
     }, [client, COL[col]]);
     const el = h.asElement();
     if (el) return el;
-    await grid().evaluate((g, y) => { g.querySelector(".dsg-container").scrollTop = y; }, i * 120);
+    await grid().evaluate((g, y) => { g.querySelector(".dsg-container").scrollTop = y; }, (i % 60) * 120);
     await page.waitForTimeout(70);
   }
   throw new Error(`celda ${client}/${col} no está en el DOM`);
@@ -138,7 +138,17 @@ const saved = async () => {
   await page.waitForFunction((id) => ["saved", "error"].includes(document.querySelector(`[data-testid="${id}-status"]`)?.getAttribute("data-state") ?? ""), GRID, { timeout: 20_000 }).catch(() => undefined);
   return status();
 };
-const click = async (client, col, opts) => (await cellOf(client, col)).click(opts);
+// El clic puede perderse si cae justo cuando la hoja se repinta tras un guardado: se verifica que la celda quedó activa y se repite.
+const click = async (client, col, opts) => {
+  if (opts) return (await cellOf(client, col)).click(opts);
+  for (let i = 0; i < 4; i++) {
+    const h = await cellHandle(client, col);
+    await h.click().catch(() => undefined);
+    await page.waitForTimeout(120);
+    const ok = await grid().evaluate((g, el) => { const a = g.querySelector(".dsg-active-cell"); if (!a) return false; const r = a.getBoundingClientRect(), c = el.getBoundingClientRect(); return Math.abs(r.left - c.left) < 3 && Math.abs(r.top - c.top) < 3; }, h).catch(() => false);
+    if (ok) return;
+  }
+};
 const scrollToTop = async () => { await grid().evaluate((g) => { g.querySelector(".dsg-container").scrollTop = 0; }); await settle(200); };
 const stable = async (fn) => {
   let prev = null;
@@ -246,7 +256,7 @@ async function dragHandle(toClient, toCol, { release = true, ctrl = false } = {}
     const cr = c.getBoundingClientRect();
     const mid = er.top + er.height / 2;
     // solo si está cerca del borde (donde actúa el auto-scroll): así la selección de origen sigue a la vista
-    if ((c.scrollTop > 0 && mid < cr.top + 36 + 80) || mid > cr.bottom - 80) c.scrollTop += mid - (cr.top + cr.height / 2);
+    if ((c.scrollTop > 0 && mid < cr.top + 36 + 140) || mid > cr.bottom - 140) c.scrollTop += mid - (cr.top + cr.height / 2);
   });
   if (process.env.DBG) console.log("   DBG st@beforecenter", await stTop());
   await page.waitForTimeout(400);
@@ -356,14 +366,15 @@ try {
   step("P3");
   // P3: tipos — número con coma/punto, fechas dd/mm/aaaa e ISO
   resetPatches();
-  await setClip("1.234,5\nx7\n12.5");
+  await setClip("2.345,5\nx7\n13.5");
   await click(C(7), "cantidad");
   await page.keyboard.press("Control+v");
   await settle(500);
-  const invalidTxt = (await page.locator(`[data-testid="${GRID}-preview"]`).count()) ? await page.locator(`[data-testid="${GRID}-preview"]`).innerText() : "";
-  await dismissPreview();
-  await settle(300);
-  check("P3a un valor inválido en el medio del pegado se informa y, al cancelar, no se guarda NADA (ni los válidos)", /inválid/i.test(invalidTxt) && patches.length === 0 && (await item(C(7))).planned_quantity === "107", invalidTxt.slice(0, 120));
+  // PR 4: Plan semanal usa el modo planilla (como Sheets): lo válido se guarda directo y lo inválido se informa en el aviso.
+  const invalidTxt = await page.locator(`[data-testid="${GRID}-notice"]`).first().innerText().catch(() => "");
+  await saved();
+  await waitDb(async () => (await item(C(7))).planned_quantity === "2345.5");
+  check("P3a un valor inválido en el medio del pegado (modo planilla) NO se guarda y se informa; los válidos se guardan juntos en UNA solicitud", /No se guardó/i.test(invalidTxt) && patches.length === 1 && patches[0].changes.length === 2 && (await item(C(8))).planned_quantity === "108" && (await item(C(7))).planned_quantity === "2345.5", invalidTxt.slice(0, 120));
   resetPatches();
   await setClip("1.234,5\n12.5");
   await click(C(7), "cantidad");
@@ -398,11 +409,12 @@ try {
   // P7: copiar una celda de la grilla y pegarla en varias (round-trip interno)
   resetPatches();
   await click(C(42), "obs");
+  await settle(400); // deja asentar la recarga del guardado anterior antes de copiar
   await page.keyboard.press("Control+c");
   await selectRange(C(16), "obs", C(17), "obs");
   await page.keyboard.press("Control+v");
   await maybeConfirm();
-  check("P7 copiar una celda y pegarla sobre un rango (round-trip dentro de la app)", (await saved()) === "saved" && (await waitDb(async () => (await item(C(17))).notes === "dato A")) && (await item(C(16))).notes === "dato A");
+  check("P7 copiar una celda y pegarla sobre un rango (round-trip dentro de la app)", (await saved()) === "saved" && (await waitDb(async () => (await item(C(17))).notes === "dato A")) && (await item(C(16))).notes === "dato A", `n16=${(await item(C(16))).notes} n17=${(await item(C(17))).notes} patches=${patches.length}`);
   // P8: pegado «solo valores»: Ctrl+Shift+V pega el texto igual (sin formato)
   resetPatches();
   await setClip("solo-valores");
@@ -468,7 +480,7 @@ try {
   await dragHandle(C(8), "cantidad");
   await settle(300);
   await maybeConfirm();
-  check("F2 arrastrar ARRIBA continúa la serie hacia atrás (500, 510 → 490, 480)", (await saved()) === "saved" && (await waitDb(async () => (await item(C(8))).planned_quantity === "480")) && (await item(C(9))).planned_quantity === "490" && patches.length === 1);
+  check("F2 arrastrar ARRIBA continúa la serie hacia atrás (500, 510 → 490, 480)", (await saved()) === "saved" && (await waitDb(async () => (await item(C(8))).planned_quantity === "480")) && (await item(C(9))).planned_quantity === "490" && patches.length === 1, `q8-11=${JSON.stringify([(await item(C(8))).planned_quantity, (await item(C(9))).planned_quantity, (await item(C(10))).planned_quantity, (await item(C(11))).planned_quantity])} patches=${patches.length}`);
 
   // F3 un solo número se copia (como Sheets)
   resetPatches();
@@ -533,7 +545,7 @@ try {
   await click(C(57), "cliente");
   await page.keyboard.press("Control+v");
   await settle(600);
-  const dlgTxt = (await page.locator(`[data-testid="${GRID}-preview"]`).count()) ? await page.locator(`[data-testid="${GRID}-preview"]`).innerText() : "";
+  const dlgTxt = ((await page.locator(`[data-testid="${GRID}-preview"]`).count()) ? await page.locator(`[data-testid="${GRID}-preview"]`).innerText() : "") + " " + (await page.locator(`[data-testid="${GRID}-notice"]`).first().innerText().catch(() => ""));
   check("PR1 pegar sobre un trabajo con Calidad decidida: la celda protegida NO se modifica (se informa el motivo)", /protegida|Calidad/i.test(dlgTxt) && (await item(C(57))).client === p57.client && patches.length === 0, dlgTxt.slice(0, 160));
   await dismissPreview();
   // El servidor también rechaza (403) aunque se salte la grilla.
@@ -581,10 +593,13 @@ try {
   await scrollToTop();
   await click(C(1), "cliente");
   await page.keyboard.press("Control+v");
+  // PR 4: modo planilla con «Producto» sensible: UNA confirmación para toda la acción (las 250 celdas); las 50 celdas protegidas
+  // (Estado) no se tocan y se informan en el aviso.
   const dlg = page.locator(`[data-testid="${GRID}-preview"]`);
   await dlg.waitFor({ timeout: 10_000 });
   const dlgText = await dlg.innerText();
-  check("M1 el pegado masivo 50×6 muestra la revisión: 250 válidas y 50 celdas protegidas (Estado) que no se tocan", /250 válido/.test(dlgText) && /50 en celdas protegidas|50 celda\(s\) protegidas/.test(dlgText), dlgText.slice(0, 200));
+  const noticeTxt = await page.locator(`[data-testid="${GRID}-notice"]`).first().innerText().catch(() => "");
+  check("M1 el pegado masivo 50×6 pide UNA confirmación (columna Producto sensible): 250 celdas; las 50 protegidas (Estado) no se tocan y se informan", /250 válido/.test(dlgText) && /50 celdas protegidas/.test(noticeTxt), (dlgText + " | " + noticeTxt).slice(0, 220));
   await confirmPreview();
   const t0 = Date.now();
   check("M2 queda guardado", (await saved()) === "saved");

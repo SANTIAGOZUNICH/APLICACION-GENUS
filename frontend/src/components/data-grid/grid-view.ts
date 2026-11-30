@@ -52,10 +52,13 @@ export function compareCells(a: string, b: string, kind: "text" | "number" | "da
 }
 
 /** Índices de las filas a mostrar, ya filtrados y ordenados (orden estable). */
+/** Sin tildes ni mayúsculas: el mismo criterio que el filtro de la barra de la pantalla. */
+const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
 export function applyView(count: number, valueAt: (index: number, key: string) => string, kindOf: (key: string) => "text" | "number" | "date" | "bool", view: GridViewState): number[] {
-  const active = Object.entries(view.filters).filter(([, f]) => f.trim() !== "").map(([k, f]) => [k, f.trim().toLowerCase()] as const);
+  const active = Object.entries(view.filters).filter(([, f]) => f.trim() !== "").map(([k, f]) => [k, fold(f.trim())] as const);
   let idx = Array.from({ length: count }, (_, i) => i);
-  if (active.length) idx = idx.filter((i) => active.every(([k, f]) => valueAt(i, k).toLowerCase().includes(f)));
+  if (active.length) idx = idx.filter((i) => active.every(([k, f]) => fold(valueAt(i, k)).includes(f)));
   if (view.sort) {
     const { key, dir } = view.sort;
     const kind = kindOf(key);

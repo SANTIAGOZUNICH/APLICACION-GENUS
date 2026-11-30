@@ -2,8 +2,9 @@
 
 import { SheetViewBar } from "./sheet-view-bar";
 import { downloadCsv, downloadXlsx, exportFileName } from "@/lib/sheet-io";
+import type { GridViewState } from "@/components/data-grid/grid-view";
 import { EMPTY_PREFS, applySheetView, parsePrefs, prefsKey, type SheetViewPrefs } from "./sheet-view-prefs";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Rows3, Table2 } from "lucide-react";
 import {
   GenusGrid,
@@ -196,6 +197,8 @@ interface OperationalTableProps<T> {
   rowCheck?: GenusGridRowCheck;
   /** Hoja continua: filas en blanco al final para crear registros escribiendo directamente (se crean al completarse). */
   draftRows?: GenusGridDraftRows;
+  /** Modo planilla: las columnas `sensitive` (identidad/trazabilidad) siguen pidiendo confirmación (una sola por acción). */
+  confirmSensitive?: boolean;
 }
 
 /**
@@ -209,7 +212,10 @@ export function useViewportSheetHeight(enabled: boolean, extra: number, deps: Re
     if (!enabled) return;
     const calc = () => {
       const top = ref.current?.getBoundingClientRect().top ?? 200;
-      setHeight(Math.max(360, Math.round(window.innerHeight - Math.max(0, top) - extra)));
+      // Una hoja que empieza bajo el primer pantallazo (detalle de un día bajo el calendario) se va a ver desplazando la página:
+      // se le da casi todo el alto de la ventana (no el poco que le queda a esa altura).
+      const at = top > window.innerHeight * 0.5 ? 120 : Math.max(0, top);
+      setHeight(Math.max(360, Math.round(window.innerHeight - at - extra)));
     };
     calc();
     const t = window.setTimeout(calc, 400);
@@ -328,7 +334,9 @@ export function ExcelOrList<T>({
   reasonInline,
   rowClassName,
   rowCheck,
-}: Pick<OperationalTableProps<T>, "columns" | "rows" | "rowKey" | "tableId" | "onCellsCommit" | "canEditCells" | "rowVersion" | "reasonRequired" | "reasonInline" | "rowClassName" | "rowCheck"> & {
+  continuous = false,
+  confirmSensitive,
+}: Pick<OperationalTableProps<T>, "columns" | "rows" | "rowKey" | "tableId" | "onCellsCommit" | "canEditCells" | "rowVersion" | "reasonRequired" | "reasonInline" | "rowClassName" | "rowCheck" | "continuous" | "confirmSensitive"> & {
   /** Lista clásica (el marcado existente) como hijo. */
   children: ReactNode;
   /** true = fuerza la lista (p. ej. modo selección múltiple). */
@@ -336,6 +344,8 @@ export function ExcelOrList<T>({
 }) {
   const editable = Boolean(canEditCells && onCellsCommit && columns.some((c) => c.edit));
   const { mode, toggle } = useTableMode(tableId, editable);
+  const sheetOn = continuous && editable;
+  const { height: sheetHeight, ref: sheetRef } = useViewportSheetHeight(sheetOn, 132, [rows.length]);
   if (disabled || mode !== "excel" || rows.length === 0) {
     return (
       <div className="space-y-1">
@@ -353,14 +363,14 @@ export function ExcelOrList<T>({
     );
   }
   return (
-    <div className="space-y-1" data-testid={tableId ? `${tableId}-excel` : "os-table-excel"}>
+    <div className="space-y-1" data-testid={tableId ? `${tableId}-excel` : "os-table-excel"} ref={sheetRef}>
       <div className="flex justify-end">
         <button type="button" onClick={toggle} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50" data-testid="os-table-mode-toggle">
           <Rows3 className="size-3.5" aria-hidden="true" />
           Ver como lista
         </button>
       </div>
-      <ExcelView columns={columns} rows={rows} rowKey={rowKey} tableId={tableId} onCellsCommit={onCellsCommit} canEditCells={canEditCells} rowVersion={rowVersion} reasonRequired={reasonRequired} reasonInline={reasonInline} rowClassName={rowClassName} rowCheck={rowCheck} />
+      <ExcelView columns={columns} rows={rows} rowKey={rowKey} tableId={tableId} onCellsCommit={onCellsCommit} canEditCells={canEditCells} rowVersion={rowVersion} reasonRequired={reasonRequired} reasonInline={reasonInline} rowClassName={rowClassName} rowCheck={rowCheck} sheet={sheetOn} maxHeight={sheetOn ? sheetHeight : undefined} confirmSensitive={confirmSensitive} />
     </div>
   );
 }
@@ -383,7 +393,8 @@ function ExcelView<T>({
   rowCheck,
   maxHeight,
   sheet,
-}: Pick<OperationalTableProps<T>, "columns" | "rows" | "rowKey" | "tableId" | "onCellsCommit" | "canEditCells" | "rowVersion" | "reasonRequired" | "reasonInline" | "rowClassName" | "rowDelete" | "rowOps" | "draftRows" | "rowCheck"> & { maxHeight?: number; sheet?: boolean }) {
+  confirmSensitive,
+}: Pick<OperationalTableProps<T>, "columns" | "rows" | "rowKey" | "tableId" | "onCellsCommit" | "canEditCells" | "rowVersion" | "reasonRequired" | "reasonInline" | "rowClassName" | "rowDelete" | "rowOps" | "draftRows" | "rowCheck"> & { maxHeight?: number; sheet?: boolean; confirmSensitive?: boolean }) {
   const { email } = usePreviewSession();
   const storageKey = prefsKey(email, tableId ?? "tabla");
   const [prefs, setPrefsState] = useState<SheetViewPrefs>(() => {
@@ -446,13 +457,36 @@ function ExcelView<T>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dataColumns, widths, prefs.widths]
   );
-  const viewRows = useMemo(() => {
-    if (!sheet) return rows;
+  // UNA sola vista: la barra de la pantalla y los encabezados de la grilla comparten orden, filtros y anchos (`prefs`). La grilla
+  // es la que filtra/ordena (vista, no datos); acá solo se cuenta lo que queda para el «Mostrando N de M» de la barra.
+  const view = useMemo<GridViewState>(
+    () => ({ sort: prefs.sortKey ? { key: prefs.sortKey, dir: prefs.sortDir } : null, filters: prefs.filters }),
+    [prefs.sortKey, prefs.sortDir, prefs.filters]
+  );
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const onViewChange = useCallback(
+    (next: GridViewState) => setPrefs({ ...prefsRef.current, sortKey: next.sort?.key ?? null, sortDir: next.sort?.dir ?? "asc", filters: next.filters }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storageKey]
+  );
+  const onWidthsChange = useCallback(
+    (next: Record<string, number>) => setPrefs({ ...prefsRef.current, widths: next }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storageKey]
+  );
+  const shownCount = useMemo(() => {
+    if (!sheet) return rows.length;
     const byKey = new Map(allDataColumns.map((c) => [c.key, c] as const));
-    return applySheetView(rows, (key, row) => (byKey.has(key) ? textOf(byKey.get(key)!, row) : ""), prefs);
+    return applySheetView(rows, (key, row) => (byKey.has(key) ? textOf(byKey.get(key)!, row) : ""), prefs).length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, prefs, sheet, allDataColumns]);
   const gridTestId = tableId ? `${tableId}-grid` : "os-table-grid";
+  // Exportar = lo que se ve (orden y filtros de la vista aplicados).
+  const exportRows = () => {
+    const byKey = new Map(allDataColumns.map((c) => [c.key, c] as const));
+    return applySheetView(rows, (key, row) => (byKey.has(key) ? textOf(byKey.get(key)!, row) : ""), prefs);
+  };
   return (
     <>
     {sheet ? (
@@ -463,10 +497,10 @@ function ExcelView<T>({
         setPrefs={setPrefs}
         locked={lockedKeys}
         total={rows.length}
-        shown={viewRows.length}
+        shown={shownCount}
         onExport={async (kind) => {
           const headers = dataColumns.map((c) => c.header);
-          const body = viewRows.map((r) => dataColumns.map((c) => textOf(c, r)));
+          const body = exportRows().map((r) => dataColumns.map((c) => textOf(c, r)));
           const base = tableId ?? "planilla";
           if (kind === "csv") downloadCsv(exportFileName(base, "csv"), headers, body);
           else await downloadXlsx(exportFileName(base, "xlsx"), base, headers, body);
@@ -474,7 +508,12 @@ function ExcelView<T>({
       />
     ) : null}
     <GenusGrid<T>
-      rows={viewRows}
+      rows={rows}
+      view={sheet ? view : undefined}
+      onViewChange={sheet ? onViewChange : undefined}
+      widths={sheet ? prefs.widths : undefined}
+      onWidthsChange={sheet ? onWidthsChange : undefined}
+      confirmSensitive={sheet ? confirmSensitive : undefined}
       rowId={rowKey}
       rowVersion={rowVersion ?? (() => "")}
       rowLabel={(row) => textOf(allDataColumns[0]!, row) || rowKey(row)}
@@ -529,6 +568,7 @@ export function OperationalTable<T>({
   rowOps,
   draftRows,
   rowCheck,
+  confirmSensitive,
 }: OperationalTableProps<T>) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState(LIST_CHUNK);
@@ -599,6 +639,7 @@ export function OperationalTable<T>({
           rowOps={rowOps}
           draftRows={draftRows}
           rowCheck={rowCheck}
+          confirmSensitive={confirmSensitive}
         />
       </div>
     );

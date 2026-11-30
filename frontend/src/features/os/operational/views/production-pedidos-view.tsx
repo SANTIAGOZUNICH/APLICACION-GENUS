@@ -704,8 +704,10 @@ export function ProductionPedidosView() {
               onCommit={commitPedidoCells}
               canEdit
               onReload={() => void reload()}
-              maxHeight={560}
+              maxHeight={620}
               testId="pedidos-grid"
+              sheet
+              confirmSensitive
               renderRowActions={(r) => (
                 <div className="flex gap-2 text-xs">
                   <button type="button" className="underline" onClick={() => openEdit(r)}>Editar</button>

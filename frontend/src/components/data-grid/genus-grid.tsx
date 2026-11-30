@@ -41,7 +41,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, Filter, Lock, Redo2, Replace, Rows3, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -68,6 +68,7 @@ import { applyView, EMPTY_VIEW, isViewActive, nextSort, type GridViewState } fro
 import { autofitWidth, clampWidth, parseWidths } from "./column-width";
 import { planEdgeFill } from "./fill-edge";
 import { jumpToEdge, movingCorner } from "./selection";
+import { planSheetAction } from "./sheet-action";
 import { useSheetGestures, type FillPlan, type SheetRange } from "./sheet-gestures";
 import { DRAFT_PREFIX, applyPastedToDrafts, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
 
@@ -193,6 +194,20 @@ export interface GenusGridProps<T> {
    * recargar, se reintentan solos al volver la conexión y se avisa antes de cerrar la pestaña con cambios sin guardar.
    */
   queueKey?: string;
+  /**
+   * Vista (orden y filtros de columna) CONTROLADA por el contenedor: así la barra de la pantalla y los encabezados de la
+   * grilla comparten UN solo estado. Sin esto la grilla la maneja sola.
+   */
+  view?: GridViewState;
+  onViewChange?: (next: GridViewState) => void;
+  /** Anchos de columna (px) controlados por el contenedor (persistencia incluida). Sin esto se guardan por navegador. */
+  widths?: Record<string, number>;
+  onWidthsChange?: (next: Record<string, number>) => void;
+  /**
+   * Modo planilla: una acción que mezcla celdas normales con celdas que piden confirmación (motivo / existencias) se
+   * confirma y se guarda JUNTA (un solo lote, un solo Deshacer). También exige esa confirmación para columnas `sensitive`.
+   */
+  confirmSensitive?: boolean;
 }
 
 /**
@@ -338,6 +353,8 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 interface PreviewState {
   /** Pide motivo (texto de la pregunta) antes de aplicar. */
   reasonPrompt?: string | null;
+  /** Con motivo: solo estas celdas (`fila|columna`) lo llevan; el resto de la acción se guarda igual, en el mismo lote. */
+  reasonOnly?: Set<string>;
   changes: GenusGridCellChange[];
   invalid: { change: GenusGridCellChange; message: string }[];
   skipped: { rowLabel: string; columnTitle: string; reason: string }[];
@@ -671,6 +688,11 @@ export function GenusGrid<T>({
   rowCheck,
   draftRows,
   queueKey,
+  view: viewProp,
+  onViewChange,
+  widths: widthsProp,
+  onWidthsChange,
+  confirmSensitive = false,
 }: GenusGridProps<T>) {
   const [reasonText, setReasonText] = useState("");
   const gridRef = useRef<DataSheetGridRef>(null);
@@ -749,14 +771,37 @@ export function GenusGrid<T>({
   const findInputRef = useRef<HTMLInputElement>(null);
   // Ancho de columnas elegido por el usuario (arrastrando el borde o con doble clic): se recuerda en este navegador.
   const widthsKey = `genus-grid-widths:${testId}`;
-  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+  const [colWidthsOwn, setColWidthsOwn] = useState<Record<string, number>>(() => {
     try {
       return typeof window === "undefined" ? {} : parseWidths(window.localStorage.getItem(widthsKey));
     } catch {
       return {};
     }
   });
-  const [view, setView] = useState<GridViewState>(EMPTY_VIEW);
+  const widthsControlled = widthsProp !== undefined && onWidthsChange !== undefined;
+  const colWidths = widthsControlled ? widthsProp : colWidthsOwn;
+  const colWidthsRef = useRef(colWidths);
+  colWidthsRef.current = colWidths;
+  const setColWidths = useCallback(
+    (update: (prev: Record<string, number>) => Record<string, number>) => {
+      if (widthsControlled) onWidthsChange!(update(colWidthsRef.current));
+      else setColWidthsOwn(update);
+    },
+    [widthsControlled, onWidthsChange]
+  );
+  const [viewOwn, setViewOwn] = useState<GridViewState>(EMPTY_VIEW);
+  const viewControlled = viewProp !== undefined && onViewChange !== undefined;
+  const view = viewControlled ? viewProp : viewOwn;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const setView = useCallback(
+    (update: GridViewState | ((prev: GridViewState) => GridViewState)) => {
+      const next = typeof update === "function" ? update(viewRef.current) : update;
+      if (viewControlled) onViewChange!(next);
+      else setViewOwn(next);
+    },
+    [viewControlled, onViewChange]
+  );
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; range: SheetRange } | null>(null);
   // Barra de contenido: la última celda activa (sigue ahí aunque el foco pase a la barra).
   const [barCell, setBarCell] = useState<{ rowId: string; columnKey: string; row: number; col: number } | null>(null);
@@ -1359,20 +1404,36 @@ export function GenusGrid<T>({
       if (sheet) {
         // Autocompletar arrastrando: lo que mueve existencias reales (Kg lote) se confirma TODO JUNTO, sin pedir un motivo
         // por celda: el motivo queda automático en la auditoría del ajuste (usuario, fecha, valor anterior y nuevo).
-        const fillStock = autoReason ? changes.filter((c) => columnByKey.get(c.columnKey)?.fillWithReason) : [];
-        const rest = autoReason ? changes.filter((c) => !columnByKey.get(c.columnKey)?.fillWithReason) : changes;
-        const moving = rest.filter((c) => Boolean(reasonRequired?.([c])));
-        const plain = rest.filter((c) => !reasonRequired?.([c]));
-        if (plain.length > 0) void runCommit(plain, { useLatestVersion: true, recordUndo: true });
-        if (fillStock.length > 0 && autoReason) {
-          setReasonText("");
-          setPreview({
-            changes: fillStock.map((c) => ({ ...c, reason: autoReason })),
-            invalid: [],
-            skipped: [],
-            reasonPrompt: null,
-            stockNote: `Este autocompletado modifica EXISTENCIAS REALES de ${fillStock.length} lote${fillStock.length === 1 ? "" : "s"}. Queda registrado en el libro mayor y en la auditoría (usuario, fecha, valor anterior y nuevo). Se puede deshacer con Ctrl+Z / Deshacer.`,
-          });
+        const plan = planSheetAction(changes, {
+          isStockFill: (c) => Boolean(columnByKey.get(c.columnKey)?.fillWithReason),
+          needsReason: (c) => Boolean(reasonRequired?.([c])),
+          isSensitive: (c) => confirmSensitive && Boolean(columnByKey.get(c.columnKey)?.sensitive),
+          autoReason,
+        });
+        if (plan.mode === "direct") {
+          if (plan.changes.length > 0) void runCommit(plan.changes, { useLatestVersion: true, recordUndo: true });
+        } else {
+          const { moving, plain, stockFill: fillStock, sensitiveHit } = plan;
+          const prompt = moving.length > 0 ? (reasonRequired?.(moving) ?? null) : null;
+          if (reasonInline && prompt && moving.length === 1 && plain.length === 0 && fillStock.length === 0 && !sensitiveHit) {
+            setInlineText("");
+            setInlineReason({ changes: moving, prompt });
+          } else {
+            // UNA acción = UNA confirmación = UN lote = UN Deshacer (ver sheet-action.ts).
+            const extra = plain.length > 0 ? ` Las otras ${plain.length} celda${plain.length === 1 ? "" : "s"} de la misma acción se guardan juntas, en un solo paso.` : "";
+            setReasonText("");
+            setPreview({
+              changes: plan.changes,
+              invalid: [],
+              skipped: [],
+              reasonPrompt: prompt,
+              reasonOnly: prompt ? plan.reasonKeys : undefined,
+              stockNote: fillStock.length > 0
+                ? `Este autocompletado modifica EXISTENCIAS REALES de ${fillStock.length} lote${fillStock.length === 1 ? "" : "s"}. Queda registrado en el libro mayor y en la auditoría (usuario, fecha, valor anterior y nuevo). Se puede deshacer con Ctrl+Z / Deshacer.${extra}`
+                : undefined,
+              notes: fillStock.length === 0 && plain.length > 0 && (moving.length > 0 || sensitiveHit) ? [extra.trim()] : undefined,
+            });
+          }
         }
         const notes = [...extraNotes];
         if (notCleared > 0) notes.push(`${notCleared} celda${notCleared === 1 ? "" : "s"} no se vacía${notCleared === 1 ? "" : "n"} (columna calculada o que mueve stock)`);
@@ -1385,16 +1446,6 @@ export function GenusGrid<T>({
         }
         if (skipped.length > 0) {
           notes.push(`${skipped.length} celda${skipped.length === 1 ? "" : "s"} protegida${skipped.length === 1 ? "" : "s"} sin modificar (${skipped[0]!.reason})`);
-        }
-        if (moving.length > 0) {
-          const prompt = reasonRequired?.(moving) ?? null;
-          if (reasonInline && moving.length === 1 && prompt) {
-            setInlineText("");
-            setInlineReason({ changes: moving, prompt });
-          } else {
-            setReasonText("");
-            setPreview({ changes: moving, invalid: [], skipped: [], reasonPrompt: prompt });
-          }
         }
         if (notes.length > 0) setNotice(notes.join(" · "));
         return;
@@ -1426,7 +1477,7 @@ export function GenusGrid<T>({
       setReasonText("");
       setPreview({ changes, invalid, skipped, reasonPrompt, notes: extraNotes.length ? extraNotes : undefined });
     },
-    [columnByKey, rowLabel, rowVersion, runCommit, reasonRequired, reasonInline, previewThreshold, sheet]
+    [columnByKey, rowLabel, rowVersion, runCommit, reasonRequired, reasonInline, previewThreshold, sheet, confirmSensitive]
   );
 
   const handleChange = useCallback(
@@ -1622,7 +1673,9 @@ export function GenusGrid<T>({
 
   const applyPreview = () => {
     if (!preview) return;
-    const toApply = preview.reasonPrompt ? preview.changes.map((c) => ({ ...c, reason: reasonText.trim() })) : preview.changes;
+    const toApply = preview.reasonPrompt
+      ? preview.changes.map((c) => (!preview.reasonOnly || preview.reasonOnly.has(`${c.rowId}|${c.columnKey}`) ? { ...c, reason: reasonText.trim() } : c))
+      : preview.changes;
     setPreview(null);
     if (toApply.length) void runCommit(toApply, { useLatestVersion: true, recordUndo: true });
   };
@@ -2403,6 +2456,19 @@ export function GenusGrid<T>({
     },
     [currentRange]
   );
+  // El menú se dibuja en <body> (un ancestro con transform/filtro rompe `position: fixed`) y se acomoda por su tamaño REAL para
+  // que entre siempre en la pantalla (teléfono / tablet: botones de 44 px).
+  const placeCtxMenu = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const m = 6;
+    const r = el.getBoundingClientRect();
+    const left = Math.max(m, Math.min(r.left, window.innerWidth - r.width - m));
+    const top = Math.max(m, Math.min(r.top, window.innerHeight - r.height - m));
+    if (Math.abs(left - r.left) > 0.5) el.style.left = `${left}px`;
+    if (Math.abs(top - r.top) > 0.5) el.style.top = `${top}px`;
+    el.style.maxHeight = `${window.innerHeight - 2 * m}px`;
+    el.style.overflowY = "auto";
+  }, []);
   const onContextMenuRoot = (e: React.MouseEvent) => {
     const t = e.target as HTMLElement;
     if (t.closest("input, textarea, select, [data-grid-panel]")) return; // menú nativo de los campos de texto
@@ -2535,12 +2601,13 @@ export function GenusGrid<T>({
 
   // ---- ancho de columnas: arrastrar el borde o doble clic para autoajustar ----
   useEffect(() => {
+    if (widthsControlled) return;
     try {
       if (Object.keys(colWidths).length > 0 || window.localStorage.getItem(widthsKey) !== null) window.localStorage.setItem(widthsKey, JSON.stringify(colWidths));
     } catch {
       /* solo esta sesión */
     }
-  }, [colWidths, widthsKey]);
+  }, [colWidths, widthsKey, widthsControlled]);
   // El motor mide las columnas una sola vez (las deja en caché por id): para que tome un ancho nuevo se vuelve a montar con otra
   // clave, y se restauran el desplazamiento y la celda activa. Por eso mientras se arrastra solo se dibuja una guía.
   const restoreRef = useRef<{ top: number; left: number; active: { col: number; row: number } | null } | null>(null);
@@ -2640,6 +2707,13 @@ export function GenusGrid<T>({
     const foot = footRef.current;
     // Nunca se mueve la hoja en medio de un gesto (arrastre de relleno, selección con el dedo).
     if (!foot || pointerDownRef.current) return;
+    // Una hoja que está más abajo del primer pantallazo (p. ej. el detalle de un día, debajo del calendario) NO se achica: no hay
+    // forma de que entre entera, y quedaría de 240 px. Conserva su alto y la página se desplaza.
+    const topAbs = (rootRef.current?.getBoundingClientRect().top ?? 0) + window.scrollY;
+    if (topAbs + 200 + MIN_SHEET_HEIGHT + SHEET_BOTTOM_RESERVE > window.innerHeight) {
+      setFitDelta((d) => (d === 0 ? d : 0));
+      return;
+    }
     const bottomAtTop = foot.getBoundingClientRect().bottom + window.scrollY;
     // Reserva: pie fijo de la aplicación (~34 px) + margen, para que la barra no quede tapada.
     const overflow = bottomAtTop - window.innerHeight + SHEET_BOTTOM_RESERVE;
@@ -2824,7 +2898,7 @@ export function GenusGrid<T>({
             {notice}
           </span>
         )}
-        <span className="text-[var(--os-text-muted)]">{selectionLabel}</span>
+        <span className="inline-block min-w-[14rem] text-[var(--os-text-muted)]" aria-live="polite">{selectionLabel}</span>
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {sheet && rowOps && canEdit ? (
             <>
@@ -3016,6 +3090,8 @@ export function GenusGrid<T>({
         </div>
       ) : null}
 
+      {/* Alto reservado: que aparezca o desaparezca la opción de relleno NO corre la hoja (ni a mitad de un arrastre con mouse o dedo). */}
+      <div className={canEdit ? "min-h-7" : undefined}>
       {fillChipValid && fillChip ? (
         <div className="flex flex-wrap items-center gap-2 text-xs" data-testid={`${testId}-fill-chip`} role="group" aria-label="Opciones de relleno">
           <span className="text-[var(--os-text-muted)]">Relleno: {fillChip.note}</span>
@@ -3037,6 +3113,7 @@ export function GenusGrid<T>({
           ))}
         </div>
       ) : null}
+      </div>
       {sheet && rowDeleteResult ? (
         <div className="flex flex-wrap items-center gap-2 text-xs" data-testid={`${testId}-delete-result`} role="status">
           <span className="text-[var(--os-text)]">{rowDeleteResult.message}</span>
@@ -3186,13 +3263,14 @@ export function GenusGrid<T>({
 
       {resizeGuide ? <div aria-hidden="true" style={{ position: "fixed", left: resizeGuide.x, top: resizeGuide.top, height: resizeGuide.height, width: 2, background: "var(--os-teal, #0f766e)", zIndex: 70, pointerEvents: "none" }} data-testid={`${testId}-resize-guide`} /> : null}
 
-      {ctxMenu ? (
+      {ctxMenu && typeof document !== "undefined" ? createPortal(
         <div
           className="genus-ctx-menu"
           role="menu"
           aria-label="Menú de celdas"
           data-testid={`${testId}-ctx-menu`}
-          style={{ left: Math.max(4, Math.min(ctxMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 240)), top: Math.max(4, Math.min(ctxMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 380)) }}
+          ref={placeCtxMenu}
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
           onPointerDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -3208,7 +3286,7 @@ export function GenusGrid<T>({
             )
           )}
         </div>
-      ) : null}
+        , document.body) : null}
 
       <Dialog open={preview !== null} onOpenChange={(open) => !open && setPreview(null)}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" data-testid={`${testId}-preview`}>

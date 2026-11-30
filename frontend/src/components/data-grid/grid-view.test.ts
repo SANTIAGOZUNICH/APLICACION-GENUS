@@ -19,6 +19,12 @@ describe("grid-view", () => {
     expect(applyView(4, valueAt, kindOf, { sort: null, filters: { t: "B" } })).toEqual([0]);
     expect(applyView(4, valueAt, kindOf, { sort: null, filters: { t: "a", n: "9" } })).toEqual([1]);
   });
+  it("el filtro no distingue tildes ni mayúsculas (igual que el de la barra de la pantalla)", () => {
+    const vals = ["Elaboración", "ENVASADO", "otro"];
+    const at = (i: number) => vals[i]!;
+    expect(applyView(3, at, () => "text", { sort: null, filters: { t: "elaboracion" } })).toEqual([0]);
+    expect(applyView(3, at, () => "text", { sort: null, filters: { t: "envasádo" } })).toEqual([1]);
+  });
   it("cicla el orden", () => {
     const a = nextSort(null, "x");
     expect(a).toEqual({ key: "x", dir: "asc" });

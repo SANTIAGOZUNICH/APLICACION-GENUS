@@ -752,6 +752,8 @@ export function ProduccionOperationalView({
               rows={elaboracionRows}
               rowKey={(row) => row.id}
               tableId="produccion-elaboracion"
+              continuous
+              confirmSensitive
               canEditCells={cells.canEditCells}
               onCellsCommit={cells.onCellsCommit}
               rowVersion={cells.rowVersion}
@@ -775,6 +777,8 @@ export function ProduccionOperationalView({
               rows={envasadoRows}
               rowKey={(row) => row.id}
               tableId="produccion-envasados"
+              continuous
+              confirmSensitive
               canEditCells={cells.canEditCells}
               onCellsCommit={cells.onCellsCommit}
               rowVersion={cells.rowVersion}

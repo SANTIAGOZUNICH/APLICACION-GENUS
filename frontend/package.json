@@ -25,6 +25,7 @@
     "test:e2e:grilla-sheets": "bash scripts/e2e/run-grilla-sheets-local.sh",
     "test:e2e:grilla-sheets-pr2": "bash scripts/e2e/run-grilla-sheets-pr2-local.sh",
     "test:e2e:grilla-sheets-pr3": "bash scripts/e2e/run-grilla-sheets-pr3-local.sh",
+    "test:e2e:grilla-sheets-pr4": "bash scripts/e2e/run-grilla-sheets-pr4-local.sh",
     "test:e2e:produccion-edicion": "bash scripts/e2e/run-produccion-edicion-local.sh",
     "test:e2e:deposito-me": "bash scripts/e2e/run-deposito-me-local.sh",
     "test:e2e:deposito-me-stock": "bash scripts/e2e/run-deposito-me-stock-entregas-local.sh",

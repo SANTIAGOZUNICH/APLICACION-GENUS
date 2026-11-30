@@ -1,4 +1,4 @@
-# Grilla «como Google Sheets» — auditoría (PR 1, PR 2 y PR 3 de 4)
+# Grilla «como Google Sheets» — auditoría (PR 1, PR 2, PR 3 y PR 4 de 4)
 
 Alcance: el componente compartido `src/components/data-grid/genus-grid.tsx` (motor `react-datasheet-grid` 4.11.6, MIT).
 Fecha de la auditoría: sobre `origin/main` (1370d3d).
@@ -228,3 +228,90 @@ nuevo se aplica al soltar el borde (guía mientras se arrastra) volviendo a mont
 - Ancho recordado por navegador (no por usuario/servidor). Sin fórmulas ni formatos de celda.
 - PR 4: `sheet` en el resto de las tablas compatibles empezando por Producción / Plan semanal, relleno con motivo en stock,
   validar el menú y el panel de búsqueda en tablet/teléfono, y unificar `SheetViewBar` con el orden/filtro de encabezado.
+
+
+## 9. Qué cambió en PR 4 (extensión a todas las tablas compatibles, táctil, vista unificada, estabilidad)
+
+Sin cambios de servidor ni de esquema; sin dependencias nuevas. Todo por props/flags del componente compartido (`OperationalTable` /
+`ExcelOrList` / `GenusGrid`), sin soluciones por tabla.
+
+### 9.1 Inventario pantalla por pantalla
+
+`sheet` = modo planilla (relleno, deshacer, barras gruesas, barra de vista, guardado directo; lo sensible pide UNA confirmación).
+Flags: `continuous` (OperationalTable / ExcelOrList → `sheet` + alto de ventana), `confirmSensitive` (columnas `sensitive`
+confirman una vez por acción).
+
+| Pantalla | Estado | Detalle |
+|---|---|---|
+| Producción → **Plan semanal** (detalle del día) | **Migrada a `sheet`** (+ `confirmSensitive`) | `ExcelOrList continuous` |
+| Producción → **Elaboración / Envasados** | **Migrada** (+ `confirmSensitive`) | `OperationalTable continuous` |
+| Tabla de avance por sector (`work-item-progress-table`) | **Migrada** (+ `confirmSensitive`) | `ExcelOrList continuous` |
+| Producción → **Pedidos** (`GenusGrid`) | **Migrada** (+ `confirmSensitive`: OP / N° OC) | `sheet` directo |
+| Depósito → **Graneles** | **Migrada** (+ `confirmSensitive`) | `ExcelOrList continuous` |
+| **Métricas** | **Migrada** | `ExcelOrList continuous` |
+| Entregas Producción · MP (hub, stock, ingresos, compras) · ME (ingresos, salidas, inventario) | Ya en `sheet` | PR anteriores |
+| MP → Control semanal (líneas) | Compatible (PR1-3); **no `sheet`** | tabla corta embebida en un panel con vista previa de faltantes: un marco de alto de ventana la desproporcionaría |
+| Asignación de lotes (`GenusGrid`) | Compatible (PR1-3); **no `sheet`** | varias grillas por página (grupos) y filas con sincronización de Google; el modo planilla (marco de ventana, guardado directo) no aplica |
+| Codificado · Remitos · Libro mayor MP · Stock MP (vista) · Pedidos nativos · ME avisos · Historial · Entregados · Fórmulas · Producción → Listos | Compatible, **solo lectura** | sin columnas `edit`: copiar, buscar, ordenar, filtrar y ancho ya valen; el modo planilla es de edición |
+| Semanas (calendario) | **No compatible** | celdas combinadas (el motor no las admite); su tabla ENTREGAS / C-DÍA y «Ver como lista» sí usan `GenusGrid` |
+
+**`serverManaged`.** Se revisaron las columnas editables de todas las tablas: ninguna asigna el servidor (los ID / correlativos —N° de
+OE, remito, OP generado, N° de ingreso— son columnas **sin** `edit`, ya protegidas como solo lectura). El flag
+`edit.serverManaged` queda disponible y se usará al exponer una columna correlativa editable; no hay columna que marcar hoy.
+
+### 9.2 Una acción mixta = un guardado = un Deshacer
+
+Antes (modo planilla): las celdas normales se guardaban directo y las que pedían motivo / existencias iban a una segunda confirmación
+(dos lotes, dos pasos de Deshacer). Ahora `sheet-action.ts` (`planSheetAction`, puro, con tests) decide: si TODO es normal se guarda
+directo; si **alguna** celda exige confirmación (motivo, relleno de existencias reales o columna `sensitive` con `confirmSensitive`) la
+acción ENTERA se confirma **una vez** y viaja en **un** lote (`recordUndo` = una entrada de la pila). El motivo escrito solo lleva las
+celdas que lo piden; las de relleno de stock llevan el motivo automático; el resto va sin motivo. Un cambio inválido sigue sin
+guardarse y se informa. Cubierto por unit (`sheet-action.test.ts`) y E2E (`D4-D6`: celda sensible + normales = 1 confirmación,
+1 PATCH de 4 celdas, 1 Deshacer de 4 celdas). **No verificado por E2E**: el camino con motivo de stock (`mp-stock-fill` ya fallaba
+antes: el hotfix #192 dejó vacío `INVENTORY_FILL_WITH_REASON`, así que hoy el relleno ni siquiera pide la confirmación conjunta).
+
+### 9.3 Vista unificada
+
+`SheetViewBar` y el encabezado de la grilla compartían la idea pero no el estado (dos filtros apilados, dos anchos). Ahora la grilla
+acepta `view` / `onViewChange` / `widths` / `onWidthsChange` (controlados) y `ExcelView` los conecta a las preferencias de la barra
+(`sortKey/sortDir/filters/widths`, por usuario y tabla): el filtro / orden / ancho del **encabezado** y los de la **barra** son los
+mismos; «Restablecer vista» limpia ambos; «Quitar orden / filtros» de la grilla también; «Mostrando N de M» sale de ese estado y la
+vista se recuerda al recargar. Una sola regla de comparación (sin tildes ni mayúsculas). Exportar usa lo que se ve.
+
+### 9.4 Táctil (emulación Chromium: `hasTouch`, `isMobile`, CDP `Input.dispatchTouchEvent`)
+
+E2E en tablet 820×1180 y teléfono 390×844: un toque selecciona, el segundo edita, mantener+arrastrar selecciona un rango, manija de
+relleno con el dedo (tablet), pulsación larga = menú, panel de buscar sin desbordar, sin scroll horizontal de la página. Se
+corrigió lo que falló:
+- **Menú contextual** salía fuera de la pantalla (un ancestro con transform rompe `position: fixed`; en táctil mide 424 px): ahora se
+  dibuja en `<body>` y se acomoda por su tamaño real.
+- **Saltos de layout durante un gesto**: la línea «N filas × M columnas seleccionadas» y las opciones de relleno aparecían/desaparecían
+  y corrían la hoja bajo el dedo/mouse (relleno y selección con exceso de filas). Ahora reservan su lugar.
+- **Hoja bajo el calendario** (Plan semanal): el ajuste «que se vea la barra sin bajar la página» la achicaba a 240 px; ahora una hoja
+  que empieza bajo el primer pantallazo conserva un alto útil (casi el de la ventana).
+
+### 9.5 Estabilidad
+
+- **Campana de avisos** (`NotificationBell`): pedía `/api/v1/notifications` ≈ 50 veces por segundo. Causa: `session` era un objeto
+  nuevo en cada render → `pullServer` cambiaba siempre → el efecto de sondeo se reiniciaba y cada respuesta re-renderizaba. Arreglo
+  seguro (`useMemo` por `email`/`sectorId`); está en el shell del OS, **no** en el Portal de Clientes (no se tocó). E2E `D2`: 0 pedidos en 4 s.
+- E2E viejos: ver §9.6.
+
+### 9.6 Pruebas
+
+Unit: `sheet-action`, `grid-view` (tildes). E2E `npm run test:e2e:grilla-sheets-pr4` (39 comprobaciones, incluye táctil emulado y Plan
+semanal migrado). Regresión final: `grilla-sheets` 50/50, `-pr2` 53/53, `-pr3` 54/54, `-pr4` 39/39 (los `pr2` y `pr4` tienen alguna intermitencia de
+sincronización de la propia prueba —clic justo durante un repintado, arrastre cerca del borde—, por eso el clic se verifica y se
+reintenta). Suites que ya fallaban en `main`, sin empeorar: `planillas-estabilidad` 101/105 (idéntico a `main`: Ingresos ME clic y 3 de
+Inventario ME), `mp-planilla` 21/25 y `planillas-edicion-celda` 85/87 (políticas del hotfix #192: 409/403), `plan-semanal.e2e` 4 fallos
+(7, 8, 14, 15, como en `main`; el 9 se actualizó), `mp-stock-fill` 0/1 (igual que `main`). Expectativas actualizadas por el cambio a modo planilla de Plan semanal (criterio ya
+decidido: «como Sheets, se guarda directo»): en `pr2` P3a (lo válido se guarda y lo inválido se informa en vez de cancelar todo),
+PR1 / M1 (celdas protegidas y confirmación única por columna sensible en el aviso en vez de un diálogo propio); los E2E `pr2` / `pr3`
+usan un viewport de 800 px de alto (marco de hoja equivalente al de antes) y el clic de la prueba se reintenta si cae durante un
+repintado. Nada cambió sobre «un número se copia» / Ctrl o selector da serie.
+
+### 9.7 Brechas restantes
+
+Táctil real en dispositivos físicos (teclado virtual, zoom, Safari iOS) sin verificar; Cmd/IME; la pila de Deshacer sigue en la
+pestaña; ancho y vista recordados por navegador; sin fórmulas ni formatos; en teléfono la hoja de Plan semanal deja poco espacio de
+datos (columna «Línea» fija ancha) y la manija de relleno sobre Observaciones solo se probó en tablet.
