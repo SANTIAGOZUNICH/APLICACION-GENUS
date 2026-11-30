@@ -296,6 +296,8 @@ export function DepositoGranelesView() {
           <div className="hidden overflow-x-hidden md:block">
             <ExcelOrList
               tableId="graneles"
+              continuous
+              confirmSensitive
               rows={filtered}
               rowKey={(r) => r.id}
               rowCheck={del.rowCheck}

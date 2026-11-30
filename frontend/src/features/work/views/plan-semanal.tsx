@@ -233,6 +233,8 @@ export function WireframePlanSemanal() {
                 rows={selectedItems}
                 rowKey={(i) => i.id}
                 tableId="plan-semanal-detalle"
+                continuous
+                confirmSensitive
                 canEditCells={cells.canEditCells}
                 onCellsCommit={cells.onCellsCommit}
                 rowVersion={cells.rowVersion}

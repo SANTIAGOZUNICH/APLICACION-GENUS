@@ -178,6 +178,8 @@ function WorkItemProgressTableInner({
       rows={items}
       rowKey={(i) => i.id}
       tableId={`work-items-${variant}`}
+      continuous
+      confirmSensitive
       canEditCells={cells.canEditCells}
       onCellsCommit={cells.onCellsCommit}
       rowVersion={cells.rowVersion}

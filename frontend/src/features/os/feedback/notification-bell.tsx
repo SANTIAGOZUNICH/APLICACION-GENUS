@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bell } from "lucide-react";
 import { LifecycleConfirmDialog } from "@/features/os/operational/components/lifecycle-confirm-dialog";
 import { syntheticLifecycleItem } from "@/features/os/operational/components/lifecycle-synthetic";
@@ -59,7 +59,9 @@ export function NotificationBell() {
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [pendingDismiss, setPendingDismiss] = useState<BellItem | null>(null);
 
-  const session = email ? { email, sector: sectorId } : null;
+  // Objeto ESTABLE: antes era uno nuevo en cada render → `pullServer` cambiaba siempre → el efecto de sondeo se reiniciaba y
+  // volvía a pedir /api/v1/notifications en bucle (≈50 pedidos/s: cada respuesta actualiza el estado y vuelve a renderizar).
+  const session = useMemo(() => (email ? { email, sector: sectorId } : null), [email, sectorId]);
 
   useEffect(() => {
     const loadLocal = () => {

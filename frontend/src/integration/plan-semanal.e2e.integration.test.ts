@@ -213,14 +213,15 @@ describe.skipIf(Boolean(PROBLEM))(`E2E Plan semanal (planilla editable)${PROBLEM
     expect(await notice()).toMatch(/Decisión de Calidad registrada/);
   }, STEP_TIMEOUT);
 
-  it("9. protegida: pegar muestra el diálogo «Celdas protegidas — NO se modifican»", async () => {
+  // PR 4: Plan semanal usa el modo planilla (como Sheets): pegar sobre una celda protegida no abre un diálogo; la celda NO se
+  // modifica y el aviso de la planilla informa el motivo.
+  it("9. protegida: pegar no modifica la celda y la planilla avisa «protegida»", async () => {
     await page.evaluate(() => navigator.clipboard.writeText("HACKEADO"));
     await (await cell(CLIENT.protegido, "cliente")).click();
     await page.keyboard.press("Control+v");
-    const dialog = page.locator(`[data-testid="${GRID}-preview"]`);
-    await dialog.waitFor({ timeout: 5_000 });
-    expect(await dialog.innerText()).toMatch(/NO se modifican/);
-    await dialog.getByRole("button", { name: "Entendido" }).click();
+    const notice = page.locator(`[data-testid="${GRID}-notice"]`).first();
+    await notice.waitFor({ timeout: 5_000 });
+    expect(await notice.innerText()).toMatch(/protegida/i);
   }, STEP_TIMEOUT);
 
   it("10. protegida: después de pegar la base sigue intacta", async () => {

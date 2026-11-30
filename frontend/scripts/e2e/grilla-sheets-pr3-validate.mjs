@@ -78,7 +78,7 @@ process.on("unhandledRejection", (e) => console.log("unhandledRejection", String
 let patches = [];
 const resetPatches = () => { patches = []; };
 async function openPlan(email) {
-  const c = await browser.newContext({ baseURL: BASE, viewport: { width: 2200, height: 1100 } });
+  const c = await browser.newContext({ baseURL: BASE, viewport: { width: 2200, height: 800 } });
   await c.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
   const p = await c.newPage();
   await p.clock.setFixedTime(DAY);
@@ -117,14 +117,14 @@ async function cellOf(client, col) {
 }
 /** Elemento de la celda (no un localizador por posición: la hoja virtualizada reordena las filas del DOM al desplazarse). */
 async function cellHandle(client, col) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 200; i++) {
     const h = await grid().evaluateHandle((g, [c, colIdx]) => {
       const row = [...g.querySelectorAll(".dsg-row:not(.dsg-row-header)")].find((r) => [...r.querySelectorAll("input")].some((x) => x.value === c));
       return row ? (row.querySelectorAll(".dsg-cell")[colIdx] ?? null) : null;
     }, [client, COL[col]]);
     const el = h.asElement();
     if (el) return el;
-    await grid().evaluate((g, y) => { g.querySelector(".dsg-container").scrollTop = y; }, i * 120);
+    await grid().evaluate((g, y) => { g.querySelector(".dsg-container").scrollTop = y; }, (i % 60) * 120);
     await page.waitForTimeout(70);
   }
   throw new Error(`celda ${client}/${col} no está en el DOM`);
@@ -138,7 +138,17 @@ const saved = async () => {
   await page.waitForFunction((id) => ["saved", "error"].includes(document.querySelector(`[data-testid="${id}-status"]`)?.getAttribute("data-state") ?? ""), GRID, { timeout: 20_000 }).catch(() => undefined);
   return status();
 };
-const click = async (client, col, opts) => (await cellOf(client, col)).click(opts);
+// El clic puede perderse si cae justo cuando la hoja se repinta tras un guardado: se verifica que la celda quedó activa y se repite.
+const click = async (client, col, opts) => {
+  if (opts) return (await cellOf(client, col)).click(opts);
+  for (let i = 0; i < 4; i++) {
+    const h = await cellHandle(client, col);
+    await h.click().catch(() => undefined);
+    await page.waitForTimeout(120);
+    const ok = await grid().evaluate((g, el) => { const a = g.querySelector(".dsg-active-cell"); if (!a) return false; const r = a.getBoundingClientRect(), c = el.getBoundingClientRect(); return Math.abs(r.left - c.left) < 3 && Math.abs(r.top - c.top) < 3; }, h).catch(() => false);
+    if (ok) return;
+  }
+};
 const scrollToTop = async () => { await grid().evaluate((g) => { g.querySelector(".dsg-container").scrollTop = 0; }); await settle(200); };
 const stable = async (fn) => {
   let prev = null;
