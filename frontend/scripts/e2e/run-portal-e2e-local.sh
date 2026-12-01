@@ -97,7 +97,7 @@ APP_ENV=(PATH="$PATH" HOME="${HOME:-/root}" NODE_EXTRA_CA_CERTS="$NODE_EXTRA_CA_
   DATABASE_URL="$GENUS_E2E_DATABASE_URL" GENUS_AUTH_BACKEND=neon
   GENUS_E2E_LOCAL_FILE_STORAGE_DIR="$STATE_DIR/files"
   GENUS_PLANNING_SOURCE=native NEXT_PUBLIC_GENUS_PLANNING_SOURCE=native NEXT_TELEMETRY_DISABLED=1
-  PORTAL_EMAIL_MODE=capture PORTAL_AUTH_SECRET="e2e-portal-secret-not-for-production-0123456789" PORTAL_PUBLIC_BASE_URL="http://localhost:$PORT/entregas"
+  PORTAL_AUTH_SECRET="e2e-portal-secret-not-for-production-0123456789" PORTAL_PUBLIC_BASE_URL="http://localhost:$PORT/entregas"
   CRON_SECRET=e2e-cron-secret)
 # Opt-in (circuito): /api/v1/live-sync/operations exige "modo real + adaptador Drive configurado". Se habilita con valores
 # FICTICIOS (sin red ni credenciales reales) solo para que la ruta acepte las mutaciones que escriben en la base descartable.

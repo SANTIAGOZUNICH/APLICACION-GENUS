@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { resolveOrdersActor } from "@/lib/orders/actor";
 import { ordersErrorResponse } from "@/lib/orders/http";
 import {
-  addClientAlias, addClientEmail, backfillIdLinks, clientActivity, createClient, inviteClientEmail, linkingProblems, listClients, listHolidayOverrides,
+  addClientAlias, backfillIdLinks, clientActivity, createClient, linkingProblems, listClients, listHolidayOverrides,
   historyGenerate, historyPreview, renameClient, setClientAccess,
-  previewClient, removeClientAlias, removeClientEmail, setClientStatus, setHolidayOverride, type Staff,
+  previewClient, removeClientAlias, setClientStatus, setHolidayOverride, type Staff,
 } from "@/lib/portal/admin-service";
 import { createDemoToken } from "@/lib/portal/demo-service";
 import { createPortalUser, listPortalUsers, suggestPortalUsername, removePortalUser, renamePortalUser, resetPortalUserPassword, setPortalUserStatus } from "@/lib/portal/user-admin-service";
@@ -79,9 +79,6 @@ export async function POST(request: Request) {
       case "activate": return NextResponse.json(await setClientStatus(staff, clientId, "ACTIVO", null));
       case "add_alias": await addClientAlias(staff, clientId, b.name); return NextResponse.json({ ok: true });
       case "remove_alias": await removeClientAlias(staff, clientId, b.name); return NextResponse.json({ ok: true });
-      case "add_email": return NextResponse.json(await addClientEmail(staff, clientId, b.email));
-      case "remove_email": await removeClientEmail(staff, clientId, b.email); return NextResponse.json({ ok: true });
-      case "invite": return NextResponse.json(await inviteClientEmail(staff));
       // Portal de prueba: token temporal de un solo uso para el usuario interno autorizado (la URL lleva el token en el fragmento).
       case "demo_launch": return NextResponse.json(await createDemoToken(staff));
       case "holiday": await setHolidayOverride(staff, { date: b.date, name: b.name, action: b.holidayAction, remove: b.remove }); return NextResponse.json({ ok: true });

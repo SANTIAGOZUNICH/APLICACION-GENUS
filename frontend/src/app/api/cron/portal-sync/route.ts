@@ -1,15 +1,14 @@
 import { NextResponse } from "next/server";
 import { reconcileNewClients } from "@/lib/portal/client-identity";
-import { retryPendingEmails, scanPortalNotifications } from "@/lib/portal/notify-service";
+import { scanPortalNotifications } from "@/lib/portal/notify-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Cron del Portal de Clientes: genera avisos «producto listo» (sin duplicados) y reintenta correos pendientes.
- * Mismo esquema de seguridad que los otros crons: exige CRON_SECRET. Con el correo desactivado (PORTAL_EMAIL_MODE != live)
- * no se envía nada: los avisos quedan registrados en el portal y los correos como «sin proveedor».
+ * Cron del Portal de Clientes: genera avisos internos «producto listo» (sin duplicados). Ya no envía ni reintenta correos.
+ * Mismo esquema de seguridad que los otros crons: exige CRON_SECRET.
  */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET?.trim();
@@ -18,6 +17,5 @@ export async function GET(request: Request) {
   // Red de seguridad: clientes nuevos que algún proceso no pasó por el alta central (solo desde la fecha de corte).
   const codes = await reconcileNewClients().catch(() => ({ checked: 0, created: 0, failed: -1 }));
   const scan = await scanPortalNotifications();
-  const retry = await retryPendingEmails();
-  return NextResponse.json({ ok: true, codes, scan, retry });
+  return NextResponse.json({ ok: true, codes, scan });
 }

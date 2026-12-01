@@ -69,7 +69,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: vínculo por ID en Postgres real${PRO
     process.env.VITEST = "false"; // camino REAL (Postgres) del servicio de pedidos, no la memoria de pruebas
     (process.env as Record<string, string | undefined>).NODE_ENV = "development";
     delete process.env.GENUS_FEATURE_MEMORY;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;

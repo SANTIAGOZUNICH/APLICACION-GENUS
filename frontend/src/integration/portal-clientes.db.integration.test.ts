@@ -23,7 +23,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
   const q = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as Record<string, unknown>[];
   let planning: import("@/lib/planning/planning-service").PlanningService;
   let weekId = "";
-  const sent: Array<{ to: string; subject: string; text: string }> = [];
   const ids: Record<string, string> = {};
   let A = { id: "", code: "" };
   let B = { id: "", code: "" };
@@ -76,7 +75,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
@@ -89,15 +87,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const weekStart = "2039-02-07";
     const week = (await planning.listWeeks(weekStart))[0] ?? (await planning.createWeek({ weekStart, label: "IT portal" }, prod as never));
     weekId = week.id;
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(async (m) => {
-      sent.push({ to: m.to, subject: m.subject, text: m.text });
-      return { status: "ENVIADO", provider: "test", providerMessageId: "it" };
-    });
     const adm = await admin();
     A = { id: "", code: "" };
-    const a = await adm.createClient(prod, { displayName: `Cliente A ${RUN}`, aliases: [NAME_A], emails: [EMAIL_A] });
-    const b = await adm.createClient(prod, { displayName: `Cliente B ${RUN}`, aliases: [NAME_B], emails: [EMAIL_B] });
+    const a = await adm.createClient(prod, { displayName: `Cliente A ${RUN}`, aliases: [NAME_A] });
+    const b = await adm.createClient(prod, { displayName: `Cliente B ${RUN}`, aliases: [NAME_B] });
     A = { id: a.id, code: a.publicCode };
     B = { id: b.id, code: b.publicCode };
     const { createPortalUser } = await import("@/lib/portal/user-admin-service");
@@ -123,8 +116,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
   }, 180_000);
 
   afterAll(async () => {
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(null);
     await pool?.end();
   });
 
@@ -158,10 +149,19 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const mod = (await auth()) as Record<string, unknown>;
     for (const f of ["requestLoginCode", "verifyLoginCode", "verifyLoginLink"]) expect(mod[f]).toBeUndefined();
     const before = (await q("select count(*)::int n from portal_login_challenges"))[0]!.n;
-    const outbox = (await q("select count(*)::int n from portal_email_outbox where kind in ('LOGIN','INVITACION')"))[0]!.n;
-    await expect((await admin()).inviteClientEmail(prod)).rejects.toMatchObject({ status: 410 });
+    const outbox = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
+    const adm = (await admin()) as Record<string, unknown>;
+    for (const f of ["addClientEmail", "removeClientEmail", "inviteClientEmail"]) expect(adm[f]).toBeUndefined();
+    // Las acciones de correo de la API de administración ya no existen (acción desconocida, 400).
+    vi.doMock("@/lib/orders/actor", () => ({ resolveOrdersActor: async () => ({ email: prod.email, sector: prod.sector }) }));
+    const { POST } = await import("@/app/api/v1/portal-admin/route");
+    for (const action of ["add_email", "remove_email", "invite"]) {
+      const res = await POST(new Request("http://localhost/api/v1/portal-admin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, clientId: A.id, email: "x@y.test" }) }));
+      expect(res.status).toBe(400);
+    }
+    vi.doUnmock("@/lib/orders/actor");
     expect((await q("select count(*)::int n from portal_login_challenges"))[0]!.n).toBe(before);
-    expect((await q("select count(*)::int n from portal_email_outbox where kind in ('LOGIN','INVITACION')"))[0]!.n).toBe(outbox);
+    expect((await q("select count(*)::int n from portal_email_outbox"))[0]!.n).toBe(outbox);
   });
 
   it("sesión: «mantener sesión» dura 30 días, sin marcar 12 h; vencida o cerrada no sirve; límite de intentos repetidos", async () => {
@@ -340,33 +340,30 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
   });
 
   // ───────────────────────── Avisos ─────────────────────────
-  it("aviso «producto listo»: una sola vez por producto y destinatario, asunto correcto, sin duplicar al repetir el escaneo", async () => {
+  it("aviso «producto listo»: una sola vez por marca, sin duplicar al repetir el escaneo y SIN encolar ningún correo", async () => {
     const { scanPortalNotifications } = await notify();
-    sent.length = 0;
     await q("delete from portal_notifications where client_id = $1::uuid", [A.id]);
+    const outbox = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
     const first = await scanPortalNotifications(new Date());
-    const ready = sent.filter((m) => m.subject === "Tu producto está listo | Laboratorio Genus" && m.to === EMAIL_A);
-    expect(ready.length).toBeGreaterThanOrEqual(1);
-    expect(ready.some((m) => m.text.includes("CREMA A2") && m.text.includes("5.000"))).toBe(true);
-    const countBefore = sent.length;
     const second = await scanPortalNotifications(new Date());
-    expect(sent.length).toBe(countBefore);
     expect(second.readyNotified).toBe(0);
     expect(first.readyNotified).toBeGreaterThanOrEqual(1);
-    expect((await q("select dedupe_key from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR'", [A.id])).length).toBe(first.readyNotified + first.readySilenced);
-    // Aislamiento de avisos: B no recibió nada de A.
-    expect(sent.some((m) => m.to === EMAIL_B && m.text.includes("CREMA A2"))).toBe(false);
+    const rows = await q("select dedupe_key, body from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR'", [A.id]);
+    expect(rows.length).toBe(first.readyNotified + first.readySilenced);
+    expect(rows.some((r) => String(r.body).includes("CREMA A2") && String(r.body).includes("5.000"))).toBe(true);
+    // Ya no existe el envío por correo: el aviso interno sigue, el outbox no crece.
+    expect((await q("select count(*)::int n from portal_email_outbox"))[0]!.n).toBe(outbox);
+    expect((await q("select count(*)::int n from portal_notifications where client_id = $1::uuid and email_outbox_id is not null", [A.id]))[0]!.n).toBe(0);
+    // Aislamiento: B no recibió nada de A.
+    expect((await q("select count(*)::int n from portal_notifications where client_id = $1::uuid and body like '%CREMA A2%'", [B.id]))[0]!.n).toBe(0);
   });
 
-  it("producto que ya estaba listo hace días (más de 48 h): queda registrado en silencio, sin correo", async () => {
+  it("producto que ya estaba listo hace días (más de 48 h): queda registrado como leído, sin aviso nuevo", async () => {
     const { scanPortalNotifications } = await notify();
     await q("update portal_availability_marks set marked_at = now() - interval '10 days' where id = $1::uuid", [ids.markCrema]);
     await q("delete from portal_notifications where client_id = $1::uuid", [A.id]);
-    await q("delete from portal_email_outbox where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR'", [A.id]);
-    sent.length = 0;
     const s = await scanPortalNotifications(new Date());
     expect(s.readySilenced).toBeGreaterThanOrEqual(1);
-    expect(sent.filter((m) => m.text.includes("CREMA A2"))).toHaveLength(0);
   });
 
   // ───────────────────────── Administración ─────────────────────────

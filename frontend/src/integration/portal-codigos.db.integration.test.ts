@@ -39,7 +39,6 @@ describe.skipIf(Boolean(PROBLEM))(`Códigos de cliente automáticos en Postgres 
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-cod-secret-".padEnd(40, "x");
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
@@ -60,8 +59,7 @@ describe.skipIf(Boolean(PROBLEM))(`Códigos de cliente automáticos en Postgres 
     await pool?.end();
   });
 
-  it("cliente nuevo desde Planificación: recibe código GEN-XXXXXX, acceso deshabilitado, origen automático, sin correos", async () => {
-    const before = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
+  it("cliente nuevo desde Planificación: recibe código GEN-XXXXXX, acceso deshabilitado, origen automático", async () => {
     const name = N("PLAN");
     await planning.createItem(weekId, { plannedDate: "2039-03-08", client: name, product: "Crema", plannedQuantity: "100", unit: "un", sector: "CODIFICADO" } as never, produccion as never);
     const c = await byAlias(name);
@@ -70,8 +68,6 @@ describe.skipIf(Boolean(PROBLEM))(`Códigos de cliente automáticos en Postgres 
     expect(c!.access_enabled).toBe(false);
     expect(c!.origin).toBe("AUTOMATICO");
     expect(c!.origin_detail).toBe("planificacion");
-    expect((await q("select count(*)::int n from portal_email_outbox"))[0]!.n).toBe(before);
-    expect((await q("select count(*)::int n from portal_authorized_emails where client_id = $1::uuid", [c!.id]))[0]!.n).toBe(0);
   });
 
   it("cliente existente: reutiliza el código; variantes de mayúsculas/espacios no crean otro", async () => {

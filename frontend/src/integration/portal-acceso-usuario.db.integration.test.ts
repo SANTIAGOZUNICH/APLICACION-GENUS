@@ -42,7 +42,9 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: alta y administración de accesos${PR
     // Dos clientes cuyo nombre normalizado COLISIONA («Ñandú & Co.» y «nandu co») y uno con correo autorizado antiguo, sin usuario.
     C1 = (await createClient(produccion, { displayName: `Ñandú & Co ${RUN}`, aliases: [`IT PA1 ${RUN}`] })).id;
     C2 = (await createClient(produccion, { displayName: `nandu co ${RUN}`, aliases: [`IT PA2 ${RUN}`] })).id;
-    C3 = (await createClient(produccion, { displayName: `Solo Correo ${RUN}`, aliases: [`IT PA3 ${RUN}`], emails: [`viejo-${RUN}@cliente.test`] })).id;
+    C3 = (await createClient(produccion, { displayName: `Solo Correo ${RUN}`, aliases: [`IT PA3 ${RUN}`] })).id;
+    // Dato histórico: el alta ya no admite correos; se siembra directo el correo autorizado antiguo (solo lectura para el marcador).
+    await q("insert into portal_authorized_emails (client_id, email, added_by) values ($1::uuid, $2, $3)", [C3, `viejo-${RUN}@cliente.test`.toLowerCase(), "it"]);
   }, 120_000);
   afterAll(async () => {
     await pool?.end();
