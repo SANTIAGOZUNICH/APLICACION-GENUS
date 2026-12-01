@@ -204,14 +204,14 @@ function isDeliveredComplete(w: WorkFact): boolean {
  * Trabajo de Envasado cuyo total ya pasó a Codificado por traspasos parciales (existe un trabajo de Codificado vinculado y el
  * propio trabajo terminó): es de TRÁNSITO. No cuenta como pendiente ni como cantidad: la cubre el trabajo de Codificado.
  */
-const isTransit = (w: WorkFact): boolean => w.hasCodificadoChild === true && (w.status === "completo" || w.status === "entregado");
+export const isTransit = (w: WorkFact): boolean => w.hasCodificadoChild === true && (w.status === "completo" || w.status === "entregado");
 
 /**
  * Trabajo de Codificado que es SOLO planificación (asignado por Producción, sin avance, sin entregas ni traspasos) mientras otro trabajo
  * de Codificado del mismo producto ya recibió el traspaso real de Envasado: es un duplicado de planificación y no bloquea el «Listo».
  * Sin ese otro trabajo (nadie recibió nada todavía) sigue contando como pendiente.
  */
-const isPlanningStub = (w: WorkFact, all: readonly WorkFact[]): boolean =>
+export const isPlanningStub = (w: WorkFact, all: readonly WorkFact[]): boolean =>
   w.sector === "CODIFICADO" && !w.viaCodificado && w.sentToCodificadoAt == null && w.status === "pendiente" && w.progressUpdatedAt == null && !hasDelivery(w) &&
   all.some((o) => o !== w && o.sector === "CODIFICADO" && (o.viaCodificado || o.sentToCodificadoAt != null));
 

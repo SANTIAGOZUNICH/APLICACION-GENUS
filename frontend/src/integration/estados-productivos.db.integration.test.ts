@@ -161,6 +161,10 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await settle();
       expect(await estado(c.pedidoId)).toBe("ENTREGADO");
       expect(await product(c.product)).toMatchObject({ stage: "ENTREGADO", commercial: { id: 6 } });
+      // ENTREGADO = suma de las entregas REALES persistidas (líneas ACTIVAS), no lo solicitado; pendiente 0 al cerrarse.
+      const persistedQty = Number((await q("select coalesce(sum(l.quantity), 0)::float8 as s from work_item_delivery_lines l join work_items w on w.id = l.work_item_id where w.production_pedido_id = $1::uuid and l.status = 'ACTIVA' and w.sector <> 'ELABORACION'", [c.pedidoId]))[0]!.s);
+      expect(persistedQty).toBeGreaterThan(0);
+      expect((await product(c.product)).quantities).toMatchObject({ requested: 500, delivered: persistedQty, pending: 0 });
       const ev = (await events(c.op)).filter((e) => e.event_type === "ENTREGADO");
       expect(ev).toHaveLength(1);
       expect(ev[0]).toMatchObject({ title: "¡Tu pedido fue entregado!", body: "Gracias por confiar en Laboratorio Genus." });
@@ -460,6 +464,9 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     expect(await genus()).toBe("ENTREGADO");
     expect(await persisted()).toBe("ENTREGADO");
     expect(await portal()).toMatchObject({ stage: "ENTREGADO", commercial: { id: 6 } });
+    // Entregado = entrega real persistida del último sector (Codificado), sin contar el traspaso interno Envasado→Codificado.
+    const finalQty = Number((await q("select coalesce(sum(l.quantity), 0)::float8 as s from work_item_delivery_lines l where l.work_item_id = $1::uuid and l.status = 'ACTIVA'", [child]))[0]!.s);
+    expect(await portal()).toMatchObject({ quantities: { requested: 6000, delivered: finalQty, pending: 0 } });
     expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
   });
 
