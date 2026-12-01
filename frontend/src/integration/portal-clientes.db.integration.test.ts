@@ -1,5 +1,5 @@
 /**
- * Portal de Clientes contra un Postgres de PRUEBA real (mismas consultas que Neon): acceso (código + correo + código temporal),
+ * Portal de Clientes contra un Postgres de PRUEBA real (mismas consultas que Neon): acceso (usuario + contraseña, único método; los antiguos ya no existen),
  * vencimientos, suspensión, intentos repetidos, aislamiento entre clientes, etapas desde datos reales, entregas parciales,
  * pedidos con varios productos, confirmación de recepción (sin tocar stock/estados/entregas), avisos sin duplicados y
  * administración. NO envía correos reales: el transporte se reemplaza. Se SALTA sin base local marcada.
@@ -58,16 +58,12 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     );
     return String(l!.id);
   }
-  /** Login completo (pide código, lo lee del correo capturado, verifica) → sesión. */
-  async function login(code: string, email: string, ip = "203.0.113.7") {
-    const { requestLoginCode, verifyLoginCode } = await auth();
-    sent.length = 0;
-    const r = await requestLoginCode({ code, email, headers: hdr(ip) });
-    expect(r.status).toBe("accepted");
-    if (r.status === "accepted") await r.deliver();
-    const mail = sent.find((m) => m.to === email);
-    const otp = mail?.text.match(/es: (\d{6})/)?.[1];
-    return { mail, otp, verify: (o: string) => verifyLoginCode({ code, email, otp: o, headers: hdr(ip) }) };
+  const PASS = { A: "Cliente-A-Clave-2039", B: "Cliente-B-Clave-2039" } as const;
+  const USER = { A: `cliente-a-${RUN.toLowerCase()}`, B: `cliente-b-${RUN.toLowerCase()}` } as const;
+  /** Ingreso con usuario + contraseña (el único método). */
+  async function login(who: "A" | "B", ip = "203.0.113.7", extra: { password?: string; remember?: boolean } = {}) {
+    const { passwordLogin } = await import("@/lib/portal/user-auth-service");
+    return passwordLogin({ username: USER[who], password: extra.password ?? PASS[who], remember: extra.remember, headers: hdr(ip) });
   }
   const fingerprint = async () =>
     JSON.stringify(await Promise.all([
@@ -104,6 +100,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const b = await adm.createClient(prod, { displayName: `Cliente B ${RUN}`, aliases: [NAME_B], emails: [EMAIL_B] });
     A = { id: a.id, code: a.publicCode };
     B = { id: b.id, code: b.publicCode };
+    const { createPortalUser } = await import("@/lib/portal/user-admin-service");
+    await createPortalUser(prod, { clientId: A.id, username: USER.A, password: PASS.A });
+    await createPortalUser(prod, { clientId: B.id, username: USER.B, password: PASS.B });
+    await q("update portal_users set must_change_password = false where client_id in ($1::uuid, $2::uuid)", [A.id, B.id]);
 
     // Cliente A: pedido con DOS productos (cada uno con su estado) + uno cancelado que no debe aparecer.
     const pedA1 = await mkPedido(`OP-A1-${RUN}`, "SHAMPOO A1", NAME_A);
@@ -129,123 +129,84 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
   });
 
   // ───────────────────────── Acceso ─────────────────────────
-  it("login correcto: código de cliente + correo autorizado + código temporal → sesión; el código llega solo por correo", async () => {
+  it("login con usuario + contraseña → sesión del cliente correcto; en la base solo hay hashes", async () => {
     const { resolvePortalSession } = await auth();
-    const l = await login(A.code, EMAIL_A, "198.51.100.1");
-    expect(l.mail?.subject).toBe("Tu código de acceso | Laboratorio Genus");
-    expect(l.otp).toMatch(/^\d{6}$/);
-    const v = await l.verify(l.otp!);
+    const v = await login("A", "198.51.100.1");
     expect(v.ok).toBe(true);
     if (!v.ok) return;
-    expect((await resolvePortalSession(v.token))?.clientId).toBe(A.id);
-    // El código de cliente solo NO da acceso, y el código temporal no se reutiliza.
-    expect((await l.verify(l.otp!)).ok).toBe(false);
-    // En la base solo hay hashes: ni el código temporal ni el token.
-    const dump = JSON.stringify([await q("select * from portal_login_challenges"), await q("select * from portal_sessions")]);
-    expect(dump).not.toContain(l.otp!);
+    const s = await resolvePortalSession(v.token);
+    expect(s?.clientId).toBe(A.id);
+    expect(s?.username).toBe(USER.A);
+    const dump = JSON.stringify([await q("select * from portal_users where client_id = $1::uuid", [A.id]), await q("select * from portal_sessions"), await q("select * from portal_audit_events")]);
+    expect(dump).not.toContain(PASS.A);
     expect(dump).not.toContain(v.token);
-    // Fuera del modo de pruebas locales («capture») el correo guardado en el registro NO lleva el código.
-    process.env.PORTAL_EMAIL_MODE = "live";
-    try {
-      await q("update portal_rate_limits set hits = 0");
-      await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-      const live = await login(A.code, EMAIL_A, "198.51.100.9");
-      expect(live.otp).toMatch(/^\d{6}$/);
-      const [row] = await q("select body_text, body_html from portal_email_outbox where kind = 'LOGIN' and to_email = $1 order by created_at desc limit 1", [EMAIL_A]);
-      expect(JSON.stringify(row)).not.toContain(live.otp!);
-      expect(JSON.stringify(row)).not.toContain("acceso?t=");
-    } finally {
-      process.env.PORTAL_EMAIL_MODE = "capture";
-    }
   });
 
-  it("código de cliente incorrecto o correo no autorizado: no se envía nada y la respuesta es igual (sin enumeración)", async () => {
-    const { requestLoginCode } = await auth();
-    sent.length = 0;
+  it("errores genéricos: usuario inexistente, contraseña mala, y el código de cliente o el correo NO sirven para ingresar", async () => {
+    const { passwordLogin } = await import("@/lib/portal/user-auth-service");
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '5 minutes' where client_id = $1::uuid", [A.id]);
-    const real = await requestLoginCode({ code: A.code, email: EMAIL_A, headers: hdr("198.51.100.2") });
-    const wrongCode = await requestLoginCode({ code: "GEN-ZZZZZZ", email: EMAIL_A, headers: hdr("198.51.100.3") });
-    const wrongEmail = await requestLoginCode({ code: A.code, email: "intruso@otro.test", headers: hdr("198.51.100.4") });
-    const crossEmail = await requestLoginCode({ code: A.code, email: EMAIL_B, headers: hdr("198.51.100.5") });
-    for (const r of [real, wrongCode, wrongEmail, crossEmail]) {
-      expect(r.status).toBe("accepted");
-      if (r.status === "accepted") await r.deliver();
-    }
-    expect(sent.map((m) => m.to)).toEqual([EMAIL_A]); // solo el correo realmente autorizado para ESE código
+    const results = [
+      await login("A", "198.51.100.2", { password: "mala-clave-123" }),
+      await passwordLogin({ username: "no-existe-" + RUN, password: PASS.A, headers: hdr("198.51.100.3") }),
+      await passwordLogin({ username: A.code, password: PASS.A, headers: hdr("198.51.100.4") }),
+      await passwordLogin({ username: EMAIL_A, password: PASS.A, headers: hdr("198.51.100.5") }),
+    ];
+    for (const r of results) expect(r).toEqual({ ok: false, reason: "invalid" });
   });
 
-  it("código temporal vencido, intentos agotados y enlace de un solo uso", async () => {
-    const { resolvePortalSession, verifyLoginLink } = await auth();
-    // vencido
-    let l = await login(A.code, EMAIL_A, "198.51.100.10");
-    await q("update portal_login_challenges set expires_at = now() - interval '1 minute' where client_id = $1::uuid and consumed_at is null", [A.id]);
-    expect((await l.verify(l.otp!)).ok).toBe(false);
-    // 5 intentos erróneos agotan el código: ni el correcto sirve después
-    await q("update portal_rate_limits set hits = 0");
-    l = await login(A.code, EMAIL_A, "198.51.100.11");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-    for (let i = 0; i < 5; i++) expect((await l.verify(l.otp === "111111" ? "222222" : "111111")).ok).toBe(false);
-    expect((await l.verify(l.otp!)).ok).toBe(false);
-    // enlace seguro: sirve una vez
-    await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-    const l2 = await login(A.code, EMAIL_A, "198.51.100.12");
-    const token = l2.mail!.text.match(/acceso\?t=([A-Za-z0-9_-]+)/)?.[1];
-    expect(token).toBeTruthy();
-    const first = await verifyLoginLink({ token, headers: hdr("198.51.100.12") });
-    expect(first.ok).toBe(true);
-    if (first.ok) expect((await resolvePortalSession(first.token))?.clientId).toBe(A.id);
-    expect((await verifyLoginLink({ token, headers: hdr("198.51.100.12") })).ok).toBe(false);
+  it("mecanismos antiguos eliminados: las funciones ya no existen y no se genera ningún código ni correo", async () => {
+    const mod = (await auth()) as Record<string, unknown>;
+    for (const f of ["requestLoginCode", "verifyLoginCode", "verifyLoginLink"]) expect(mod[f]).toBeUndefined();
+    const before = (await q("select count(*)::int n from portal_login_challenges"))[0]!.n;
+    const outbox = (await q("select count(*)::int n from portal_email_outbox where kind in ('LOGIN','INVITACION')"))[0]!.n;
+    await expect((await admin()).inviteClientEmail(prod)).rejects.toMatchObject({ status: 410 });
+    expect((await q("select count(*)::int n from portal_login_challenges"))[0]!.n).toBe(before);
+    expect((await q("select count(*)::int n from portal_email_outbox where kind in ('LOGIN','INVITACION')"))[0]!.n).toBe(outbox);
   });
 
-  it("sesión vencida o cerrada no sirve; límite de intentos repetidos por IP/correo", async () => {
-    const { resolvePortalSession, logoutPortalSession, requestLoginCode } = await auth();
+  it("sesión: «mantener sesión» dura 30 días, sin marcar 12 h; vencida o cerrada no sirve; límite de intentos repetidos", async () => {
+    const { resolvePortalSession, logoutPortalSession } = await auth();
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-    const l = await login(A.code, EMAIL_A, "198.51.100.20");
-    const v = await l.verify(l.otp!);
-    if (!v.ok) throw new Error("login");
-    await q("update portal_sessions set expires_at = now() - interval '1 second' where token_hash is not null and client_id = $1::uuid and revoked_at is null", [A.id]);
-    expect(await resolvePortalSession(v.token)).toBeNull();
-    await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-    const l2 = await login(A.code, EMAIL_A, "198.51.100.21");
-    const v2 = await l2.verify(l2.otp!);
+    const short = await login("A", "198.51.100.20");
+    const long = await login("A", "198.51.100.20", { remember: true });
+    if (!short.ok || !long.ok) throw new Error("login");
+    expect(short.ttlSeconds).toBe(12 * 3600);
+    expect(long.ttlSeconds).toBe(30 * 24 * 3600);
+    const [d] = await q("select (select extract(epoch from expires_at - now())::int from portal_sessions where user_id is not null and client_id = $1::uuid order by created_at desc limit 1 offset 1) as s, (select extract(epoch from expires_at - now())::int from portal_sessions where client_id = $1::uuid order by created_at desc limit 1) as l", [A.id]);
+    expect(Number(d!.s)).toBeLessThanOrEqual(12 * 3600);
+    expect(Number(d!.l)).toBeGreaterThan(29 * 24 * 3600);
+    await q("update portal_sessions set expires_at = now() - interval '1 second' where client_id = $1::uuid and revoked_at is null", [A.id]);
+    expect(await resolvePortalSession(short.token)).toBeNull();
+    const v2 = await login("A", "198.51.100.21");
     if (!v2.ok) throw new Error("login2");
     await logoutPortalSession(v2.token);
     expect(await resolvePortalSession(v2.token)).toBeNull();
-    // intentos repetidos: tras superar el límite por correo, se rechaza aunque los datos sean correctos
+    // intentos repetidos: tras superar el límite por usuario, se rechaza aunque la contraseña sea correcta
     await q("update portal_rate_limits set hits = 0");
     let limited = false;
-    for (let i = 0; i < 12 && !limited; i++) {
-      const r = await requestLoginCode({ code: A.code, email: EMAIL_A, headers: hdr(`192.0.2.${i + 1}`) });
-      if (r.status === "rate_limited") limited = true;
+    for (let i = 0; i < 20 && !limited; i++) {
+      const r = await login("A", `192.0.2.${i + 1}`, { password: "mala-clave-123" });
+      if (!r.ok && (r.reason === "rate_limited" || r.reason === "locked")) limited = true;
     }
     expect(limited).toBe(true);
-    const audit = await q("select 1 from portal_audit_events where event_type = 'LOGIN_REQUEST_RATE_LIMITED' limit 1");
-    expect(audit.length).toBe(1);
+    expect((await login("A", "192.0.2.200")).ok).toBe(false);
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
+    await q("update portal_users set failed_attempts = 0, locked_until = null, last_failed_at = null where client_id = $1::uuid", [A.id]);
   });
 
-  it("cliente suspendido: sesiones cerradas al instante, no puede pedir código; al reactivar vuelve a entrar", async () => {
+  it("cliente suspendido: sesiones cerradas al instante y no puede ingresar; al reactivar vuelve a entrar", async () => {
     const { resolvePortalSession } = await auth();
     const { setClientStatus } = await admin();
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [B.id]);
-    const l = await login(B.code, EMAIL_B, "198.51.100.30");
-    const v = await l.verify(l.otp!);
+    const v = await login("B", "198.51.100.30");
     if (!v.ok) throw new Error("login B");
     await setClientStatus(prod, B.id, "SUSPENDIDO", "Prueba de suspensión");
     expect(await resolvePortalSession(v.token)).toBeNull();
-    const again = await login(B.code, EMAIL_B, "198.51.100.31");
-    expect(again.mail).toBeUndefined();
+    expect((await login("B", "198.51.100.31")).ok).toBe(false);
     await setClientStatus(prod, B.id, "ACTIVO", null);
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [B.id]);
-    const back = await login(B.code, EMAIL_B, "198.51.100.32");
-    expect((await back.verify(back.otp!)).ok).toBe(true);
+    await q("update portal_users set failed_attempts = 0, locked_until = null, last_failed_at = null where client_id = $1::uuid", [B.id]);
+    expect((await login("B", "198.51.100.32")).ok).toBe(true);
   });
 
   // ───────────────────────── Datos, etapas y aislamiento ─────────────────────────
@@ -344,9 +305,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const { loadPortalOverview, confirmReceipt, getReceiptPreview } = await data();
     const { resolvePortalSession } = await auth();
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [B.id]);
-    const l = await login(B.code, EMAIL_B, "198.51.100.40");
-    const v = await l.verify(l.otp!);
+    const v = await login("B", "198.51.100.40");
     if (!v.ok) throw new Error("login B");
     const session = (await resolvePortalSession(v.token))!;
     const o = (await loadPortalOverview(B.id)).overview;
@@ -361,12 +320,12 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     expect(dup).toEqual({ ok: false, reason: "already_confirmed" });
     expect(await q("select 1 from portal_receipt_confirmations where client_id = $1::uuid", [B.id])).toHaveLength(1);
     const [row] = await q("select confirmed_by_email, quantity, delivered_at from portal_receipt_confirmations where client_id = $1::uuid", [B.id]);
-    expect(row).toMatchObject({ confirmed_by_email: EMAIL_B, quantity: "1000" });
+    expect(row).toMatchObject({ confirmed_by_email: `usuario:${USER.B}`, quantity: "1000" });
     expect((await q("select 1 from portal_audit_events where client_id = $1::uuid and event_type = 'RECEPCION_CONFIRMADA'", [B.id])).length).toBe(1);
     expect((await q("select sectors from os_notifications where kind = 'PORTAL_RECEPCION'")).length).toBeGreaterThanOrEqual(1);
     const after = (await loadPortalOverview(B.id)).overview.deliveries[0]!;
     expect(after.canConfirm).toBe(false);
-    expect(after.confirmation?.by).toBe(EMAIL_B);
+    expect(after.confirmation?.by).toBe(`usuario:${USER.B}`);
     // Un cliente no puede confirmar la entrega de otro (id opaco ajeno → no existe).
     const sessionA = { ...session, clientId: A.id };
     expect(await confirmReceipt(sessionA, d.id, null)).toEqual({ ok: false, reason: "not_found" });
@@ -426,16 +385,17 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     await expect(adm.setClientStatus(prod, A.id, "SUSPENDIDO", "")).rejects.toMatchObject({ status: 400 });
   });
 
-  it("dar de baja un correo cierra sus sesiones al instante", async () => {
+  it("desactivar el usuario cierra sus sesiones al instante; reactivar permite volver a entrar", async () => {
     const { resolvePortalSession } = await auth();
-    const adm = await admin();
+    const { setPortalUserStatus } = await import("@/lib/portal/user-admin-service");
     await q("update portal_rate_limits set hits = 0");
-    await q("update portal_login_challenges set created_at = created_at - interval '1 minute' where client_id = $1::uuid", [A.id]);
-    const l = await login(A.code, EMAIL_A, "198.51.100.50");
-    const v = await l.verify(l.otp!);
+    const v = await login("A", "198.51.100.50");
     if (!v.ok) throw new Error("login");
-    await adm.removeClientEmail(prod, A.id, EMAIL_A);
+    const [u] = await q("select id::text as id from portal_users where client_id = $1::uuid and removed_at is null", [A.id]);
+    await setPortalUserStatus(prod, String(u!.id), false);
     expect(await resolvePortalSession(v.token)).toBeNull();
-    await adm.addClientEmail(prod, A.id, EMAIL_A);
+    expect((await login("A", "198.51.100.51")).ok).toBe(false);
+    await setPortalUserStatus(prod, String(u!.id), true);
+    expect((await login("A", "198.51.100.52")).ok).toBe(true);
   });
 });

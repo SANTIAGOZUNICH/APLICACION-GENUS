@@ -12,7 +12,6 @@ import { executeIdBackfill, runIdBackfill, type BackfillReport } from "./client-
 import { revokeSessions } from "./auth-service";
 import { canManagePortal, PORTAL_FORBIDDEN_MESSAGE } from "./portal-access";
 import { loadPortalOverview } from "./data-service";
-import { sendInvitation } from "./notify-service";
 import { toClientPayload } from "./overview";
 import { generatePublicCode, normalizeEmail } from "./security";
 import { audit, isoOrNull, requireDb, PortalError, type Row, type SqlExec } from "./store";
@@ -121,6 +120,7 @@ export async function removeClientAlias(staff: Staff, clientId: string, name: un
   await audit(db, { clientId, type: "ALIAS_QUITADO", kind: "STAFF", actor: who(staff), detail: { alias: String(name) } });
 }
 
+/** Correo autorizado SOLO para avisos por correo («listo para entregar»); ya NO habilita ningún ingreso. Sin pantalla de alta: uso por API. */
 export async function addClientEmail(staff: Staff, clientId: string, email: unknown, db: SqlExec = requireDb()) {
   need(staff);
   const e = normalizeEmail(email);
@@ -140,11 +140,10 @@ export async function removeClientEmail(staff: Staff, clientId: string, email: u
   await audit(db, { clientId, type: "CORREO_DADO_DE_BAJA", kind: "STAFF", actor: who(staff), detail: { email: e, sessionsRevoked: revoked } });
 }
 
-export async function inviteClientEmail(staff: Staff, clientId: string, email: unknown, db: SqlExec = requireDb()) {
+/** Eliminado: el ingreso por correo ya no existe, no se envían invitaciones. */
+export async function inviteClientEmail(staff: Staff): Promise<never> {
   need(staff);
-  const e = normalizeEmail(email);
-  if (!e) throw new PortalError("Correo inválido.", 400, "VALIDATION");
-  return sendInvitation({ clientId, email: e, actor: who(staff) }, db);
+  throw new PortalError("Las invitaciones por correo ya no existen: el acceso es con usuario y contraseña.", 410, "GONE");
 }
 
 /** Vista previa segura: exactamente lo que ve el cliente (mismo código), sin iniciar sesión como él. Queda auditada. */

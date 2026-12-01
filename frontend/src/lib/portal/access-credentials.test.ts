@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PORTAL_ACCESS_URL, buildPortalAccessMessage, buildWhatsappShareUrl, generateAccessPassword, pickAvailableUsername, slugifyUsername } from "./access-credentials";
+import { buildCredentialsText, buildPortalAccessMessage, buildWhatsappShareUrl, generateAccessPassword, pickAvailableUsername, slugifyUsername } from "./access-credentials";
 import { normalizeUsername, passwordProblem } from "./user-rules";
 
 describe("usuario a partir del nombre del cliente", () => {
@@ -53,11 +53,16 @@ describe("mensaje de WhatsApp", () => {
   const expected =
     "¡Hola! Ya tenés acceso al Portal de Clientes de Laboratorio Genus.\n\nDesde acá vas a poder seguir el estado de tus pedidos en tiempo real y recibir notificaciones sobre su avance.\n\nUsuario: theminimalco\nContraseña: Ab3dEf7hJk9m\n\nIngresá en:\nhttps://appgenus.vercel.app/entregas\n\n¡También podés instalar la aplicación en tu celular!";
   it("es EXACTO", () => {
-    expect(PORTAL_ACCESS_URL).toBe("https://appgenus.vercel.app/entregas");
-    expect(buildPortalAccessMessage("theminimalco", "Ab3dEf7hJk9m")).toBe(expected);
+    expect(buildPortalAccessMessage("theminimalco", "Ab3dEf7hJk9m", "https://appgenus.vercel.app/entregas")).toBe(expected);
+    // Sin formato de WhatsApp (* _ ~ `) ni caracteres de control raros: texto plano.
+    expect(expected).not.toMatch(/[*_~`]/);
+  });
+  it("usa la URL pública que se le pasa (configuración) y las credenciales en dos líneas", () => {
+    expect(buildPortalAccessMessage("acme", "Zz9yXx8wVv7u", "https://www.laboratoriogenus.com.ar/entregas")).toContain("Ingresá en:\nhttps://www.laboratoriogenus.com.ar/entregas\n");
+    expect(buildCredentialsText("acme", "Zz9yXx8wVv7u")).toBe("Usuario: acme\nContraseña: Zz9yXx8wVv7u");
   });
   it("el enlace wa.me no lleva número y el texto va url-encoded", () => {
-    const url = buildWhatsappShareUrl("theminimalco", "Ab3dEf7hJk9m");
+    const url = buildWhatsappShareUrl("theminimalco", "Ab3dEf7hJk9m", "https://appgenus.vercel.app/entregas");
     expect(url.startsWith("https://wa.me/?text=")).toBe(true);
     expect(decodeURIComponent(url.slice("https://wa.me/?text=".length))).toBe(expected);
     expect(url).toContain("%0A%0A");

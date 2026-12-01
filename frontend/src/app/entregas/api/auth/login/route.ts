@@ -13,12 +13,12 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const body = await readJson(request);
-    const r = await passwordLogin({ username: body.username, password: body.password, headers: request.headers });
+    const r = await passwordLogin({ username: body.username, password: body.password, remember: body.remember === true, headers: request.headers });
     if (!r.ok) {
       if (r.reason === "invalid") return jsonResponse({ ok: false, error: INVALID, code: "INVALID" }, 401);
       return jsonResponse({ ok: false, error: TOO_MANY, code: "RATE_LIMITED" }, 429, { "Retry-After": String(Math.min(r.retryAfterSeconds ?? 600, 3600)) });
     }
-    const res = jsonResponse({ ok: true, client: r.session.clientName, mustChangePassword: r.mustChangePassword }, 200, { "Set-Cookie": buildPortalCookie(r.token) });
+    const res = jsonResponse({ ok: true, client: r.session.clientName, mustChangePassword: r.mustChangePassword }, 200, { "Set-Cookie": buildPortalCookie(r.token, r.ttlSeconds) });
     res.headers.append("Set-Cookie", clearDemoCookie());
     return res;
   } catch (err) {

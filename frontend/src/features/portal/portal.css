@@ -358,3 +358,11 @@
   .gp-eta { align-items: flex-start; gap: 8px; padding: 9px 12px; font-size: 13.5px; }
   .gp-eta b { font-size: 15px; }
 }
+
+/* Ingreso: campo de contraseña con mostrar/ocultar, «mantener sesión» y ayuda (sin cambiar el diseño general). */
+.gp-pass { position: relative; display: flex; }
+.gp-pass input { flex: 1; padding-right: 76px; }
+.gp-pass-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); min-height: 36px; padding: 0 10px; border: none; background: none; color: var(--gp-blue); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; border-radius: 8px; }
+.gp-check { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 15px; color: var(--gp-text); cursor: pointer; }
+.gp-check input { width: 20px; height: 20px; accent-color: var(--gp-blue); }
+.gp-help { margin-top: 16px; color: var(--gp-muted); font-size: 14px; }

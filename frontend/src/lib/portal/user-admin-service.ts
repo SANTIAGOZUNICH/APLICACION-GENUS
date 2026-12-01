@@ -1,5 +1,7 @@
 /**
- * Administración de usuarios del Portal de Clientes (usuario + contraseña). Administración, Producción y Dirección (`canManagePortal`).
+ * Administración de usuarios del Portal de Clientes (usuario + contraseña: único método de ingreso). Administración, Producción y Dirección (`canManagePortal`).
+ * No pide correo ni código de cliente. El vínculo con pedidos, cuenta y dispositivos push es el ID interno del cliente (y del usuario para push):
+ * cambiar el usuario o restablecer la contraseña NO los toca.
  * Nunca guarda ni devuelve una contraseña salvo la temporal recién generada (se muestra UNA vez y solo existe su hash).
  * Desactivar, restablecer o dar de baja un usuario revoca sus sesiones en el acto. Todo cambio queda auditado.
  */
@@ -11,7 +13,7 @@ import { hashPassword } from "@/lib/auth/password";
 import { revokeSessions } from "./auth-service";
 import { canManagePortal, PORTAL_FORBIDDEN_MESSAGE } from "./portal-access";
 import { pickAvailableUsername, slugifyUsername } from "./access-credentials";
-import { normalizeEmail } from "./security";
+import { portalPublicBaseUrl } from "./config";
 import { audit, isoOrNull, requireDb, PortalError, type Row, type SqlExec } from "./store";
 import { PASSWORD_PROBLEM_MESSAGES, generateTemporaryPassword, isLocked, normalizeUsername, passwordProblem } from "./user-rules";
 
@@ -38,7 +40,9 @@ export type AdminPortalUser = {
   liveSessions: number;
 };
 
-export async function listPortalUsers(staff: UserStaff, db: SqlExec = requireDb()): Promise<{ users: AdminPortalUser[]; clients: Array<{ id: string; name: string; code: string; status: string }> }> {
+export type AdminClientOpt = { id: string; name: string; code: string; status: string; accessEnabled: boolean; activeUsers: number; /** Tenía correos autorizados (ingreso antiguo) */ legacyEmails: number };
+
+export async function listPortalUsers(staff: UserStaff, db: SqlExec = requireDb()): Promise<{ users: AdminPortalUser[]; clients: AdminClientOpt[]; portalUrl: string }> {
   need(staff);
   const users = (await db.execute(sql`
     select u.id::text as id, u.client_id::text as client_id, c.display_name, u.username, u.display_name as user_display, u.email, u.status, u.must_change_password,
@@ -46,7 +50,11 @@ export async function listPortalUsers(staff: UserStaff, db: SqlExec = requireDb(
            (select count(*)::int from portal_sessions s where s.user_id = u.id and s.revoked_at is null and s.expires_at > now()) as live
       from portal_users u join portal_clients c on c.id = u.client_id
      where u.removed_at is null order by c.display_name, u.username`)).rows as Row[];
-  const clients = (await db.execute(sql`select id::text as id, display_name, public_code, status from portal_clients order by display_name`)).rows as Row[];
+  const clients = (await db.execute(sql`
+    select c.id::text as id, c.display_name, c.public_code, c.status, c.access_enabled,
+           (select count(*)::int from portal_users u where u.client_id = c.id and u.removed_at is null) as users,
+           (select count(*)::int from portal_authorized_emails e where e.client_id = c.id and e.removed_at is null and e.status = 'ACTIVO') as emails
+      from portal_clients c order by c.display_name`)).rows as Row[];
   return {
     users: users.map((u) => ({
       id: String(u.id),
@@ -62,7 +70,8 @@ export async function listPortalUsers(staff: UserStaff, db: SqlExec = requireDb(
       createdAt: isoOrNull(u.created_at)!,
       liveSessions: Number(u.live ?? 0),
     })),
-    clients: clients.map((c) => ({ id: String(c.id), name: String(c.display_name), code: String(c.public_code), status: String(c.status) })),
+    clients: clients.map((c) => ({ id: String(c.id), name: String(c.display_name), code: String(c.public_code), status: String(c.status), accessEnabled: c.access_enabled === true, activeUsers: Number(c.users ?? 0), legacyEmails: Number(c.emails ?? 0) })),
+    portalUrl: portalPublicBaseUrl(),
   };
 }
 
@@ -71,13 +80,6 @@ function cleanLabel(v: unknown): string | null {
   if (!s) return null;
   if (s.length > 120) throw new PortalError("El nombre es demasiado largo.", 400, "VALIDATION");
   return s;
-}
-
-function optionalEmail(v: unknown): string | null {
-  if (v == null || (typeof v === "string" && !v.trim())) return null;
-  const e = normalizeEmail(v);
-  if (!e) throw new PortalError("El correo tiene un formato inválido (es opcional: podés dejarlo vacío).", 400, "VALIDATION");
-  return e;
 }
 
 async function takenUsernames(db: SqlExec, base: string): Promise<Set<string>> {
@@ -96,16 +98,17 @@ export async function suggestPortalUsername(staff: UserStaff, clientId: string, 
 
 export async function createPortalUser(
   staff: UserStaff,
-  input: { clientId: unknown; username: unknown; password?: unknown; email?: unknown; displayName?: unknown; autoSuffix?: unknown },
+  input: { clientId: unknown; username?: unknown; password?: unknown; displayName?: unknown; autoSuffix?: unknown },
   db: SqlExec = requireDb()
 ): Promise<{ id: string; username: string; temporaryPassword: string | null }> {
   need(staff);
   const clientId = typeof input.clientId === "string" && /^[0-9a-f-]{36}$/i.test(input.clientId) ? input.clientId : "";
-  const base = normalizeUsername(input.username);
-  if (!base) throw new PortalError("Usuario inválido: 3 a 40 caracteres (letras, números, punto, guion o guion bajo), sin espacios.", 400, "VALIDATION");
-  const client = (await db.execute(sql`select 1 from portal_clients where id = ${clientId || randomUUID()}::uuid`)).rows;
+  const client = (await db.execute(sql`select display_name from portal_clients where id = ${clientId || randomUUID()}::uuid`)).rows as Row[];
   if (!client.length) throw new PortalError("Cliente no encontrado.", 404, "NOT_FOUND");
-  const email = optionalEmail(input.email);
+  // Sin usuario indicado: se deriva del nombre comercial (normalizado, único con sufijo numérico).
+  const blank = input.username == null || (typeof input.username === "string" && !input.username.trim());
+  const base = blank ? slugifyUsername(client[0]!.display_name) : normalizeUsername(input.username);
+  if (!base) throw new PortalError("Usuario inválido: 3 a 40 caracteres (letras, números, punto, guion o guion bajo), sin espacios.", 400, "VALIDATION");
   const given = typeof input.password === "string" && input.password.length > 0 ? input.password : null;
   if (given) {
     const problem = passwordProblem(given, base);
@@ -114,27 +117,35 @@ export async function createPortalUser(
   const password = given ?? generateTemporaryPassword();
   const id = randomUUID();
   const passwordHash = await hashPassword(password);
-  // autoSuffix: si el usuario ya existe (o aparece uno igual en una carrera) se prueba base2, base3… sobre la constraint unique.
-  const auto = input.autoSuffix === true;
+  // autoSuffix (o usuario derivado): si el usuario ya existe (o aparece uno igual en una carrera) se prueba base2, base3… sobre la constraint unique.
+  const auto = blank || input.autoSuffix === true;
   let username = base;
-  for (let n = 1; ; n++) {
-    if (n > 1) username = pickAvailableUsername(base, await takenUsernames(db, base), n);
+  if (auto) username = pickAvailableUsername(base, await takenUsernames(db, base));
+  for (let n = 2; ; n++) {
     try {
       await db.execute(sql`
         insert into portal_users (id, client_id, username, display_name, email, password_hash, must_change_password, created_by)
-        values (${id}::uuid, ${clientId}::uuid, ${username}, ${cleanLabel(input.displayName)}, ${email}, ${passwordHash}, true, ${staff.email})`);
+        values (${id}::uuid, ${clientId}::uuid, ${username}, ${cleanLabel(input.displayName)}, null, ${passwordHash}, true, ${staff.email})`);
       break;
     } catch (err) {
-      const e = err as { code?: string; cause?: { code?: string; message?: string }; message?: string };
-      const dup = e?.code === "23505" || e?.cause?.code === "23505" || /portal_users_username_active_uidx|duplicate key/i.test(`${e?.message ?? ""} ${e?.cause?.message ?? ""}`);
-      if (dup && auto && n < 50) continue;
-      if (dup) throw new PortalError("Ese nombre de usuario ya existe.", 409, "USERNAME_TAKEN");
+      if (isDuplicate(err) && auto && n < 50) {
+        username = pickAvailableUsername(base, await takenUsernames(db, base), n);
+        continue;
+      }
+      if (isDuplicate(err)) throw new PortalError("Ese nombre de usuario ya existe.", 409, "USERNAME_TAKEN");
       throw err;
     }
   }
-  await audit(db, { clientId, type: "USUARIO_CREADO", kind: "STAFF", actor: staff.email, detail: { username, hasEmail: Boolean(email), generated: !given } });
+  // Crear credenciales habilita el acceso del cliente (si no, el usuario nuevo no podría ingresar).
+  await db.execute(sql`update portal_clients set access_enabled = true where id = ${clientId}::uuid and access_enabled = false and status = 'ACTIVO'`);
+  await audit(db, { clientId, type: "USUARIO_CREADO", kind: "STAFF", actor: staff.email, detail: { username, generated: !given } });
   // El usuario siempre debe cambiar la contraseña que le entrega el personal en su primer ingreso.
   return { id, username, temporaryPassword: given ? null : password };
+}
+
+function isDuplicate(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string; message?: string }; message?: string };
+  return e?.code === "23505" || e?.cause?.code === "23505" || /portal_users_username_active_uidx|duplicate key/i.test(`${e?.message ?? ""} ${e?.cause?.message ?? ""}`);
 }
 
 async function loadUser(db: SqlExec, userId: string): Promise<Row> {
@@ -167,13 +178,21 @@ export async function resetPortalUserPassword(staff: UserStaff, userId: string, 
   return { username: String(u.username), temporaryPassword, revoked };
 }
 
-/** Cambia el correo (opcional) y el nombre visible. */
-export async function updatePortalUser(staff: UserStaff, userId: string, input: { email?: unknown; displayName?: unknown }, db: SqlExec = requireDb()): Promise<void> {
+/** Cambia el nombre de usuario (único sin distinguir mayúsculas). No toca pedidos, cuenta ni dispositivos push (van por ID); las sesiones abiertas siguen. */
+export async function renamePortalUser(staff: UserStaff, userId: string, input: { username: unknown }, db: SqlExec = requireDb()): Promise<{ username: string }> {
   need(staff);
   const u = await loadUser(db, userId);
-  const email = optionalEmail(input.email);
-  await db.execute(sql`update portal_users set email = ${email}, display_name = ${cleanLabel(input.displayName)}, modified_at = now() where id = ${String(u.id)}::uuid`);
-  await audit(db, { clientId: String(u.client_id), type: "USUARIO_ACTUALIZADO", kind: "STAFF", actor: staff.email, detail: { username: String(u.username), hasEmail: Boolean(email) } });
+  const username = normalizeUsername(input.username);
+  if (!username) throw new PortalError("Usuario inválido: 3 a 40 caracteres (letras, números, punto, guion o guion bajo), sin espacios.", 400, "VALIDATION");
+  if (username === String(u.username)) return { username };
+  try {
+    await db.execute(sql`update portal_users set username = ${username}, modified_at = now() where id = ${String(u.id)}::uuid`);
+  } catch (err) {
+    if (isDuplicate(err)) throw new PortalError("Ese nombre de usuario ya existe.", 409, "USERNAME_TAKEN");
+    throw err;
+  }
+  await audit(db, { clientId: String(u.client_id), type: "USUARIO_RENOMBRADO", kind: "STAFF", actor: staff.email, detail: { from: String(u.username), to: username } });
+  return { username };
 }
 
 /** Baja lógica: libera el nombre de usuario, conserva el historial y revoca sus sesiones. */

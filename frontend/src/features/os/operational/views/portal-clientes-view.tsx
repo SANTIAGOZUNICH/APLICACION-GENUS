@@ -62,7 +62,7 @@ export function PortalClientesView() {
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [activity, setActivity] = useState<{ client: AdminClient; data: Activity } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [form, setForm] = useState({ name: "", aliases: "", emails: "" });
+  const [form, setForm] = useState({ name: "", aliases: "" });
   const [hol, setHol] = useState({ date: "", name: "", action: "AGREGAR" });
   const [demoLink, setDemoLink] = useState<string | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
@@ -99,7 +99,7 @@ export function PortalClientesView() {
     if (!hist) return;
     const selected = hist.items.filter((i) => !histExclude.has(i.key));
     if (!selected.length) return;
-    if (!window.confirm(`Se van a generar ${selected.length} códigos de cliente. Quedan con el acceso al portal DESHABILITADO y no se envía ningún correo. ¿Confirmás?`)) return;
+    if (!window.confirm(`Se van a generar ${selected.length} clientes del portal. Quedan con el acceso al portal DESHABILITADO y no se envía ningún correo. ¿Confirmás?`)) return;
     setHistBusy(true);
     try {
       const r = await api("", { action: "history_generate", previewToken: hist.previewToken, expectedCount: selected.length, excludeKeys: [...histExclude] });
@@ -179,10 +179,10 @@ export function PortalClientesView() {
 
   async function createClient() {
     const lines = (s: string) => s.split(/[\n,;]/).map((x) => x.trim()).filter(Boolean);
-    const r = await act({ action: "create_client", displayName: form.name, aliases: lines(form.aliases).length ? lines(form.aliases) : [form.name], emails: lines(form.emails) }, "Cliente creado.");
+    const r = await act({ action: "create_client", displayName: form.name, aliases: lines(form.aliases).length ? lines(form.aliases) : [form.name] }, "Cliente creado.");
     if (r.ok) {
       setMsg({ kind: "ok", text: `Cliente creado. Código de cliente: ${String(r.data.publicCode)}` });
-      setForm({ name: "", aliases: "", emails: "" });
+      setForm({ name: "", aliases: "" });
     }
   }
 
@@ -200,7 +200,7 @@ export function PortalClientesView() {
         <header className="space-y-1">
           <h2 className="text-2xl font-semibold tracking-tight">Portal de Clientes</h2>
           <p className="text-sm text-[var(--os-text-muted)]">
-            Habilitá clientes para que sigan sus pedidos en <strong>laboratoriogenus.com.ar/entregas</strong>. Cada cliente entra con un usuario y contraseña, o con su código + un correo autorizado + un código temporal. Los datos salen de GENUS OS; nada se carga dos veces.
+            Habilitá clientes para que sigan sus pedidos en <strong>laboratoriogenus.com.ar/entregas</strong>. Cada cliente entra únicamente con su usuario y contraseña. Los datos salen de GENUS OS; nada se carga dos veces.
           </p>
         </header>
         <nav className="flex flex-wrap gap-2" role="tablist" aria-label="Secciones del Portal de Clientes" data-testid="portal-tabs">
@@ -219,18 +219,17 @@ export function PortalClientesView() {
         {clientsForbidden ? null : (<>
         <section className="space-y-3 rounded-xl border border-[var(--os-border)] p-4">
           <h3 className="font-semibold">Nuevo cliente</h3>
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
             <input className={input} placeholder="Nombre del cliente" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} aria-label="Nombre del cliente" />
             <input className={input} placeholder="Nombre(s) en GENUS OS (coma). Vacío = igual al nombre" value={form.aliases} onChange={(e) => setForm({ ...form, aliases: e.target.value })} aria-label="Nombres en GENUS OS" />
-            <input className={input} placeholder="Correos autorizados (coma)" value={form.emails} onChange={(e) => setForm({ ...form, emails: e.target.value })} aria-label="Correos autorizados" />
           </div>
-          <Button onClick={() => void createClient()} disabled={form.name.trim().length < 2}>Crear cliente y generar código</Button>
+          <Button onClick={() => void createClient()} disabled={form.name.trim().length < 2}>Crear cliente</Button>
         </section>
 
         <section className="space-y-3 rounded-xl border border-[var(--os-border)] p-4" data-testid="history-codes">
           <h3 className="font-semibold">Clientes históricos sin código</h3>
           <p className="text-sm text-[var(--os-text-muted)]">
-            Los clientes nuevos reciben su código solos. Acá podés generar el de los clientes que ya existían en GENUS OS: primero ves la lista (no se escribe nada) y recién después confirmás. Los códigos quedan con el acceso <strong>deshabilitado</strong> y no se envía ningún correo.
+            Los clientes nuevos reciben su código solos. Acá podés generar el de los clientes que ya existían en GENUS OS: primero ves la lista (no se escribe nada) y recién después confirmás. Quedan con el acceso <strong>deshabilitado</strong> y no se envía ningún correo.
           </p>
           {!hist ? <Button onClick={() => void loadHistory()} disabled={histBusy} data-testid="history-preview-btn">{histBusy ? "Calculando…" : "Ver vista previa"}</Button> : (
             <div className="space-y-2">
@@ -264,10 +263,9 @@ export function PortalClientesView() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-lg font-semibold">{c.displayName} <span className={`ml-2 rounded-full px-2 py-0.5 text-xs ${c.status === "ACTIVO" ? "bg-emerald-500/15 text-emerald-700" : "bg-red-500/15 text-red-700"}`}>{c.status}</span></div>
-                  <div className="text-sm text-[var(--os-text-muted)]">Código de cliente: <code className="font-mono text-base text-[var(--os-text)]" data-testid="client-code">{c.publicCode}</code> <button className="text-xs underline" data-testid="copy-code" onClick={() => void copyCode(c.publicCode)}>{copied === c.publicCode ? "¡Copiado!" : "Copiar"}</button> · sesiones activas: {c.liveSessions} · recepciones confirmadas: {c.confirmations}</div>
+                  <div className="text-sm text-[var(--os-text-muted)]">Código interno: <code className="font-mono text-base text-[var(--os-text)]" data-testid="client-code">{c.publicCode}</code> <button className="text-xs underline" data-testid="copy-code" onClick={() => void copyCode(c.publicCode)}>{copied === c.publicCode ? "¡Copiado!" : "Copiar"}</button> · sesiones activas: {c.liveSessions} · recepciones confirmadas: {c.confirmations}</div>
                   <div className="mt-1 flex flex-wrap gap-2 text-xs" data-testid="client-flags">
                     <span data-testid="flag-access" className={`rounded-full px-2 py-0.5 ${c.accessEnabled ? "bg-emerald-500/15 text-emerald-700" : "bg-amber-500/15 text-amber-700"}`}>{c.accessEnabled ? "Acceso habilitado" : "Acceso NO habilitado"}</span>
-                    <span data-testid="flag-email" className={`rounded-full px-2 py-0.5 ${c.activeEmails > 0 ? "bg-emerald-500/15 text-emerald-700" : "bg-amber-500/15 text-amber-700"}`}>{c.activeEmails > 0 ? `Correo autorizado (${c.activeEmails})` : "Sin correo autorizado"}</span>
                     <span className="rounded-full bg-[var(--os-border)] px-2 py-0.5 text-[var(--os-text-muted)]">Origen: {ORIGIN[c.origin] ?? c.origin}{c.originDetail ? ` · ${c.originDetail}` : ""}</span>
                   </div>
                   {c.suspendReason ? <div className="text-sm text-red-700">Suspendido: {c.suspendReason}</div> : null}
@@ -275,7 +273,7 @@ export function PortalClientesView() {
                 <div className="flex flex-wrap gap-2">
                   <Button onClick={async () => { const r = await api(`?view=preview&clientId=${c.id}`); if (r.ok) setPreview(r.data as unknown as Preview); else setMsg({ kind: "err", text: String(r.data.error) }); }}>Ver como cliente</Button>
                   <Button onClick={async () => { const r = await api(`?view=activity&clientId=${c.id}`); if (r.ok) setActivity({ client: c, data: r.data as unknown as Activity }); }}>Actividad</Button>
-                  <Button data-testid="toggle-access" onClick={() => void act({ action: c.accessEnabled ? "disable_access" : "enable_access", clientId: c.id }, c.accessEnabled ? "Acceso deshabilitado y sesiones cerradas." : "Acceso habilitado. Ahora puede ingresar con un correo autorizado.")}>{c.accessEnabled ? "Deshabilitar acceso" : "Habilitar acceso"}</Button>
+                  <Button data-testid="toggle-access" onClick={() => void act({ action: c.accessEnabled ? "disable_access" : "enable_access", clientId: c.id }, c.accessEnabled ? "Acceso deshabilitado y sesiones cerradas." : "Acceso habilitado. Ahora puede ingresar con su usuario y contraseña.")}>{c.accessEnabled ? "Deshabilitar acceso" : "Habilitar acceso"}</Button>
                   <Button onClick={() => { const name = window.prompt("Nuevo nombre comercial (el código y los pedidos vinculados no cambian):", c.displayName); if (name && name.trim() !== c.displayName) void act({ action: "rename_client", clientId: c.id, name }, "Nombre actualizado. El código no cambió."); }}>Renombrar</Button>
                   {c.status === "ACTIVO" ? (
                     <Button onClick={() => { const reason = window.prompt("Motivo de la suspensión (se cierran sus sesiones):"); if (reason) void act({ action: "suspend", clientId: c.id, reason }, "Cliente suspendido y sesiones cerradas."); }}>Suspender</Button>
@@ -284,7 +282,7 @@ export function PortalClientesView() {
                   )}
                 </div>
               </div>
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-4">
                 <div className="space-y-2">
                   <div className="text-sm font-medium">Nombres en GENUS OS (vínculo con sus pedidos)</div>
                   <ul className="space-y-1 text-sm">
@@ -294,22 +292,6 @@ export function PortalClientesView() {
                     {c.aliases.length === 0 ? <li className="text-[var(--os-text-muted)]">Sin nombres: no verá ningún pedido.</li> : null}
                   </ul>
                   <button className="text-sm underline" onClick={() => { const name = window.prompt("Nombre exacto del cliente en GENUS OS:"); if (name) void act({ action: "add_alias", clientId: c.id, name }, "Nombre agregado."); }}>+ Agregar nombre</button>
-                </div>
-                <div className="space-y-2">
-                  <div className="text-sm font-medium">Correos autorizados</div>
-                  <ul className="space-y-1 text-sm">
-                    {c.emails.map((e) => (
-                      <li key={e.email} className="flex flex-wrap items-center justify-between gap-2">
-                        <span>{e.email} <span className="text-xs text-[var(--os-text-muted)]">{e.lastLoginAt ? `· último ingreso ${when(e.lastLoginAt)}` : "· nunca ingresó"}{e.invitedAt ? ` · invitado ${when(e.invitedAt)}` : ""}</span></span>
-                        <span className="flex gap-3">
-                          <button className="text-xs underline" onClick={() => void act({ action: "invite", clientId: c.id, email: e.email }, "Invitación registrada (se envía solo si el correo está activado).")}>Invitar</button>
-                          <button className="text-xs underline" onClick={() => void act({ action: "remove_email", clientId: c.id, email: e.email }, "Correo dado de baja y sesiones cerradas.")}>Quitar</button>
-                        </span>
-                      </li>
-                    ))}
-                    {c.emails.length === 0 ? <li className="text-[var(--os-text-muted)]">Sin correos: nadie puede ingresar.</li> : null}
-                  </ul>
-                  <button className="text-sm underline" onClick={() => { const email = window.prompt("Correo a autorizar:"); if (email) void act({ action: "add_email", clientId: c.id, email }, "Correo autorizado."); }}>+ Autorizar correo</button>
                 </div>
               </div>
             </article>

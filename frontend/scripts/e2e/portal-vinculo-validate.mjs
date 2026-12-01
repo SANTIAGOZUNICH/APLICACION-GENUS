@@ -84,7 +84,7 @@ try {
   // Crear acceso (usuario genustest) desde el panel «Usuarios del portal».
   const form = dir.page.getByTestId("user-form");
   await form.getByLabel("Cliente").selectOption(client.id);
-  await dir.page.waitForFunction(() => document.querySelector('[aria-label="Contraseña inicial"]')?.value?.length >= 12);
+  await dir.page.waitForFunction(() => document.querySelector('[data-testid="user-form"] input[aria-label="Usuario"]')?.value?.length >= 3);
   await form.getByLabel("Usuario", { exact: true }).fill("genustest");
   await dir.page.getByTestId("create-user").click();
   await dir.page.getByTestId("user-secret").waitFor({ timeout: 30_000 });

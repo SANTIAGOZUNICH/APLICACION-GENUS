@@ -70,20 +70,12 @@ const openDrawer = async (page, finished) => {
   }
 };
 const browser = await chromium.launch({ executablePath: process.env.GENUS_E2E_CHROMIUM_PATH || undefined });
+const cred = await (await admin.post("/api/v1/portal-admin", { data: { action: "create_user", clientId: client.id, username: `cliente-${RUN.toLowerCase()}` } })).json();
+await q("update portal_users set must_change_password = false where id = $1::uuid", [cred.id]);
 async function portalLogin(page) {
   await page.goto("/entregas");
-  await page.getByTestId("tab-correo").click();
-  await page.getByLabel("Código de cliente").fill(client.publicCode);
-  await page.getByLabel("Correo autorizado").fill(EMAIL);
-  await q("update portal_login_challenges set created_at = created_at - interval '2 minutes' where email = $1", [EMAIL]);
-  await page.getByRole("button", { name: "Enviarme un código" }).click();
-  await page.getByLabel("Código recibido por correo").waitFor();
-  let otp = null;
-  for (let i = 0; i < 30 && !otp; i++) {
-    otp = (await q("select body_text from portal_email_outbox where kind = 'LOGIN' and to_email = $1 order by created_at desc limit 1", [EMAIL]))[0]?.body_text?.match(/es: (\d{6})/)?.[1] ?? null;
-    if (!otp) await new Promise((r) => setTimeout(r, 300));
-  }
-  await page.getByLabel("Código recibido por correo").fill(otp);
+  await page.getByLabel("Usuario").fill(cred.username);
+  await page.getByLabel("Contraseña").fill(cred.temporaryPassword);
   await page.getByRole("button", { name: "Ingresar" }).click();
   await page.getByTestId("welcome").waitFor({ timeout: 15000 });
 }

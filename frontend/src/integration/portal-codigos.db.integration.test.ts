@@ -172,28 +172,20 @@ describe.skipIf(Boolean(PROBLEM))(`Códigos de cliente automáticos en Postgres 
     expect((await q("select count(*)::int n from portal_clients"))[0]!.n).toBe(before);
   });
 
-  it("acceso deshabilitado por defecto: el código + correo autorizado NO permiten pedir ni usar el ingreso hasta habilitarlo", async () => {
+  it("acceso deshabilitado por defecto: ni usuario + contraseña correctos permiten ingresar hasta habilitarlo", async () => {
     const name = N("ACC");
     const { ensureClientIdentity } = await ident();
     const id = (await ensureClientIdentity(name, { source: "pedido", actor: "it" }))!;
-    const email = `acc-${RUN.toLowerCase()}@cliente.test`;
-    await q("insert into portal_authorized_emails (client_id, email, added_by) values ($1::uuid, $2, 'it')", [id.clientId, email]);
-    const { requestLoginCode } = await import("@/lib/portal/auth-service");
-    const challenges = async () => (await q("select count(*)::int n from portal_login_challenges where client_id = $1::uuid", [id.clientId]))[0]!.n;
-    const headers = new Headers({ "x-forwarded-for": "198.51.100.7" });
-
-    const r1 = await requestLoginCode({ code: id.publicCode, email, headers });
-    expect(r1.status).toBe("accepted"); // respuesta neutra: no revela si el cliente existe
-    expect(await challenges()).toBe(0);
-
-    await (await admin()).setClientAccess(staff, id.clientId, true);
-    const r2 = await requestLoginCode({ code: id.publicCode, email, headers: new Headers({ "x-forwarded-for": "198.51.100.8" }) });
-    expect(r2.status).toBe("accepted");
-    expect(await challenges()).toBe(1);
-
-    // Deshabilitar de nuevo corta el ingreso y el envío de invitaciones.
+    const { passwordLogin } = await import("@/lib/portal/user-auth-service");
+    const { createPortalUser } = await import("@/lib/portal/user-admin-service");
+    const user = `acc${RUN.toLowerCase()}`;
+    // Crear credenciales habilita el acceso; para probar el bloqueo se lo vuelve a deshabilitar a mano.
+    await createPortalUser(staff, { clientId: id.clientId, username: user, password: "Clave-Acceso-2039" });
     await (await admin()).setClientAccess(staff, id.clientId, false);
-    await expect((await import("@/lib/portal/notify-service")).sendInvitation({ clientId: id.clientId, email, actor: "it" })).rejects.toMatchObject({ code: "ACCESS_DISABLED" });
+    const headers = new Headers({ "x-forwarded-for": "198.51.100.7" });
+    expect((await passwordLogin({ username: user, password: "Clave-Acceso-2039", headers })).ok).toBe(false);
+    await (await admin()).setClientAccess(staff, id.clientId, true);
+    expect((await passwordLogin({ username: user, password: "Clave-Acceso-2039", headers: new Headers({ "x-forwarded-for": "198.51.100.8" }) })).ok).toBe(true);
   });
 
   it("alta manual desde el panel sigue habilitada y con origen MANUAL; un alias ya tomado informa el código del dueño", async () => {
