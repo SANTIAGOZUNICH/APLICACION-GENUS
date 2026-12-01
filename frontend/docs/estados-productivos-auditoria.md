@@ -102,3 +102,47 @@ GENUS OS persiste `production_pedidos.estado` con escritores que usan **los mism
   `portal-vinculo-validate.mjs` y `portal-usuarios-validate.mjs` se actualizaron (entrega final en lugar de marca) pero no se corrieron.
 - `circuito-validate.mjs`: 9 comprobaciones de la sección «Envasado → entrega final con cajas / parciales» fallan igual en `main` (pre-existente).
 - Consulta de auditoría y backfill: verificados contra Postgres descartable, nunca contra producción.
+
+## 8. Vista derivada en GENUS OS (caso real PIELLE) — sin depender de SQL manual
+
+**Caso:** cliente PIELLE, SERUM AH+NIA+PDRN, 6.000 u, Envasado Premium: figuraba «EN ENVASADO» en GENUS OS sin que Elaboración hubiera entregado
+(el código anterior escribía `production_pedidos.estado` al asignar). El Portal ya lo mostraba bien; GENUS OS seguía leyendo el valor guardado.
+
+**Resolver único (servidor, solo lectura).** `resolveProductGroup` (`src/lib/portal/overview.ts`) arma el estado de un pedido-producto con
+`deriveProductStage` + `deriveClientProductStatus` desde los trabajos vivos, entregas reales, eventos (`SENT_TO_ENVASADO`, `RECEIVED_FROM_ELABORACION`)
+y traspasos a Codificado. Lo usan **igual** el Portal (`buildOverview`) y GENUS OS (`resolvePedidoEstados`, `src/lib/production-pedidos/estado-real.ts`;
+mapeo puro en `estado-real-rules.ts`): `ELABORACION→EN_ELABORACION`, `ENVASADO→EN_ENVASADO`, `CODIFICADO→EN_CODIFICADO` (el Portal lo muestra «En envasado»),
+`LISTO→LISTO_PARA_ENTREGAR`, `ENTREGADO→ENTREGADO`; recibido/programado → `INGRESO`. El valor guardado se **ignora al mostrar** (no se reescribe nada);
+solo cuentan las dos declaraciones explícitas de Producción (`ENTREGADO`, `EN_ELABORACION`). Un pedido **sin trabajos vivos** conserva el estado cargado
+(no hay evidencia que lo contradiga).
+
+**Lecturas corregidas (GENUS OS):**
+
+| Lectura | Dónde | Cambio |
+|---|---|---|
+| Pedidos de Producción (tabla, tarjetas, formulario) y buscador de «Asignar trabajo» (`GET /api/v1/production-pedidos`) | `src/lib/production-pedidos/service.ts` (`withRealEstado`, `listUnchecked`) | `estado` = real; `estadoPersistido` expone lo guardado cuando difiere; el filtro por estado se aplica sobre el estado real (antes era SQL sobre el guardado) |
+| Respuesta de editar pedido y de edición por celda | `service.ts` (`update`, `patchCells`) | devuelven el estado real; guardar el formulario con el estado mostrado **no** reescribe el guardado (solo un cambio explícito, p. ej. `ENTREGADO`, se persiste) |
+| Dashboard / indicadores (Pedidos activos, en despacho, entregados) | `src/lib/dashboard/data-source.ts`, `kpi-definitions.ts` | los pedidos se cargan con el estado real |
+| Elaboración, Envasado Masivo/Premium, Codificado, Entregas, seguimiento | — | no leían `production_pedidos.estado` (muestran el estado operativo del trabajo); sin cambios |
+| Escritores (asignación, entrega, traspaso, anulación) | `work-assignment-service`, `delivery-core`, `codificado-*` | siguen usando el guardado solo para decidir si escriben (monotonía); no se mostraba |
+
+Además se endureció `elaboracionHandedOff` (`stage-rules.ts`): con varios lotes de Elaboración, si algún lote ya registró `SENT_TO_ENVASADO`, los lotes
+**terminados pero sin entregar** ya no se dan por entregados por la regla heredada (antes bastaba un `RECEIVED_FROM_ELABORACION`).
+
+**Auto-corrección persistida: NO se implementó (decisión).** La derivación en lectura cubre Producción, Asignar, indicadores y el Portal; una escritura
+automática agregaría riesgo (carreras con los escritores, eventos de auditoría masivos) sin cambiar nada de lo que se ve. El valor guardado adelantado queda
+en la base como dato inerte (no genera avisos: el push y los avisos internos salen de `buildOverview`, que no lo usa como evidencia). Si se quiere limpiarlo,
+`scripts/sql/estados-productivos-backfill.sql` sigue siendo un complemento **opcional** (idempotente, con evento de auditoría); ya no es necesario para ver el estado correcto.
+
+**Sin notificaciones.** Ni derivar ni recargar escriben ni encolan nada; las pruebas comparan el conteo de `portal_push_outbox`, `portal_notifications`,
+`os_notifications` y entregas push antes/después de mostrar un pedido con estado adelantado (idéntico). Los avisos siguen saliendo solo por transición real
+(el estado ya notificado nunca baja ni reenvía).
+
+**Pruebas del caso PIELLE:** `estado-real-rules.test.ts` (unitaria: mismo resultado GENUS OS = Portal para la secuencia de 5 pasos, estado adelantado,
+varios lotes, parcial, A/B, Rehacer, entrega anulada, sin trabajos); `estados-productivos.db.integration.test.ts` (Postgres: los 5 pasos con servicios reales,
+lectura por `pedidos.list` y Dashboard, estado guardado `EN_ENVASADO`/`LISTO_PARA_ENTREGAR` simulado, conteos de notificaciones sin cambio, formulario que
+no reescribe lo guardado); `estados-productivos-validate.mjs` (E2E Chromium: bloque PIELLE por API de Producción + Portal).
+
+**Qué comprobar en producción con PIELLE:** al desplegar, el pedido debe verse «EN ELABORACIÓN» en Producción y «En elaboración» en el Portal sin ejecutar SQL;
+cuando Elaboración registre la entrega a Envasado Premium pasa a «EN ENVASADO» (un solo aviso al cliente si su piloto está habilitado). Ningún pedido existente
+debe generar avisos al desplegar.

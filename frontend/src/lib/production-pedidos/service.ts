@@ -5,6 +5,7 @@ import { isClientUuid } from "@/lib/portal/client-link-rules";
 import { clientKey } from "@/lib/entregas/rules";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { resolvePedidoEstados } from "./estado-real";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
 import { isFeatureMemoryAllowed } from "@/lib/db/feature-schema";
 import { isSuperadminEmail } from "@/lib/auth/superadmin";
@@ -28,6 +29,7 @@ import {
 import {
   canAccessProductionPedidos,
   coercePedidoFields,
+  normalizeStatus,
   toPublicRecord,
   type ProductionPedidoCreateInput,
   type ProductionPedidoInput,
@@ -230,6 +232,24 @@ function useMemory(): boolean {
   return isFeatureMemoryAllowed() && (!isDatabaseConfigured() || process.env.VITEST === "true");
 }
 
+/**
+ * Sobrepone el estado REAL (derivado) al guardado, sin escribir nada ni avisar. Si la derivación falla se conserva lo guardado
+ * (la lista nunca se rompe por esto) y queda el error en el log.
+ */
+async function withRealEstado(items: ProductionPedidoRecord[]): Promise<ProductionPedidoRecord[]> {
+  if (!items.length || !isDatabaseConfigured() || useMemory()) return items;
+  try {
+    const real = await resolvePedidoEstados(getDb() as never, items.filter((r) => !r.deletedAt));
+    return items.map((r) => {
+      const st = real.get(r.id);
+      return st && st !== r.estado ? { ...r, estado: st, estadoPersistido: r.estado } : r;
+    });
+  } catch (err) {
+    console.error("[pedidos] no se pudo derivar el estado real; se muestra el guardado", err);
+    return items;
+  }
+}
+
 export class ProductionPedidosService {
   async list(
     actor: ProductionPedidosActor,
@@ -297,7 +317,6 @@ export class ProductionPedidosService {
         and (${nroOc}::text is null or nro_oc ilike '%' || ${nroOc} || '%')
         and (${cliente}::text is null or cliente ilike '%' || ${cliente} || '%')
         and (${producto}::text is null or producto ilike '%' || ${producto} || '%')
-        and (${estado}::text is null or estado = ${estado})
         and (${fechaFrom}::text is null or fecha >= ${fechaFrom}::date)
         and (${fechaTo}::text is null or fecha <= ${fechaTo}::date)
         and (
@@ -309,7 +328,9 @@ export class ProductionPedidosService {
       order by fecha desc nulls last, created_at desc
       limit 2000
     `);
-    const rows = (result.rows as Record<string, unknown>[]).map(mapRow);
+    // Estado REAL (derivado de entregas reales, igual que el Portal): el filtro por estado se aplica sobre el estado mostrado.
+    let rows = await withRealEstado((result.rows as Record<string, unknown>[]).map(mapRow));
+    if (estado) rows = rows.filter((r) => (r.estado ?? "") === estado);
     return { items: rows, schemaPending: false };
   }
 
@@ -471,6 +492,10 @@ export class ProductionPedidosService {
     }
     const explicitClientId = await assertExplicitPortalClient(input.portalClientId);
     const prevRow = (existing.rows as Record<string, unknown>[])[0]!;
+    // El formulario muestra el estado REAL (derivado): guardarlo tal cual NO debe reescribir lo persistido. Solo un cambio explícito
+    // (p. ej. ENTREGADO por Producción) se guarda.
+    const realNow = (await resolvePedidoEstados(db as never, [{ id, estado: prevRow.estado == null ? null : String(prevRow.estado) }])).get(id);
+    if (realNow && fields.estado === realNow) fields.estado = normalizeStatus(prevRow.estado == null ? null : String(prevRow.estado));
     await db.execute(sql`
       update production_pedidos set
         op = ${fields.op},
@@ -501,7 +526,7 @@ export class ProductionPedidosService {
     const refreshed = await db.execute(sql`
       select * from production_pedidos where id = ${id}::uuid limit 1
     `);
-    return mapRow((refreshed.rows as Record<string, unknown>[])[0]!);
+    return (await withRealEstado([mapRow((refreshed.rows as Record<string, unknown>[])[0]!)]))[0]!;
   }
 
   /**
@@ -569,7 +594,7 @@ export class ProductionPedidosService {
     for (const id of touched.keys()) {
       updated.push(toPublicRecord({ ...merged.get(id)!, updatedBy: a.email, updatedAt: stamp.get(id)! }));
     }
-    if (updated.length === 0) return { items: [...current.values()], changedCells: 0 };
+    if (updated.length === 0) return { items: await withRealEstado([...current.values()]), changedCells: 0 };
 
     if (useMem) {
       // Re-chequeo síncrono de versión justo antes de escribir (sin await en medio): equivale al CAS de Neon.
@@ -619,7 +644,7 @@ export class ProductionPedidosService {
         });
       }
     }
-    return { items: updated, changedCells: [...touched.values()].reduce((n, l) => n + l.length, 0) };
+    return { items: await withRealEstado(updated), changedCells: [...touched.values()].reduce((n, l) => n + l.length, 0) };
   }
 
   async remove(

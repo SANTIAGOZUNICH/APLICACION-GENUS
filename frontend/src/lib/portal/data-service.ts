@@ -67,6 +67,16 @@ export async function findClientWorkIds(db: SqlExec, clientId: string): Promise<
     .map((r) => String(r.id));
 }
 
+/** Ids de trabajos vivos de esos pedidos (+ los trabajos de Codificado vinculados por traspaso). Para el estado real de GENUS OS. */
+export async function findPedidoWorkIds(db: SqlExec, pedidoIds: string[]): Promise<string[]> {
+  if (!pedidoIds.length) return [];
+  const rows = (await db.execute(sql`
+    select w.id::text as id from work_items w
+     where ${LIVE} and (w.production_pedido_id in (${inList(pedidoIds)})
+        or w.parent_work_item_id in (select w3.id from work_items w3 where w3.production_pedido_id in (${inList(pedidoIds)}) and w3.deleted_at is null))`)).rows as Row[];
+  return rows.map((r) => String(r.id));
+}
+
 export type ClientFacts = { works: RawWorkRow[]; deliveries: RawDeliveryRow[]; events: RawEventRow[]; marks: RawMarkRow[]; pedidos: RawPedidoRow[] };
 
 const CANCELLED_WORK = sql`(w2.operational_cancelled_at is not null or w2.operational_status = 'cancelado' or w2.status::text = 'CANCELADO')`;

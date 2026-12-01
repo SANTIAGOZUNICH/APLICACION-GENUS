@@ -221,7 +221,8 @@ function elaboracionHandedOff(elab: readonly WorkFact[], down: readonly WorkFact
   if (elab.length === 0) return down.some(workExecuted); // producto sin Elaboración: ingreso real = el sector ya ejecutó
   if (elab.every((w) => Boolean(w.sentToEnvasadoAt))) return true;
   // Registros anteriores al evento SENT_TO_ENVASADO: ingresaron a Envasado por el circuito y Elaboración terminó.
-  if (down.some((w) => w.receivedFromElaboracionAt) && elab.every((w) => FINISHED.has(w.status))) return true;
+  // Solo si NINGÚN lote registró el evento nuevo: con eventos SENT_TO_ENVASADO en algunos lotes, los demás lotes terminados pero sin entregar siguen en Elaboración.
+  if (!elab.some((w) => w.sentToEnvasadoAt) && down.some((w) => w.receivedFromElaboracionAt) && elab.every((w) => FINISHED.has(w.status))) return true;
   // Aguas abajo ya hubo entregas o traspasos reales: el producto ya salió de Elaboración.
   return down.some((w) => hasDelivery(w) || w.sentToCodificadoAt != null || w.hasCodificadoChild === true);
 }

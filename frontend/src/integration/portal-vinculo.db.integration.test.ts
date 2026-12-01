@@ -61,6 +61,11 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: vínculo por ID en Postgres real${PRO
         : "update work_items set sector = 'ELABORACION', branch_owner = 'Cristian', line = null where id = any($1::uuid[])",
       [workIds]
     );
+  /** Entrega FINAL real del último sector (Envasado, circuito A): es lo que deja el producto «Listo para entregar». */
+  const finalDelivery = async (workId: string) => {
+    await q("update work_items set operational_status = 'revision', completed_at = now(), finished_qty = planned_quantity where id = $1::uuid", [workId]);
+    await (await import("@/lib/planning/work-item-progress-repository")).deliverWorkDurable({ workItemId: workId, codigo: null, sourceSector: "ENVASADO_MASIVO", plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: false, deliverQuantity: null, idempotencyKey: `it-pv-${RUN}-${workId}` } as never, envasado as never);
+  };
   const outboxOf = async (clientId: string, orderRef?: string) =>
     q("select event_type, status, mode, order_ref from portal_push_outbox where client_id = $1::uuid" + (orderRef ? " and order_ref = $2" : "") + " order by created_at", orderRef ? [clientId, orderRef] : [clientId]);
 
@@ -132,9 +137,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: vínculo por ID en Postgres real${PRO
     const s = await seenBy(T.id);
     expect(s[`OP-EST-ingreso-${RUN}`]).toBe("Pedido recibido");
     expect(s[`OP-EST-elab-${RUN}`]).toBe("En elaboración");
-    expect(s[`OP-EST-env-${RUN}`]).toBe("En envasado");
-    expect(s[`OP-EST-listo-${RUN}`]).toBe("Listo para entregar"); // el estado del pedido es una vía real de «Listo»
-    expect(s[`OP-EST-entregado-${RUN}`]).toBe("Entregado"); // y de «Entregado»: queda en el historial del cliente
+    // Asignar NO es entregar: un estado EN_ENVASADO / LISTO_PARA_ENTREGAR sin trabajos ni entregas reales no es evidencia (sigue «recibido»).
+    expect(s[`OP-EST-env-${RUN}`]).toBe("Pedido recibido");
+    expect(s[`OP-EST-listo-${RUN}`]).toBe("Pedido recibido");
+    expect(s[`OP-EST-entregado-${RUN}`]).toBe("Entregado"); // la entrega efectiva (ENTREGADO) sí: queda en el historial del cliente
   });
 
   // ───────────────────────── 2. Vínculo por ID ─────────────────────────
@@ -315,10 +321,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: vínculo por ID en Postgres real${PRO
     await q("update work_items set progress_updated_at = now() where id = $1", [ids.wLive]);
     const e4 = await etag(T.id);
     expect((await seenBy(T.id))[`OP-LIVE-${RUN}`]).toBe("En envasado");
-    // Listo para entregar (confirmación explícita del último sector)
-    await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [ids.wLive]);
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    await markReadyForDelivery(envasado as never, { workItemId: ids.wLive, idempotencyKey: `it-pv-${RUN}-live` });
+    // Listo para entregar (entrega final REAL del último sector; la marca ya no cuenta)
+    await finalDelivery(ids.wLive);
     const e5 = await etag(T.id);
     expect((await seenBy(T.id))[`OP-LIVE-${RUN}`]).toBe("Listo para entregar");
     expect(new Set([e0, e1, e2, e3, e4, e5]).size).toBe(6); // cada movimiento cambia la firma
@@ -360,10 +364,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: vínculo por ID en Postgres real${PRO
     rows = await outboxOf(T.id, `OP-PUSH-${RUN}`);
     expect(rows.map((r) => r.event_type)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
     expect(rows.every((r) => r.status === "SIMULADA" && r.mode === "SIMULADO")).toBe(true);
-    // 4) Listo (confirmación explícita)
-    await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [ids.wPush]);
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    await markReadyForDelivery(envasado as never, { workItemId: ids.wPush, idempotencyKey: `it-pv-${RUN}-push` });
+    // 4) Listo (entrega final real del último sector)
+    await finalDelivery(ids.wPush);
     await run();
     rows = await outboxOf(T.id, `OP-PUSH-${RUN}`);
     expect(rows.map((r) => r.event_type)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);

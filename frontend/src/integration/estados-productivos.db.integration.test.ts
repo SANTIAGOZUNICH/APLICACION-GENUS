@@ -18,6 +18,7 @@ const produccion = { email: "it-ep-prod@laboratoriogenus.com.ar", sector: "PRODU
 const administracion = { email: "it-ep-admin@laboratoriogenus.com.ar", sector: "ADMINISTRACION", displayName: "IT Administración" };
 const elab = { email: "it-ep-elab@laboratoriogenus.com.ar", sector: "ELABORACION", displayName: "IT Elaboración" };
 const envasado = { email: "it-ep-env@laboratoriogenus.com.ar", sector: "ENVASADO_MASIVO", displayName: "IT Envasado" };
+const premium = { email: "it-ep-prem@laboratoriogenus.com.ar", sector: "ENVASADO_PREMIUM", displayName: "IT Envasado Premium" };
 const codificado = { email: "it-ep-cod@laboratoriogenus.com.ar", sector: "CODIFICADO", displayName: "IT Codificado" };
 const RUN = randomUUID().slice(0, 5).toUpperCase();
 const B100 = (n: number) => [{ cajas: n, unidadesPorCaja: 100 }];
@@ -348,11 +349,111 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     expect(await types(op, Z.id)).toEqual(["ENTREGADO"]); // y desde el baseline sí avisa la transición real
   });
 
+  // ───────────────────────── Caso real PIELLE (estado persistido ADELANTADO por la asignación) ─────────────────────────
+  it("PIELLE · SERUM AH+NIA+PDRN · 6.000 u · Envasado Premium: GENUS OS (lectura derivada) y Portal dicen lo mismo en los 5 pasos, sin avisos retroactivos ni escrituras", async () => {
+    const adm = await import("@/lib/portal/admin-service");
+    const NAME_P = `PIELLE ${RUN}`;
+    const cl = await adm.createClient(produccion, { displayName: NAME_P, aliases: [NAME_P], emails: [] });
+    await (await push()).setClientPilot(direccion, cl.id, true);
+    const op = `OP-EP-${RUN}-PIELLE`;
+    const prod = "SERUM AH+NIA+PDRN";
+    const ped = await pedidos.create(produccion as never, { op, cliente: NAME_P, producto: prod, q: 6000, portalClientId: cl.id } as never);
+    await settle();
+    const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
+    const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_P, product: prod, plannedQuantity: "6000", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("pe") } as never, produccion as never, randomUUID());
+    await settle();
+    const v = await assignWorkItemDurable({ sector: "ENVASADO_PREMIUM", client: NAME_P, product: prod, plannedQuantity: "6000", unit: "un", line: "Línea 1", productionPedidoId: ped.id, plannedDate: "2039-06-07", idempotencyKey: key("pv") } as never, produccion as never, randomUUID());
+    const envId = v.item.id as string;
+    // Dato heredado: la asignación (código anterior) dejó el pedido en EN_ENVASADO sin que Elaboración entregara.
+    await q("update production_pedidos set estado = 'EN_ENVASADO' where id = $1::uuid", [ped.id]);
+    const genus = async () => String((await pedidos.list(produccion as never, { op })).items.find((i) => i.id === ped.id)!.estado);
+    const persisted = async () => estado(ped.id);
+    const portal = async () => (await product(prod, cl.id));
+    const counts = async () => (await q("select (select count(*) from portal_push_outbox)::int as outbox, (select count(*) from portal_notifications)::int as portal_n, (select count(*) from os_notifications)::int as os_n, (select count(*) from portal_push_deliveries)::int as deliveries"))[0]!;
+    const outboxTypes = async () => types(op, cl.id);
+
+    // (1) Antes de que Elaboración entregue: EN ELABORACIÓN en GENUS OS y en el Portal; el valor guardado NO se reescribe.
+    const before = await counts();
+    const typesBefore = await outboxTypes();
+    expect(await persisted()).toBe("EN_ENVASADO");
+    expect(await genus()).toBe("EN_ELABORACION");
+    expect(await portal()).toMatchObject({ stage: "ELABORACION", commercial: { id: 3 } });
+    const listed = (await pedidos.list(produccion as never, { op, estado: "EN ELABORACION" })).items.find((i) => i.id === ped.id)!; // filtro por estado REAL
+    expect(listed).toMatchObject({ estado: "EN_ELABORACION", estadoPersistido: "EN_ENVASADO" });
+    expect((await pedidos.list(produccion as never, { op, estado: "EN_ENVASADO" })).items.find((i) => i.id === ped.id)).toBeUndefined();
+    // Recargar / guardar el formulario con el estado mostrado / worker: ni escribe lo guardado ni avisa.
+    for (let i = 0; i < 3; i++) await (await data()).loadPortalOverview(cl.id);
+    await pedidos.update(produccion as never, ped.id, { op, cliente: NAME_P, producto: prod, q: 6000, estado: "EN_ELABORACION", portalClientId: cl.id } as never);
+    await Promise.all([worker(), worker()]);
+    expect(await persisted()).toBe("EN_ENVASADO");
+    // Indicadores (Dashboard) leen el estado REAL, no el guardado.
+    expect((await (await import("@/lib/dashboard/data-source")).loadDashboardData()).rows.pedidos.find((p) => p.id === ped.id)?.estado).toBe("EN_ELABORACION");
+    expect(await counts()).toEqual(before);
+    expect(await outboxTypes()).toEqual(typesBefore);
+
+    // (2) Elaboración entrega a Envasado Premium: EN ENVASADO (único aviso «envasado»).
+    await (await import("@/lib/planning/circuit/elaboracion-handoff")).sendElaboracionToEnvasadoDurable({ workItemId: e.item.id, destination: "ENVASADO_PREMIUM", producedQuantity: "6000", idempotencyKey: key("pe2") } as never, elab as never);
+    await settle();
+    expect(await genus()).toBe("EN_ENVASADO");
+    expect(await portal()).toMatchObject({ stage: "ENVASADO", commercial: { id: 4 } });
+    expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
+
+    // (3) Envasado entrega a Codificado (traspaso real): EN CODIFICADO internamente; el Portal sigue «En envasado».
+    await q("update work_items set finished_qty = '6000', packaging_total_units = 6000, packaging_lote = 'L-PIELLE' where id = $1::uuid", [envId]);
+    const { transferToCodificadoDurable } = await import("@/lib/planning/codificado-transfer-service");
+    await transferToCodificadoDurable({ workItemId: envId, quantity: 6000, finishedQty: 6000, packingGroups: B100(60), idempotencyKey: randomUUID() } as never, premium as never);
+    await settle();
+    expect(await genus()).toBe("EN_CODIFICADO");
+    expect(await portal()).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION", commercial: { id: 4, label: "En envasado" } });
+    expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
+    // Simula también el dato heredado «LISTO PARA ENTREGAR» sin entrega final: la lectura sigue mostrando EN CODIFICADO.
+    await q("update production_pedidos set estado = 'LISTO_PARA_ENTREGAR' where id = $1::uuid", [ped.id]);
+    expect(await genus()).toBe("EN_CODIFICADO");
+    await q("update production_pedidos set estado = 'EN_CODIFICADO' where id = $1::uuid", [ped.id]);
+
+    // (4) El último sector (Codificado) entrega TODO: LISTO PARA ENTREGAR.
+    const child = String((await q("select id::text as id from work_items where parent_work_item_id = $1::uuid", [envId]))[0]!.id);
+    const { deliverFromCodificadoDurable } = await import("@/lib/planning/codificado-handoff-service");
+    await deliverFromCodificadoDurable({ workItemId: child, deliverQuantity: null, idempotencyKey: key("pcod") } as never, codificado as never);
+    await settle();
+    expect(await genus()).toBe("LISTO_PARA_ENTREGAR");
+    expect(await portal()).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 6000, available: 6000, pending: 0 } });
+    expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
+
+    // (5) Entrega efectiva al cliente (Producción): ENTREGADO.
+    await pedidos.update(produccion as never, ped.id, { op, cliente: NAME_P, producto: prod, q: 6000, estado: "ENTREGADO", portalClientId: cl.id } as never);
+    await settle();
+    expect(await genus()).toBe("ENTREGADO");
+    expect(await persisted()).toBe("ENTREGADO");
+    expect(await portal()).toMatchObject({ stage: "ENTREGADO", commercial: { id: 6 } });
+    expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
+  });
+
+  it("el estado mostrado en Producción coincide con el del Portal para TODOS los pedidos del cliente de prueba, aun con estados guardados adelantados (sin SQL manual)", async () => {
+    const ov = (await (await data()).loadPortalOverview(A.id)).overview;
+    const ids = (await q("select id::text as id from production_pedidos where cliente = $1 and deleted_at is null", [NAME_A])).map((r) => String(r.id));
+    // Adelanta a propósito el estado guardado de pedidos que siguen en Elaboración/Envasado (dato heredado).
+    await q("update production_pedidos set estado = 'LISTO_PARA_ENTREGAR' where id = any($1::uuid[]) and estado in ('EN_ELABORACION','EN_ENVASADO')", [ids]);
+    const portalId: Record<string, number> = { INGRESO: 2, EN_ELABORACION: 3, EN_ENVASADO: 4, EN_CODIFICADO: 4, LISTO_PARA_ENTREGAR: 5, ENTREGADO: 6 };
+    const before = (await q("select count(*)::int as n from portal_push_outbox"))[0]!.n;
+    const items = (await pedidos.list(produccion as never, { cliente: NAME_A })).items.filter((i) => ids.includes(i.id));
+    let compared = 0;
+    for (const i of items) {
+      const p = ov.products.find((x) => x.orderRef === i.op && x.product === i.producto);
+      if (!p || p.commercial.id < 3) continue;
+      compared++;
+      expect(portalId[String(i.estado)], `${i.op}: GENUS OS ${i.estado} vs Portal ${p.commercial.label}`).toBe(p.commercial.id);
+    }
+    expect(compared).toBeGreaterThan(5);
+    await settle();
+    expect((await q("select count(*)::int as n from portal_push_outbox"))[0]!.n).toBe(before); // corregir lo mostrado NO avisa
+  });
+
   it("10 · GENUS OS y Portal coherentes; Administración y Producción acceden al detalle del piloto (validaciones administrativas)", async () => {
     const s = await push();
     for (const staff of [produccion, administracion]) expect((await s.pushAdminOverview(staff)).settings.globalSendEnabled).toBe(false);
     const ov = (await (await data()).loadPortalOverview(A.id)).overview;
-    const rows = await q("select p.op, p.producto, p.estado from production_pedidos p where p.cliente = $1 and p.deleted_at is null", [NAME_A]);
+    const rows = (await pedidos.list(produccion as never, { cliente: NAME_A })).items.map((i) => ({ op: i.op, producto: i.producto, estado: i.estado })); // estado REAL mostrado en GENUS OS
     const expected: Record<string, number[]> = { ENTREGADO: [6], LISTO_PARA_ENTREGAR: [5], EN_ENVASADO: [4], EN_CODIFICADO: [4], EN_ELABORACION: [3] };
     let compared = 0;
     for (const r of rows) {

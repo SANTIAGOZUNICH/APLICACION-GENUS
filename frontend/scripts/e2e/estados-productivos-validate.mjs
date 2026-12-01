@@ -221,6 +221,33 @@ try {
   await post(elab, `/api/v1/work-items/${elabR.id}/envasado`, { destination: "ENVASADO_MASIVO", producedQuantity: "200", idempotencyKey: randomUUID() });
   check("8 · al volver a entregar: «En envasado» y NO se repite el aviso", (await pill(PROD_R)) === "En envasado" && (await stillTypes(OP_R, baseR, 3000)));
 
+  // ═════════════ CASO REAL PIELLE: estado guardado ADELANTADO (dato heredado) — GENUS OS lo muestra derivado, sin SQL manual ═════════════
+  const premium = await openAs(E2E_USERS.envasadoPremium);
+  const OP_P = `OP-EP-${RUN}-PIELLE`;
+  const PROD_P = "SERUM AH+NIA+PDRN";
+  const pedP = await newPedido(OP_P, PROD_P, 6000);
+  const elabP = await assign(produccion, { sector: "ELABORACION", branchOwner: "Cristian", product: PROD_P, plannedQuantity: "6000", unit: "un.", productionPedidoId: pedP });
+  await assign(produccion, { sector: "ENVASADO_PREMIUM", line: "Línea 1", product: PROD_P, plannedQuantity: "6000", productionPedidoId: pedP });
+  await q("update production_pedidos set estado = 'EN_ENVASADO' where id = $1::uuid", [pedP]); // simula el dato que dejaba la asignación
+  await waitTypes(OP_P, ["RECIBIDO", "ELABORACION"]).catch(() => undefined);
+  const baseP = await types(OP_P);
+  const countsP = async () => JSON.stringify(await q("select (select count(*) from portal_push_outbox) a, (select count(*) from portal_notifications) b, (select count(*) from os_notifications) c"));
+  const pedidoApi = async (op) => (await json(await produccion.page.request.get(`/api/v1/production-pedidos?op=${encodeURIComponent(op)}`))).items?.find((i) => i.id === pedP);
+  const cBefore = await countsP();
+  check("PIELLE · 1 · guardado EN_ENVASADO sin entrega de Elaboración: Producción (API) muestra EN_ELABORACION", (await pedidoApi(OP_P))?.estado === "EN_ELABORACION" && (await estado(pedP)) === "EN_ENVASADO");
+  check("PIELLE · 1 · el Portal dice «En elaboración» (mismo cálculo)", (await pill(PROD_P)) === "En elaboración");
+  check("PIELLE · 1 · mostrar/recargar NO escribe ni avisa", (await stillTypes(OP_P, baseP, 3000)) && (await countsP()) === cBefore && (await estado(pedP)) === "EN_ENVASADO");
+  const hp = await post(elab, `/api/v1/work-items/${elabP.id}/envasado`, { destination: "ENVASADO_PREMIUM", producedQuantity: "6000", idempotencyKey: randomUUID() });
+  check("PIELLE · 2 · Elaboración entrega: Producción EN_ENVASADO y Portal «En envasado»", hp.ok() && (await pedidoApi(OP_P))?.estado === "EN_ENVASADO" && (await pill(PROD_P)) === "En envasado");
+  const envPId = String((await q("select id::text as id from work_items where production_pedido_id = $1::uuid and sector = 'ENVASADO_PREMIUM' and deleted_at is null", [pedP]))[0].id);
+  const tp = await post(premium, `/api/v1/work-items/${envPId}/codificado`, { action: "send", totalUnits: 6000, idempotencyKey: randomUUID() });
+  check("PIELLE · 3 · Envasado entrega a Codificado: Producción EN_CODIFICADO; Portal «En envasado»", tp.ok() && (await pedidoApi(OP_P))?.estado === "EN_CODIFICADO" && (await pill(PROD_P)) === "En envasado", String(tp.status()));
+  const dp = await post(cod, `/api/v1/work-items/${envPId}/codificado`, { action: "deliver", idempotencyKey: randomUUID() });
+  check("PIELLE · 4 · último sector entrega: Producción y Portal «Listo para entregar»", dp.ok() && (await pedidoApi(OP_P))?.estado === "LISTO_PARA_ENTREGAR" && (await pill(PROD_P)) === "Listo para entregar", String(dp.status()));
+  await produccion.page.request.patch(`/api/v1/production-pedidos/${pedP}`, { data: { op: OP_P, cliente: NAME, producto: PROD_P, q: 6000, estado: "ENTREGADO", portalClientId: created.id } });
+  check("PIELLE · 5 · entrega al cliente: Producción ENTREGADO y Portal «Entregado»", (await pedidoApi(OP_P))?.estado === "ENTREGADO" && (await pill(PROD_P)) === "Entregado");
+  check("PIELLE · avisos solo en transiciones reales (sin retroactivos)", await waitTypes(OP_P, [...baseP, "ENVASADO", "LISTO", "ENTREGADO"]));
+
   // ═════════════ Móvil + coherencia ═════════════
   const mctx = await browser.newContext({ baseURL: BASE, viewport: { width: 390, height: 844 } });
   const m = await mctx.newPage();

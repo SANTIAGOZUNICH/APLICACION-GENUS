@@ -221,6 +221,77 @@ function messageFor(stage: PortalStageId, substage: PortalSubstage, available: n
   return STAGE_MESSAGES[stage];
 }
 
+const firstEvent = (events: RawEventRow[] | undefined, type: string) => (events ?? []).filter((e) => e.type === type).map((e) => e.at).sort()[0] ?? null;
+
+/** Trabajos de Envasado que ya tienen un trabajo vivo de Codificado vinculado (traspasos parciales). */
+export const codificadoChildren = (works: readonly RawWorkRow[]): Set<string> =>
+  new Set(works.filter((w) => w.sector === "CODIFICADO" && w.parentWorkItemId).map((w) => w.parentWorkItemId as string));
+
+/** Hecho de un trabajo (entrada de `deriveProductStage`). Único armado: lo usan el Portal y el estado real de GENUS OS. */
+export function toWorkFact(
+  w: RawWorkRow,
+  ev: { events?: RawEventRow[]; deliveries?: RawDeliveryRow[]; marks?: RawMarkRow[]; hasCodificadoChild: boolean }
+): WorkFact {
+  const marksAll = ev.marks ?? [];
+  return {
+    id: w.id,
+    sector: w.sector,
+    status: w.operationalStatus,
+    source: w.source,
+    createdAt: w.createdAt,
+    assignedAt: firstEvent(ev.events, "ITEM_ASSIGNED"),
+    receivedFromElaboracionAt: firstEvent(ev.events, "RECEIVED_FROM_ELABORACION"),
+    sentToEnvasadoAt: firstEvent(ev.events, "SENT_TO_ENVASADO"),
+    reworkOpen: w.reworkOpen === true,
+    hasCodificadoChild: ev.hasCodificadoChild,
+    completedAt: w.completedAt,
+    progressUpdatedAt: w.progressUpdatedAt,
+    sentToCodificadoAt: w.sentToCodificadoAt,
+    viaCodificado: w.viaCodificado,
+    plannedQuantity: w.plannedQuantity,
+    unit: w.unit,
+    finishedQty: w.finishedQty,
+    deliverableUnits: w.deliverableUnits,
+    packagingTotalUnits: w.packagingTotalUnits,
+    deliveries: (ev.deliveries ?? []).map((d): DeliveryFact => ({ key: d.key, at: d.at, quantity: d.quantity, unit: d.unit })),
+    marks: marksAll.filter((m) => !m.retracted).map((m) => ({ id: m.id, quantity: m.quantity, at: m.at })),
+    // Base: entregado al hacerse la PRIMERA confirmación del trabajo (aunque después se haya retirado).
+    markBase: (() => {
+      const all = [...marksAll].sort((a, b) => (a.at < b.at ? -1 : 1));
+      return all.length ? (all[0]!.deliveredBefore ?? 0) : null;
+    })(),
+  };
+}
+
+/**
+ * UNA sola resolución del estado de un producto (pedido-producto) desde sus trabajos vivos y la evidencia REAL. La usan el Portal
+ * (`buildOverview`) y GENUS OS (`resolvePedidoEstados`): ASIGNAR NO ES ENTREGAR y el estado persistido adelantado se ignora; solo
+ * «ENTREGADO» (entrega efectiva registrada por Producción) y «EN ELABORACIÓN» (pedido enviado a Elaboración) cuentan como declaración.
+ */
+export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[]) {
+  const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
+  // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
+  const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
+  const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
+  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt });
+  if (!derived) return null;
+  const started = rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
+  // Entrega efectiva registrada a mano con trabajos todavía sin completar: Producción es la autoridad del «Entregado».
+  const forced: PortalStageId | null = clientDelivered && derived.stage !== "ENTREGADO" ? "ENTREGADO" : null;
+  const stage: ProductStage = forced
+    ? {
+        ...derived,
+        stage: forced,
+        substage: null,
+        internalStage: "ENTREGADO",
+        quantities: { ...derived.quantities, pending: 0 },
+        milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? derived.lastDeliveryAt ?? estadoAt },
+      }
+    : derived;
+  const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
+  return { stage, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
+}
+
 export function buildOverview(input: {
   clientId: string;
   works: RawWorkRow[];
@@ -241,42 +312,12 @@ export function buildOverview(input: {
   for (const d of input.deliveries) delByWork.set(d.workItemId, [...(delByWork.get(d.workItemId) ?? []), d]);
   const marksByWork = new Map<string, RawMarkRow[]>();
   for (const m of input.marks ?? []) marksByWork.set(m.workItemId, [...(marksByWork.get(m.workItemId) ?? []), m]);
-  const first = (events: RawEventRow[] | undefined, type: string) => (events ?? []).filter((e) => e.type === type).map((e) => e.at).sort()[0] ?? null;
-  /** Trabajos de Envasado que ya tienen un trabajo vivo de Codificado vinculado (traspasos parciales). */
-  const withCodificadoChild = new Set(input.works.filter((w) => w.sector === "CODIFICADO" && w.parentWorkItemId).map((w) => w.parentWorkItemId as string));
+  const withCodificadoChild = codificadoChildren(input.works);
 
   type Group = { key: string; rows: RawWorkRow[]; facts: WorkFact[] };
   const groups = new Map<string, Group>();
   for (const w of input.works) {
-    const ev = eventsByWork.get(w.id);
-    const fact: WorkFact = {
-      id: w.id,
-      sector: w.sector,
-      status: w.operationalStatus,
-      source: w.source,
-      createdAt: w.createdAt,
-      assignedAt: first(ev, "ITEM_ASSIGNED"),
-      receivedFromElaboracionAt: first(ev, "RECEIVED_FROM_ELABORACION"),
-      sentToEnvasadoAt: first(ev, "SENT_TO_ENVASADO"),
-      reworkOpen: w.reworkOpen === true,
-      hasCodificadoChild: withCodificadoChild.has(w.id),
-      completedAt: w.completedAt,
-      progressUpdatedAt: w.progressUpdatedAt,
-      sentToCodificadoAt: w.sentToCodificadoAt,
-      viaCodificado: w.viaCodificado,
-      plannedQuantity: w.plannedQuantity,
-      unit: w.unit,
-      finishedQty: w.finishedQty,
-      deliverableUnits: w.deliverableUnits,
-      packagingTotalUnits: w.packagingTotalUnits,
-      deliveries: (delByWork.get(w.id) ?? []).map((d): DeliveryFact => ({ key: d.key, at: d.at, quantity: d.quantity, unit: d.unit })),
-      marks: (marksByWork.get(w.id) ?? []).filter((m) => !m.retracted).map((m) => ({ id: m.id, quantity: m.quantity, at: m.at })),
-      // Base: entregado al hacerse la PRIMERA confirmación del trabajo (aunque después se haya retirado).
-      markBase: (() => {
-        const all = [...(marksByWork.get(w.id) ?? [])].sort((a, b) => (a.at < b.at ? -1 : 1));
-        return all.length ? (all[0]!.deliveredBefore ?? 0) : null;
-      })(),
-    };
+    const fact = toWorkFact(w, { events: eventsByWork.get(w.id), deliveries: delByWork.get(w.id), marks: marksByWork.get(w.id), hasCodificadoChild: withCodificadoChild.has(w.id) });
     // Cada fila de pedido-producto es UN producto del cliente; sin pedido (trabajos manuales) se agrupa por nombre.
     const key = w.productionPedidoId ? `p:${w.productionPedidoId}` : `n:${clientKey(w.product)}`;
     const g = groups.get(key) ?? { key, rows: [], facts: [] };
@@ -292,35 +333,14 @@ export function buildOverview(input: {
   const ready: PortalOverviewData["ready"] = [];
 
   for (const g of groups.values()) {
-    const reprocess = g.rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
-    // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
-    const clientDelivered = !reprocess && pedidoEstadoOverride(g.rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
-    const estadoAt = g.rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
-    // UNA sola resolución del estado, desde EVENTOS REALES (entregas entre sectores): asignar o programar un trabajo NO mueve el estado.
-    const derived = deriveProductStage(g.facts, { clientDelivered, clientDeliveredAt: estadoAt });
-    if (!derived) continue;
+    const resolved = resolveProductGroup(g.rows, g.facts);
+    if (!resolved) continue;
+    const { stage, commercial, cs, estadoAt } = resolved;
     const down = g.rows.filter((r) => r.sector !== "ELABORACION");
     const label = g.rows.find((r) => r.pedidoProducto)?.pedidoProducto ?? (down[0] ?? g.rows[0]!).product;
     const orderRef = g.rows.find((r) => r.pedidoOp)?.pedidoOp?.trim() || null;
     const id = opaque(clientId, "product", g.key);
     const orderKey = orderKeyOf(orderRef, g.key);
-    // «En elaboración» desde que Producción envía el pedido a Elaboración (estado del pedido) o Elaboración ya trabajó. Un trabajo
-    // asignado a Envasado/Codificado NO cuenta (asignar no es entregar).
-    const started = g.rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
-    // Entrega efectiva registrada a mano con trabajos todavía sin completar: Producción es la autoridad del «Entregado».
-    const forced: PortalStageId | null = clientDelivered && derived.stage !== "ENTREGADO" ? "ENTREGADO" : null;
-    const stage: ProductStage = forced
-      ? {
-          ...derived,
-          stage: forced,
-          substage: null,
-          internalStage: "ENTREGADO",
-          quantities: { ...derived.quantities, pending: 0 },
-          milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? derived.lastDeliveryAt ?? estadoAt },
-        }
-      : derived;
-    const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
-    const cs = commercial.status!;
 
     let countdown: PortalCountdownView | null = null;
     const total = STAGE_ESTIMATE_DAYS[stage.stage];
