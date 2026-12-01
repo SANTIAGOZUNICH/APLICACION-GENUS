@@ -96,7 +96,7 @@ describe.skipIf(Boolean(PROBLEM))(`Vínculo por nombre y silencio push en Postgr
     await q("update work_items set finished_qty = '2640' where id = $1::uuid", [envId]);
     await deliverEnv(envId, null);
     await settle();
-    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO" } as never);
+    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO", confirmClosureWithShortfall: true, closureReason: "Cierre histórico de prueba (merma autorizada)" } as never);
     await q("update portal_push_order_state set last_rank = 4 where client_id = $1::uuid and order_ref = $2", [A.id, c.op]);
     await q("delete from portal_push_outbox where client_id = $1::uuid and order_ref = $2 and event_type in ('LISTO','ENTREGADO')", [A.id, c.op]);
     // Histórico: sin ID en pedido ni trabajos (solo vinculado por nombre).
