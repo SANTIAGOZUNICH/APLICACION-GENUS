@@ -35,6 +35,7 @@ import {
   type ProductStage,
   type WorkFact,
 } from "./stage-rules";
+import { resolvePortalQuantities } from "./quantities";
 
 export type RawWorkRow = {
   id: string;
@@ -64,6 +65,8 @@ export type RawWorkRow = {
   pedidoProducto: string | null;
   /** production_pedidos.fecha (YYYY-MM-DD). */
   pedidoFecha?: string | null;
+  /** production_pedidos.q: cantidad vigente del pedido original (unidades). Fuente única de «solicitado». */
+  pedidoQ?: number | null;
   /** Decisión de Calidad (solo para derivar «reproceso»; NUNCA sale del servidor). */
   qualityStatus?: string | null;
   /** «Rehacer» pedido por Producción y todavía sin volver a terminar (work_items.rework_requested_at): reproceso abierto. NUNCA sale del servidor. */
@@ -299,7 +302,10 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
       }
     : derived;
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
-  return { stage, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
+  // Solicitado/entregado/pendiente: SIEMPRE desde el pedido original de Producción (no desde trabajos, asignaciones ni lotes).
+  const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
+  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, clientDelivered: stage.stage === "ENTREGADO" && clientDelivered, fallback: stage.quantities }) };
+  return { stage: shown, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
 }
 
 export function buildOverview(input: {
@@ -432,7 +438,7 @@ export function buildOverview(input: {
       substage: null,
       stageIndex: stageIndex(manual ?? "ELABORACION"),
       message: !cs ? "Este producto fue cancelado." : manual ? messageFor(manual, null, 0) : "Recibimos tu pedido. Pronto lo vamos a programar.",
-      quantities: { unit: ped.q != null ? "un" : null, requested: ped.q ?? null, delivered: manual === "ENTREGADO" ? (ped.q ?? 0) : 0, pending: manual === "ENTREGADO" ? 0 : (ped.q ?? null), available: manual === "LISTO" ? (ped.q ?? 0) : 0, mixedUnits: false },
+      quantities: { ...resolvePortalQuantities({ pedidoQ: ped.q, clientDelivered: manual === "ENTREGADO", fallback: { unit: null, requested: null, delivered: 0, pending: null, available: 0, mixedUnits: false } }), available: manual === "LISTO" ? (ped.q ?? 0) : 0 },
       partialDelivery: false,
       countdown: null,
       progressPct: manual ? visualProgress(manual, null, null) : 0,

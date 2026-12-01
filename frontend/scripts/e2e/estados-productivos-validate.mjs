@@ -146,10 +146,10 @@ try {
   const deliver = (qty) => live(masivo, { action: "deliver_work", workItemId: `native:${envAId}`, actorSectorId: "ENVASADO_MASIVO", idempotencyKey: randomUUID(), ...(qty ? { deliverQuantity: qty } : {}), sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString(), completion });
   const p1 = await deliver(200);
   check("7 · entrega parcial del último sector (200 de 500)", p1.ok(), String(p1.status()) + JSON.stringify(await json(p1)).slice(0, 120));
-  check("7 · el pedido NO está listo: GENUS OS sigue EN_ENVASADO y el Portal «En envasado» con 200 disponibles y 300 pendientes", (await estado(pedA)) === "EN_ENVASADO" && (await pill(PROD_A)) === "En envasado");
+  check("7 · el pedido NO está listo: GENUS OS sigue EN_ENVASADO y el Portal «En envasado» con 200 disponibles y 500 pendientes (solicitado - entregado al cliente)", (await estado(pedA)) === "EN_ENVASADO" && (await pill(PROD_A)) === "En envasado");
   const ov = await json(await dctx.request.get("/entregas/api/overview"));
   const pa = ov.products?.find((p) => p.product === PROD_A);
-  check("7 · cantidades conservadas (disponible 200, pendiente 300)", pa?.quantities?.available === 200 && pa?.quantities?.pending === 300 && ov.orders?.find((o) => o.orderRef === OP_A)?.todoListo === false);
+  check("7 · cantidades conservadas (disponible 200, pendiente 500)", pa?.quantities?.available === 200 && pa?.quantities?.pending === 500 && ov.orders?.find((o) => o.orderRef === OP_A)?.todoListo === false);
   check("7 · sin aviso de «listo» por la parcial", await stillTypes(OP_A, [...base, "ENVASADO"], 3000));
 
   // 6) Envasado registra la ENTREGA FINAL (sin Codificado) → LISTO
