@@ -268,7 +268,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
 
   it("2 · Producción asigna AMBOS productos a Elaboración (servicio real) → «En elaboración» + push con el texto EXACTO (8 días hábiles)", async () => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const mk = (i: number, product: string, qty: string) => assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product, plannedQuantity: qty, unit: "un", branchOwner: "Cristian", productionPedidoId: pedidoIds[i], plannedDate: "2039-05-02", idempotencyKey: `nt-assign-${RUN}-${i}` } as never, produccion as never, randomUUID());
+    const mk = (i: number, product: string, qty: string) => assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product, plannedQuantity: qty, unit: "un", branchOwner: "Cristian", productionPedidoId: pedidoIds[i], plannedDate: "2025-05-02", idempotencyKey: `nt-assign-${RUN}-${i}` } as never, produccion as never, randomUUID());
     let r1: Awaited<ReturnType<typeof mk>>;
     let r2: Awaited<ReturnType<typeof mk>>;
     await transition(A, OP, async () => {
@@ -352,7 +352,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     const before = pushSvc.received.length;
     await transition(B, OPB, async () => {
       const p = await svc.create(produccion as never, { op: OPB, cliente: B.name, producto: "GEL NT B", q: 80, portalClientId: B.id } as never);
-      await assignWorkItemDurable({ sector: "ELABORACION", client: B.name, product: "GEL NT B", plannedQuantity: "80", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2039-05-03", idempotencyKey: `nt-b-${RUN}` } as never, produccion as never, randomUUID());
+      await assignWorkItemDurable({ sector: "ELABORACION", client: B.name, product: "GEL NT B", plannedQuantity: "80", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2025-05-03", idempotencyKey: `nt-b-${RUN}` } as never, produccion as never, randomUUID());
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
     expect((await events(B, OPB)).every((e) => e.status === "SIMULADA" && e.mode === "SIMULADO")).toBe(true);
     expect(pushSvc.received.length).toBe(before); // nada salió al servicio push por el cliente B
@@ -373,7 +373,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     await transition(A, OPM, async () => {
       const p = await svc.create(produccion as never, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, portalClientId: A.id } as never);
       pid = p.id;
-      await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "CREMA NT", plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: pid, plannedDate: "2039-05-04", idempotencyKey: `nt-m-${RUN}` } as never, produccion as never, randomUUID());
+      await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "CREMA NT", plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: pid, plannedDate: "2025-05-04", idempotencyKey: `nt-m-${RUN}` } as never, produccion as never, randomUUID());
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
     await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "LISTO PARA ENTREGAR" } as never), { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"], etagChanges: false, sourcePedido: "LISTO_PARA_ENTREGAR" });
     const r = await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "ENTREGADO"], sourcePedido: "ENTREGADO" });
@@ -396,7 +396,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     let elabId = "";
     await transition(A, OPR, async () => {
       const p = await svc.create(produccion as never, { op: OPR, cliente: A.name, producto: "ACOND NT", q: 60, portalClientId: A.id } as never);
-      const w = await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2039-05-05", idempotencyKey: `nt-r-${RUN}` } as never, produccion as never, randomUUID());
+      const w = await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2025-05-05", idempotencyKey: `nt-r-${RUN}` } as never, produccion as never, randomUUID());
       elabId = w.item.id;
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
     // Asignar el trabajo de Envasado NO cambia nada (asignar no es entregar)
@@ -419,7 +419,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     let wid = "";
     await transition(A, OPC, async () => {
       const p = await svc.create(produccion as never, { op: OPC, cliente: A.name, producto: "SERUM NT", q: 30, portalClientId: A.id } as never);
-      wid = (await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "SERUM NT", plannedQuantity: "30", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2039-05-06", idempotencyKey: `nt-c-${RUN}` } as never, produccion as never, randomUUID())).item.id;
+      wid = (await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "SERUM NT", plannedQuantity: "30", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2025-05-06", idempotencyKey: `nt-c-${RUN}` } as never, produccion as never, randomUUID())).item.id;
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
     const n = sentTo("/devA1").length;
     await cancelWorkDurable(wid, { cancelledBy: produccion.email, reason: "cancelado por el cliente" });

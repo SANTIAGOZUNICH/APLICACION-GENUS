@@ -57,7 +57,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await settle(); // «Pedido recibido» se avisa antes de cualquier asignación
     if (opts.elaboracion !== false) {
       const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-      const r = await assignWorkItemDurable({ sector: "ELABORACION", client: client.name, product: prod, plannedQuantity: opts.qty ?? "500", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("elab") } as never, produccion as never, randomUUID());
+      const r = await assignWorkItemDurable({ sector: "ELABORACION", client: client.name, product: prod, plannedQuantity: opts.qty ?? "500", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: opts.plannedDate ?? "2025-06-06", idempotencyKey: key("elab") } as never, produccion as never, randomUUID());
       elabId = r.item.id;
     }
     await settle(); // «En elaboración» se avisa antes de cualquier entrega
@@ -117,7 +117,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await settle();
       expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION"]);
       env = await assign(c, "ENVASADO_MASIVO");
-      await q("update work_items set planned_date = '2039-07-01' where production_pedido_id = $1::uuid", [c.pedidoId]); // reprogramar
+      await q("update work_items set planned_date = '2039-07-01' where production_pedido_id = $1::uuid and sector <> 'ELABORACION'", [c.pedidoId]); // reprogramar Envasado (no cambia nada)
       await settle();
       expect(await estado(c.pedidoId)).toBe("EN_ELABORACION"); // GENUS OS
       expect(await product(c.product)).toMatchObject({ stage: "ELABORACION", commercial: { id: 3 } }); // Portal
@@ -170,11 +170,45 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       const before = await types(c.op);
       expect(before).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
       for (let i = 0; i < 3; i++) await (await data()).loadPortalOverview(A.id);
-      await q("update work_items set planned_date = '2039-08-01' where production_pedido_id = $1::uuid", [c.pedidoId]);
+      await q("update work_items set planned_date = '2039-08-01' where production_pedido_id = $1::uuid and sector <> 'ELABORACION'", [c.pedidoId]);
       await Promise.all([worker(), worker(), worker()]);
       expect(await types(c.op)).toEqual(before);
       expect(await q("select count(*)::int as n from (select 1 from portal_push_outbox group by client_id, order_key, event_type, product_key having count(*) > 1) d")).toEqual([{ n: 0 }]);
     });
+  });
+
+  // ───────────────────────── EN ELABORACIÓN por fecha programada ─────────────────────────
+  it("fecha programada futura → «Pedido programado» (GENUS OS y Portal, sin aviso de elaboración); al llegar la fecha pasa solo a EN ELABORACIÓN con UN aviso; reprogramar/volver no duplica", async () => {
+    const real = async (pedidoId: string, now?: Date) => {
+      const { resolvePedidoEstados } = await import("@/lib/production-pedidos/estado-real");
+      const { getDb } = await import("@/lib/db/client");
+      return (await resolvePedidoEstados(getDb() as never, [{ id: pedidoId, estado: "EN_ELABORACION" }], now)).get(pedidoId);
+    };
+    const c = await mkChain("FECHA", { plannedDate: "2039-12-02" });
+    // El aviso heredado del #278 (persistido EN_ELABORACION) ya no adelanta nada: antes de la fecha figura «programado».
+    expect(await real(c.pedidoId)).toBe("INGRESO");
+    expect(await product(c.product)).toMatchObject({ stage: "ELABORACION", commercial: { id: 2 } });
+    expect(await types(c.op)).toEqual(["RECIBIDO"]);
+    // Llega la fecha (reloj inyectado, 00:00 BA del 2/12): GENUS OS y Portal pasan a elaboración.
+    const atDate = new Date("2039-12-02T03:00:00Z");
+    expect(await real(c.pedidoId, new Date("2039-12-02T02:59:00Z"))).toBe("INGRESO");
+    expect(await real(c.pedidoId, atDate)).toBe("EN_ELABORACION");
+    const { runPushWorker } = await push();
+    await runPushWorker({ ...deps(), now: new Date("2039-12-02T02:59:00Z") });
+    await flush();
+    expect(await types(c.op)).toEqual(["RECIBIDO"]);
+    await runPushWorker({ ...deps(), now: atDate });
+    await runPushWorker({ ...deps(), now: new Date("2039-12-02T03:02:00Z") });
+    await flush();
+    expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION"]);
+    // Reprogramar a futuro sin avance real → vuelve al estado inicial; volver a la misma fecha no reenvía.
+    await q("update work_items set planned_date = '2039-12-09' where production_pedido_id = $1::uuid", [c.pedidoId]);
+    expect(await real(c.pedidoId, atDate)).toBe("INGRESO");
+    await runPushWorker({ ...deps(), now: atDate });
+    await q("update work_items set planned_date = '2039-12-02' where production_pedido_id = $1::uuid", [c.pedidoId]);
+    await runPushWorker({ ...deps(), now: new Date("2039-12-03T12:00:00Z") });
+    await flush();
+    expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION"]);
   });
 
   // ───────────────────────── Circuito B (con Codificado) ─────────────────────────
@@ -256,7 +290,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await settle();
     for (const [i, p] of prods.entries()) {
       const ped = { id: peds[i]! };
-      const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_A, product: p, plannedQuantity: "100", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("m") } as never, produccion as never, randomUUID());
+      const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_A, product: p, plannedQuantity: "100", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2025-06-06", idempotencyKey: key("m") } as never, produccion as never, randomUUID());
       await settle();
       await sendElaboracionToEnvasadoDurable({ workItemId: e.item.id, destination: "ENVASADO_MASIVO", producedQuantity: "100", idempotencyKey: key("me") } as never, elab as never);
       envs.push(String((await q("select id::text as id from work_items where production_pedido_id = $1::uuid and sector = 'ENVASADO_MASIVO'", [ped.id]))[0]!.id));
@@ -335,7 +369,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     const op = `OP-EP-${RUN}-Z`;
     const prod = `PROD Z ${RUN}`;
     const ped = await pedidos.create(produccion as never, { op, cliente: NAME_Z, producto: prod, q: 50, portalClientId: Z.id } as never);
-    const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_Z, product: prod, plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("z") } as never, produccion as never, randomUUID());
+    const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_Z, product: prod, plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2025-06-06", idempotencyKey: key("z") } as never, produccion as never, randomUUID());
     await sendElaboracionToEnvasadoDurable({ workItemId: e.item.id, destination: "ENVASADO_MASIVO", producedQuantity: "50", idempotencyKey: key("ze") } as never, elab as never);
     const env = String((await q("select id::text as id from work_items where production_pedido_id = $1::uuid and sector = 'ENVASADO_MASIVO'", [ped.id]))[0]!.id);
     await q("update work_items set finished_qty = '50' where id = $1::uuid", [env]);
@@ -360,7 +394,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     const ped = await pedidos.create(produccion as never, { op, cliente: NAME_P, producto: prod, q: 6000, portalClientId: cl.id } as never);
     await settle();
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_P, product: prod, plannedQuantity: "6000", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("pe") } as never, produccion as never, randomUUID());
+    const e = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME_P, product: prod, plannedQuantity: "6000", unit: "un", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2025-06-06", idempotencyKey: key("pe") } as never, produccion as never, randomUUID());
     await settle();
     const v = await assignWorkItemDurable({ sector: "ENVASADO_PREMIUM", client: NAME_P, product: prod, plannedQuantity: "6000", unit: "un", line: "Línea 1", productionPedidoId: ped.id, plannedDate: "2039-06-07", idempotencyKey: key("pv") } as never, produccion as never, randomUUID());
     const envId = v.item.id as string;

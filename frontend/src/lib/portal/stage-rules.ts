@@ -15,6 +15,10 @@
  *               relaciones reales (sector CODIFICADO, vía Codificado, traspasos), nunca por el nombre del producto.
  *  - ENTREGADO  entrega efectiva al cliente (estado del pedido «ENTREGADO», registrado por Producción) sobre un producto LISTO.
  *
+ * EN ELABORACIÓN POR FECHA: dentro de la etapa Elaboración, el producto figura «en elaboración» (y no «Pedido programado») cuando llega la
+ * fecha programada (work_items.planned_date) de algún lote (hoy >= fecha, día calendario de Buenos Aires), o cuando ya hay avance real
+ * (ver `scheduleReached` y `resolveProductGroup`). No es una etapa nueva: no hay botones ni acciones manuales.
+ *
  * Codificado es una etapa INTERNA (EN CODIFICADO en GENUS OS); para el cliente sigue «En envasado» hasta que Codificado entrega.
  *
  * Reglas (por producto = conjunto de trabajos vivos de un mismo pedido-producto):
@@ -67,6 +71,8 @@ export type WorkFact = {
   progressUpdatedAt: string | null;
   sentToCodificadoAt: string | null;
   viaCodificado: boolean;
+  /** Fecha PROGRAMADA del trabajo (work_items.planned_date, YYYY-MM-DD, calendario de Buenos Aires). null/ausente = sin fecha. */
+  plannedDate?: string | null;
   /** «Rehacer» pedido y todavía sin volver a terminar (work_items.rework_requested_at). */
   reworkOpen?: boolean;
   /** Existe un trabajo vivo de Codificado vinculado a este (traspasos parciales de Envasado a Codificado). */
@@ -121,10 +127,35 @@ export type ProductStage = {
   readyWorks: Array<{ workItemId: string; markId: string; available: number; readySince: string }>;
   /** Fecha y hora de la primera entrega final vigente aún no entregada al cliente (null si no hay). */
   availableSince: string | null;
+  /**
+   * Elaboración por FECHA PROGRAMADA: true si algún lote de Elaboración con fecha ya llegó a ella (hoy >= planned_date); false si hay
+   * lotes con fecha y ninguno llegó; null si no aplica (sin `today`, sin lotes con fecha, o el producto ya salió de Elaboración).
+   */
+  scheduleReached: boolean | null;
 };
+
+export const BA_TIME_ZONE = "America/Argentina/Buenos_Aires";
+const baFormat = new Intl.DateTimeFormat("en-CA", { timeZone: BA_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" });
+/** Fecha calendario «hoy» (YYYY-MM-DD) en Buenos Aires para un instante: nunca la fecha UTC (23:59 BA ≠ 02:59 UTC del día siguiente). */
+export function buenosAiresToday(now: Date): string {
+  return baFormat.format(now);
+}
+
+/**
+ * ¿Algún lote de Elaboración CON fecha programada ya llegó a ella? null si ningún lote tiene fecha (se conserva la regla anterior:
+ * lo decide el envío del pedido a Elaboración) o no hay «hoy». Los lotes sin fecha no cuentan cuando otros sí tienen.
+ */
+export function elaboracionScheduleReached(elab: readonly Pick<WorkFact, "plannedDate">[], today: string | undefined): boolean | null {
+  if (!today) return null;
+  const dates = elab.map((w) => (w.plannedDate ?? "").slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  if (dates.length === 0) return null;
+  return dates.some((d) => d <= today);
+}
 
 /** Evidencia a nivel producto que no está en los trabajos. */
 export type StageContext = {
+  /** Fecha «hoy» (YYYY-MM-DD, calendario de America/Argentina/Buenos_Aires; ver `buenosAiresToday`). Inyectable en pruebas. */
+  today?: string;
   /** Entrega efectiva al cliente registrada (estado del pedido ENTREGADO, sin reproceso abierto). */
   clientDelivered?: boolean;
   clientDeliveredAt?: string | null;
@@ -238,7 +269,7 @@ function milestonesOf(elab: readonly WorkFact[], entryAt: string | null, listoAt
 
 /**
  * Etapa de un producto a partir de sus trabajos VIVOS (sin cancelados ni borrados). null si no hay trabajos.
- * Sin reloj: ninguna regla depende del tiempo transcurrido.
+ * Sin reloj propio: la única regla temporal es la fecha programada de Elaboración, con «hoy» recibido por `ctx.today`.
  */
 export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext = {}): ProductStage | null {
   if (works.length === 0) return null;
@@ -270,6 +301,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
       milestones: milestonesOf(elab, null, null, null),
       readyWorks: [],
       availableSince: null,
+      scheduleReached: elaboracionScheduleReached(elab, ctx.today),
     };
   }
 
@@ -301,6 +333,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
         milestones: milestonesOf(elab, entry.at, listoAt, ctx.clientDeliveredAt ?? lastDeliveryAt),
         readyWorks: [],
         availableSince: null,
+        scheduleReached: null,
       };
     }
     const readyWorks = readyOf(down);
@@ -317,6 +350,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
       milestones: milestonesOf(elab, entry.at, listoAt, null),
       readyWorks,
       availableSince: readyWorks.map((r) => r.readySince).sort()[0] ?? null,
+      scheduleReached: null,
     };
   }
 
@@ -339,6 +373,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
     milestones: milestonesOf(elab, entry.at, null, null),
     readyWorks,
     availableSince: readyWorks.map((r) => r.readySince).sort()[0] ?? null,
+    scheduleReached: null,
   };
 }
 
