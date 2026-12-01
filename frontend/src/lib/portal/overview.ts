@@ -35,7 +35,7 @@ import {
   type ProductStage,
   type WorkFact,
 } from "./stage-rules";
-import { resolvePortalQuantities } from "./quantities";
+import { clientDeliveriesOf, resolvePortalQuantities, sumDeliveries } from "./quantities";
 
 export type RawWorkRow = {
   id: string;
@@ -304,7 +304,7 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
   // Solicitado/entregado/pendiente: SIEMPRE desde el pedido original de Producción (no desde trabajos, asignaciones ni lotes).
   const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
-  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, clientDelivered: stage.stage === "ENTREGADO" && clientDelivered, fallback: stage.quantities }) };
+  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, clientDelivered: stage.stage === "ENTREGADO" && clientDelivered, deliveredQty: sumDeliveries(clientDeliveriesOf(facts)), fallback: stage.quantities }) };
   return { stage: shown, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
 }
 
@@ -370,7 +370,7 @@ export function buildOverview(input: {
 
     // Las entregas finales registradas por el último sector son un movimiento interno (el producto queda LISTO): al cliente se le
     // muestran como «entregas» (y puede confirmar recepción) recién cuando la entrega efectiva está registrada (ENTREGADO).
-    const dels: PortalDeliveryView[] = (cs.id === 6 ? g.facts.flatMap((f) => f.deliveries) : [])
+    const dels: PortalDeliveryView[] = (cs.id === 6 ? clientDeliveriesOf(g.facts) : [])
       .sort((a, b) => (a.at < b.at ? 1 : -1))
       .map((d) => {
         const conf = input.confirmations.get(d.key) ?? null;

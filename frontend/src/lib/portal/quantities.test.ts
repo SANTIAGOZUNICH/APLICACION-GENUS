@@ -32,37 +32,56 @@ describe("cantidades del Portal: pedido original de Producción", () => {
     expect(o.products[0]!.quantities.requested).toBe(260);
   });
 
-  it("invariante en una muestra sintética amplia: solicitado = Q del pedido; pendiente = Q - entregado; nunca negativo ni duplicado", () => {
-    const sectors = ["ELABORACION", "ENVASADO_MASIVO", "ENVASADO_PREMIUM", "CODIFICADO"] as const;
-    const units = ["un.", "kg", "l", "lote"];
-    const estados = [null, "ENTREGADO", "EN_ELABORACION", "LISTO_PARA_ENTREGAR"];
-    let n = 0;
-    for (const q of [1, 260, 6000, 12345]) for (const nWorks of [1, 2, 3, 5]) for (const estado of estados) for (const unit of units) {
-      const works: RawWorkRow[] = [];
-      const events: RawEventRow[] = [];
-      for (let i = 0; i < nWorks; i++) {
-        const id = `w${i}`;
-        works.push(row({ id, sector: sectors[i % sectors.length]!, plannedQuantity: String(Math.max(1, Math.floor(q / (i + 2)))), unit, pedidoQ: q, pedidoEstado: estado, operationalStatus: i % 2 ? "completo" : "en_curso" }));
-        events.push(ev(id, i === 0 ? "ITEM_ASSIGNED" : "RECEIVED_FROM_ELABORACION"));
-      }
-      const deliveries: RawDeliveryRow[] = estado === "ENTREGADO" ? [{ key: "d1", workItemId: "w0", at: "2026-10-10T10:00:00Z", quantity: q * 2, unit }] : [];
-      const o = build(works, events, deliveries);
-      expect(o.products).toHaveLength(1);
-      const x = o.products[0]!.quantities;
-      expect(x.requested).toBe(q);
-      expect(x.unit).toBe("un");
-      expect(x.delivered).toBeGreaterThanOrEqual(0);
-      expect(x.delivered).toBeLessThanOrEqual(q);
-      expect(x.pending).toBe(Math.max(0, q - x.delivered));
-      if (o.products[0]!.stage !== "ENTREGADO") expect(x.delivered).toBe(0);
-      n++;
-    }
-    expect(n).toBe(4 * 4 * 4 * 4);
+  // Pedido cerrado (ENTREGADO) con trabajo final de Envasado y entregas reales (líneas) al cliente.
+  const entregado = (op: string, q: number, dels: Array<Partial<RawDeliveryRow> & { quantity: number | null }>, estado = "ENTREGADO") => {
+    const env = row({ id: "v1", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", plannedQuantity: String(q), productionPedidoId: `P-${op}`, pedidoOp: op, pedidoQ: q, pedidoEstado: estado, pedidoEstadoAt: "2026-10-15T12:00:00Z" });
+    const elab = row({ id: "e1", sector: "ELABORACION", operationalStatus: "completo", plannedQuantity: "100", unit: "kg", productionPedidoId: `P-${op}`, pedidoOp: op, pedidoQ: q, pedidoEstado: estado });
+    const deliveries: RawDeliveryRow[] = dels.map((d, i) => ({ key: `line:${op}-${i}`, workItemId: "v1", at: `2026-10-1${i}T10:00:00Z`, unit: "un.", ...d }));
+    return build([elab, env], [ev("e1", "SENT_TO_ENVASADO"), ev("v1", "RECEIVED_FROM_ELABORACION")], deliveries);
+  };
+  const qs = (o: ReturnType<typeof build>) => o.products[0]!.quantities;
+
+  it("26492: solicitado 5.000, entregas 2.000+640 = 2.640; cerrado (ENTREGADO) => pendiente 0 (diferencia de producción, no entrega pendiente)", () => {
+    const o = entregado("26492", 5000, [{ quantity: 2000 }, { quantity: 640 }]);
+    expect(qs(o)).toMatchObject({ requested: 5000, delivered: 2640, pending: 0 });
+  });
+  it("26492: la entrada duplicada SIN cantidad no se muestra ni se cuenta (historial incluido)", () => {
+    const o = entregado("26492", 5000, [{ quantity: 2000 }, { quantity: 640 }, { quantity: null, key: "delivery:dup" }, { quantity: null, key: "delivery:dup2" }]);
+    expect(qs(o).delivered).toBe(2640);
+    expect(o.products[0]!.deliveries.map((d) => d.quantity).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([640, 2000]);
+    expect(o.deliveries).toHaveLength(2);
+  });
+  it("entregas históricas solo sin cantidad se conservan (una por instante)", () => {
+    const o = entregado("1", 100, [{ quantity: null, key: "delivery:a", at: "2026-10-10T10:00:00Z" }, { quantity: null, key: "delivery:b", at: "2026-10-10T10:00:00Z" }]);
+    expect(o.products[0]!.deliveries).toHaveLength(1);
+  });
+  it("26396: 3.000 solicitado, 2.905 entregado", () => {
+    expect(qs(entregado("26396", 3000, [{ quantity: 2905 }]))).toMatchObject({ requested: 3000, delivered: 2905, pending: 0 });
+  });
+  it("26295: 2.000 solicitado, 1.967 entregado", () => {
+    expect(qs(entregado("26295", 2000, [{ quantity: 1000 }, { quantity: 967 }]))).toMatchObject({ requested: 2000, delivered: 1967, pending: 0 });
+  });
+  it("26422: 6.000 entregado de 6.000, pendiente 0", () => {
+    expect(qs(entregado("26422", 6000, [{ quantity: 6000 }]))).toMatchObject({ requested: 6000, delivered: 6000, pending: 0 });
+  });
+  it("transferencias internas (trabajo de tránsito hacia Codificado) no cuentan como entregado", () => {
+    const env = row({ id: "v1", sector: "ENVASADO_MASIVO", operationalStatus: "completo", plannedQuantity: "5000", pedidoQ: 5000, pedidoEstado: "ENTREGADO" });
+    const cod = row({ id: "c1", sector: "CODIFICADO", operationalStatus: "entregado", plannedQuantity: "5000", pedidoQ: 5000, pedidoEstado: "ENTREGADO", parentWorkItemId: "v1", viaCodificado: true });
+    const dels: RawDeliveryRow[] = [{ key: "line:t", workItemId: "v1", at: "2026-10-09T10:00:00Z", quantity: 5000, unit: "un." }, { key: "line:f", workItemId: "c1", at: "2026-10-10T10:00:00Z", quantity: 4900, unit: "un." }];
+    const o = build([env, cod], [ev("v1", "RECEIVED_FROM_ELABORACION")], dels);
+    expect(o.products[0]!.quantities.delivered).toBe(4900);
+    expect(o.deliveries.map((d) => d.quantity)).toEqual([4900]);
+  });
+  it("sin ENTREGADO por Producción: entregado 0 y pendiente = solicitado (lo del sector es «disponible»)", () => {
+    const o = entregado("26500", 5000, [{ quantity: 2640 }], "LISTO_PARA_ENTREGAR");
+    expect(qs(o)).toMatchObject({ requested: 5000, delivered: 0, pending: 5000 });
   });
 
-  it("resolvePortalQuantities: entregado > solicitado no se muestra; pendiente nunca negativo", () => {
+  it("resolvePortalQuantities: pedido cerrado con merma => pendiente 0 y diferencia de producción; abierto => solicitado - entregado", () => {
     const fb = { unit: "kg", requested: 10, delivered: 0, pending: 10, available: 3, mixedUnits: true };
-    expect(resolvePortalQuantities({ pedidoQ: 100, clientDelivered: true, fallback: fb })).toMatchObject({ requested: 100, delivered: 100, pending: 0, available: 3, unit: "un", mixedUnits: false });
-    expect(resolvePortalQuantities({ pedidoQ: undefined, clientDelivered: false, fallback: fb })).toBe(fb);
+    expect(resolvePortalQuantities({ pedidoQ: 100, clientDelivered: true, deliveredQty: 90, fallback: fb })).toMatchObject({ requested: 100, delivered: 90, pending: 0, productionGap: 10, available: 3, unit: "un", mixedUnits: false });
+    expect(resolvePortalQuantities({ pedidoQ: 100, clientDelivered: true, deliveredQty: 130, fallback: fb })).toMatchObject({ delivered: 130, pending: 0, productionGap: 0 });
+    expect(resolvePortalQuantities({ pedidoQ: 100, clientDelivered: false, deliveredQty: 90, fallback: fb })).toMatchObject({ delivered: 0, pending: 100 });
+    expect(resolvePortalQuantities({ pedidoQ: undefined, clientDelivered: false, fallback: fb })).toMatchObject(fb);
   });
 });
