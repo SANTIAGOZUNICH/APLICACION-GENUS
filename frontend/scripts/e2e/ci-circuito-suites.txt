@@ -14,3 +14,4 @@ remitos-entregas-parciales
 codificado-entregas-parciales
 entrega-parcial-envasado
 circuito-invariantes
+portal-vinculo-silencio

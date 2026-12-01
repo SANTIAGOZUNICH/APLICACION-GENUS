@@ -51,6 +51,10 @@ function createFakeDb() {
   }
 
   const tx = {
+    // SQL crudo (entregas finales del cierre del pedido, `loadClosureWorks`): sin filas.
+    async execute() {
+      return { rows: [] as unknown[] };
+    },
     select() {
       let target = workItems;
       let cond: unknown = null;

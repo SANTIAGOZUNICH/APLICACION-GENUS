@@ -10,19 +10,13 @@
  *  - Nunca se entrega más que el saldo (no hay «stock negativo» por error de tipeo).
  *  - Tolerancia de 1e-6 para decimales (kg) al comparar contra el objetivo.
  */
-import { isIntegerUnit, parseArDecimal, parseArInteger } from "@/lib/utils/ar-number-parsing";
+import { isIntegerUnit } from "@/lib/utils/ar-number-parsing";
+import { parseQuantityByUnit, readByUnit, workTarget } from "@/lib/circuito/rules";
 
 export const DELIVERY_EPSILON = 1e-6;
 
-export function parseQuantity(
-  raw: string | number | null | undefined,
-  unit: string | null | undefined
-): number | null {
-  if (raw == null || raw === "") return null;
-  const parsed = isIntegerUnit(unit) ? parseArInteger(raw) : parseArDecimal(raw);
-  if (!parsed.ok || parsed.value == null || !Number.isFinite(parsed.value)) return null;
-  return parsed.value;
-}
+/** Cantidad según la unidad (regla única: `lib/circuito/rules`). */
+export const parseQuantity = parseQuantityByUnit;
 
 export interface DeliveryTargetInput {
   unit: string | null | undefined;
@@ -32,17 +26,12 @@ export interface DeliveryTargetInput {
   plannedQuantity?: string | null;
 }
 
-/** Cantidad total a entregar de un trabajo, o null si no es numérica (entrega sin seguimiento de saldo, comportamiento histórico). */
+/**
+ * Cantidad total a entregar de un trabajo, o null si no es numérica (entrega sin seguimiento de saldo, comportamiento histórico).
+ * Es la regla ÚNICA `workTarget` de `lib/circuito/rules` (la misma que usa el derivado del Portal), leyendo el texto por unidad.
+ */
 export function resolveDeliveryTarget(input: DeliveryTargetInput): number | null {
-  const num = (n: number | null | undefined) => (n != null && Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : null);
-  const deliverable = num(input.deliverableUnits);
-  if (deliverable != null) return deliverable;
-  // La cantidad SOLICITADA es solo una referencia: el «total declarado» suele arrancar igual a lo pedido (1.200) y las unidades realmente
-  // terminadas pueden ser más (1.235). Lo entregable es lo mayor entre ambos: nunca se recorta lo realizado a lo pedido.
-  const declared = num(input.packagingTotalUnits);
-  const finished = num(parseQuantity(input.finishedQty, input.unit));
-  if (declared != null || finished != null) return Math.max(declared ?? 0, finished ?? 0);
-  return num(parseQuantity(input.plannedQuantity, input.unit));
+  return workTarget(input, readByUnit);
 }
 
 export type DeliveryStepResult =
