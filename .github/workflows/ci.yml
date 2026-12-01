@@ -52,8 +52,10 @@ jobs:
           POSTGRES_USER: genus
           POSTGRES_PASSWORD: genus-ci-descartable
           POSTGRES_DB: postgres
-          # Como los runners locales (trust): el proxy WebSocket del driver Neon no negocia SCRAM («invalid SASL authentication mechanism»).
-          POSTGRES_HOST_AUTH_METHOD: trust
+          # Como los runners locales (`initdb --auth=password`): el driver Neon manda la contraseña en claro de forma anticipada (pipelining);
+          # con SCRAM falla («invalid SASL authentication mechanism») y con trust también («invalid frontend message type 112»).
+          POSTGRES_HOST_AUTH_METHOD: password
+          POSTGRES_INITDB_ARGS: --auth-host=password
         ports:
           - 5432:5432
         options: >-
