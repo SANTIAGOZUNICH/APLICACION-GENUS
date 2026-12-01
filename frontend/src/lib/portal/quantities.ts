@@ -10,6 +10,10 @@
  *    entregado nunca supera solicitado).
  *  - PENDIENTE = solicitado − entregado al cliente (nunca negativo).
  *  - «Disponible» (lo que el último sector ya entregó y espera retiro) es un dato aparte del estado #278: no se toca acá.
+ * LÍMITE DOCUMENTADO (entregas parciales al cliente): no existe registro fiable de entrega parcial AL CLIENTE vinculado por id al
+ *    pedido. `deposito_despachos` (despachos de Depósito) solo se vincula por texto (`pedido_op`, cliente, producto), sin id de pedido ni
+ *    renglón; `work_item_deliveries` son entregas entre sectores y las confirmaciones del Portal confirman esas mismas entregas internas.
+ *    Contarlos sería inventar cantidades o duplicar. Por eso ENTREGADO es 0 hasta que el pedido pasa a ENTREGADO.
  * Sin cantidad de pedido conocida (histórico sin Q) se conserva la derivación anterior por trabajos.
  */
 export type PortalQuantities = {
