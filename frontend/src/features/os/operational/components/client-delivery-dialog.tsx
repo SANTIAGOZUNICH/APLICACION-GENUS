@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { OrdersClientSession } from "@/lib/orders/orders-client";
-import { fetchClientDeliveriesApi, registerClientDeliveryApi, voidClientDeliveryApi, type PedidoClientDelivery, type PedidoQuantitiesView } from "@/lib/production-pedidos/client";
+import { fetchClientDeliveriesApi, registerClientDeliveryApi, registerProductionAdjustmentApi, reopenPedidoApi, voidClientDeliveryApi, voidProductionAdjustmentApi, type PedidoClientDelivery, type PedidoProductionAdjustment, type PedidoQuantitiesView } from "@/lib/production-pedidos/client";
 
 const fmt = (n: number | null | undefined) => (n == null ? "—" : new Intl.NumberFormat("es-AR", { maximumFractionDigits: 2 }).format(n));
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date());
@@ -12,6 +12,12 @@ const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argent
 export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChanged }: { session: OrdersClientSession; pedidoId: string; title: string; onClose: () => void; onChanged?: () => void }) {
   const [items, setItems] = useState<PedidoClientDelivery[]>([]);
   const [q, setQ] = useState<PedidoQuantitiesView>(null);
+  const [adjs, setAdjs] = useState<PedidoProductionAdjustment[]>([]);
+  const [closed, setClosed] = useState(false);
+  const [reason, setReason] = useState("");
+  const [adjQty, setAdjQty] = useState("");
+  const [over, setOver] = useState(false);
+  const adjKey = useRef<string>(typeof crypto !== "undefined" ? crypto.randomUUID() : String(Math.random()));
   const [qty, setQty] = useState("");
   const [date, setDate] = useState(today());
   const [note, setNote] = useState("");
@@ -23,6 +29,8 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
       const r = await fetchClientDeliveriesApi(session, pedidoId);
       setItems(r.items);
       setQ(r.quantities);
+      setAdjs(r.adjustments);
+      setClosed(r.closed);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Error");
     }
@@ -56,6 +64,35 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
       setErr(e instanceof Error ? e.message : "Error");
     }
   };
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+      await load();
+      onChanged?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reopen = () => run(async () => {
+    if (!window.confirm("Reabrir el pedido: deja de estar cerrado como ENTREGADO y su estado se calcula desde la evidencia. Las entregas ya hechas se reconocen como históricas. ¿Continuar?")) return;
+    await reopenPedidoApi(session, pedidoId, reason);
+    setReason("");
+  });
+  const adjust = () => run(async () => {
+    await registerProductionAdjustmentApi(session, pedidoId, { quantity: Number(adjQty.replace(",", ".")), reason, allowOverRequested: over, idempotencyKey: adjKey.current });
+    adjKey.current = crypto.randomUUID();
+    setAdjQty("");
+    setReason("");
+    setOver(false);
+  });
+  const voidAdj = (id: string) => {
+    const why = window.prompt("Motivo de la anulación");
+    if (why?.trim()) void run(() => voidProductionAdjustmentApi(session, pedidoId, id, why));
+  };
   const live = items.filter((i) => !i.voidedAt);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--os-navy)]/50 p-3" data-testid="client-delivery-dialog">
@@ -68,11 +105,11 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
           </p>
         ) : null}
         <ul className="max-h-40 space-y-1 overflow-auto text-sm">
-          {live.length === 0 ? <li className="text-[var(--os-text-muted)]">Todavía no hay entregas registradas.</li> : null}
+          {live.length === 0 ? <li className="text-[var(--os-text-muted)]">Todavía no hay entregas al cliente.</li> : null}
           {live.map((i) => (
             <li key={i.id} className="flex items-center justify-between gap-2" data-testid="client-delivery-row">
-              <span>{fmt(i.quantity)} · {new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(i.deliveredAt))}{i.note ? ` · ${i.note}` : ""}</span>
-              <button type="button" className="text-xs underline text-amber-300" onClick={() => void voidIt(i.id)}>Anular</button>
+              <span>{fmt(i.quantity)} · {new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(i.deliveredAt))}{i.origin === "historico" ? " · histórica" : ""}{i.note && i.origin !== "historico" ? ` · ${i.note}` : ""}</span>
+              {i.derived ? null : <button type="button" className="text-xs underline text-amber-300" onClick={() => void voidIt(i.id)}>Anular</button>}
             </li>
           ))}
         </ul>
@@ -81,6 +118,24 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
           <label className="text-xs">Fecha de entrega<input data-testid="client-delivery-date" type="date" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></label>
         </div>
         <label className="block text-xs">Nota (opcional)<input className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={note} onChange={(e) => setNote(e.target.value)} /></label>
+        <details className="rounded border border-[var(--os-border)] p-2 text-xs" data-testid="regularize-section" open={closed}>
+          <summary className="cursor-pointer font-medium">Regularizar pedido (reabrir / unidades fabricadas listas para retirar)</summary>
+          <div className="mt-2 space-y-2">
+            {closed ? <p className="text-amber-300">El pedido figura cerrado como ENTREGADO. Si se cerró por error, reabrilo; si hubo merma legítima, no lo reabras.</p> : null}
+            <label className="block">Motivo (obligatorio)<input data-testid="regularize-reason" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+            {closed ? <Button type="button" variant="secondary" data-testid="regularize-reopen" disabled={busy || !reason.trim()} onClick={() => void reopen()}>Reabrir pedido</Button> : (
+              <div className="space-y-2">
+                <label className="block">Unidades fabricadas listas para retirar que el sistema no registró<input data-testid="regularize-qty" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" inputMode="decimal" value={adjQty} onChange={(e) => setAdjQty(e.target.value)} /></label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={over} onChange={(e) => setOver(e.target.checked)} />Superar lo solicitado (excepcional, con motivo)</label>
+                <p className="text-[var(--os-text-muted)]">No es una entrega al cliente: suma a lo fabricado y queda disponible para retirar.</p>
+                <Button type="button" data-testid="regularize-save" disabled={busy || !adjQty.trim() || !reason.trim()} onClick={() => void adjust()}>Regularizar producción</Button>
+              </div>
+            )}
+            {adjs.filter((a) => !a.voidedAt).map((a) => (
+              <p key={a.id} className="flex items-center justify-between gap-2" data-testid="regularize-row"><span>+{fmt(a.quantity)} fabricadas · {new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(a.adjustedAt))} · {a.reason}</span><button type="button" className="underline text-amber-300" onClick={() => voidAdj(a.id)}>Anular</button></p>
+            ))}
+          </div>
+        </details>
         {err ? <p className="text-sm text-red-400" role="alert">{err}</p> : null}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>Cerrar</Button>

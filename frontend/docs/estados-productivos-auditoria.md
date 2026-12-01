@@ -200,3 +200,43 @@ Equivalente por SQL (solo si hace falta; reemplazar el id del pedido y el usuari
 
 **Notificaciones.** Sin cambios de motor: «LISTO» sale en la transición real del último sector; «ENTREGADO» cuando el estado pasa a ENTREGADO (una vez; el estado ya notificado nunca baja ni reenvía). Una entrega parcial no reenvía «listo» ni marca ENTREGADO, y no genera el aviso interno «Registramos una entrega»
 (solo productos ya Entregados). Recargar/desplegar no emite nada. Sin la migración 0102 aplicada, la lectura ignora las entregas al cliente (no rompe).
+
+## 11. Reabrir pedidos cerrados por error, entregas históricas y regularización de producción (migración 0103)
+
+**Causa en el 26492.** Pedido cerrado a mano como ENTREGADO con finalizado productivo registrado de 2.640 sobre 5.000 solicitadas. En un pedido cerrado, `entregado = max(registradas, finalizado)` toma el finalizado del último sector como «entregado»
+y disponible/pendiente se anulan por «cerrado» (Solicitado 5.000 · Entregado 2.640 · Disponible 0 · Pendiente 0). El formulario decía «no hay entregas» porque no existían filas en `production_pedido_client_deliveries`.
+Las 2.360 restantes estaban fabricadas pero el sistema nunca lo registró.
+
+**Diseño (fuente única `quantities.ts` + `resolveProductGroup`).**
+- **Reabrir pedido** (`POST /api/v1/production-pedidos/{id}/regularize` `{action:"reopen",reason}`; PRODUCCION/ADMINISTRACION/DIRECCION/superadmin; motivo obligatorio). Serializado por pedido (`for update`) e idempotente: si el pedido ya no está ENTREGADO no hace nada.
+  Reconoce las entregas finales del último sector como entregas al cliente **históricas** (`origin='historico'`, fecha y cantidad originales, `source_key` único por registro de origen: nunca doble conteo, reabrir dos veces no duplica; si ya había entregas registradas solo completa hasta lo producido).
+  Deja `production_pedidos.estado` en el estado DERIVADO de la evidencia (no inventa estados; el cierre manual deja de mandar). Auditoría en `production_pedido_status_events` (`PEDIDO_REABIERTO`). No toca stock, `q`, entregas entre sectores ni fechas. **Cerrado con merma legítima = no se reabre** (acción explícita; nunca automática).
+- **Regularizar producción** (`{action:"adjust",quantity,reason,adjustedAt?,allowOverRequested?,idempotencyKey}`; tabla `production_pedido_production_adjustments`). Suma al finalizado productivo; **no es entrega al cliente** (no cuenta como entregada). Motivo obligatorio, idempotente por clave, anulable (`DELETE`, anulación lógica con motivo; eventos `PRODUCCION_REGULARIZADA` / `REGULARIZACION_ANULADA`).
+  **Tope:** finalizado + regularizaciones vigentes ≤ solicitado; superarlo exige marcar «Superar lo solicitado» (con motivo). Con el pedido cerrado hay que reabrir antes.
+- La validación «no entregar más que lo disponible» NO cambia: se corrigió la fuente (finalizado = último sector + regularizaciones).
+- **Historial unificado:** una sola lista (históricas + nuevas) en el formulario, en GENUS OS y en el Portal. Un pedido cerrado que aún no se reabrió muestra sus entregas históricas derivadas (solo lectura).
+- **Avisos:** reabrir/regularizar no dispara detección (la ruta no usa `withPortalPush`) y el estado ya notificado nunca baja ni se reenvía: no sale «listo» retroactivo; «entregado» sale una sola vez, salvo que el sistema ya lo hubiera avisado al cerrar (entonces no se repite). Criterio: silencioso.
+
+**Procedimiento para regularizar el 26492 (y otros) en GENUS OS.** Producción → Pedidos → fila del pedido → «Entrega al cliente» → sección «Regularizar pedido».
+1. Pedido figura cerrado: escribir el motivo («cerrado por error: quedan 2.360 listas para retirar») → «Reabrir pedido». Queda 5.000 / 2.640 / 0 / pendiente 2.360 (la entrega histórica del 30/11 aparece en el historial).
+2. Cantidad 2360 + motivo → «Regularizar producción»: 5.000 / 2.640 / 2.360 / 0, LISTO PARA ENTREGAR (Portal web y app idénticos).
+3. Cuando el cliente retira: «Registrar entrega» 2.360 con su fecha → ENTREGADO (entregado 5.000).
+
+**SQL de solo lectura: pedidos ENTREGADO cuyo finalizado productivo < solicitado (a revisar por Producción).**
+```sql
+select p.id, p.op, p.cliente, p.producto, p.q as solicitado,
+       coalesce(f.finalizado, 0) as finalizado_productivo, p.q - coalesce(f.finalizado, 0) as diferencia
+  from production_pedidos p
+  left join lateral (
+    select sum(l.quantity) as finalizado
+      from work_items w
+      join work_item_delivery_lines l on l.work_item_id = w.id and l.status = 'ACTIVA'
+     where w.production_pedido_id = p.id and w.deleted_at is null
+       and w.sector::text not in ('ELABORACION') and not exists (select 1 from work_items c where c.parent_work_item_id = w.id and c.deleted_at is null)
+  ) f on true
+ where p.deleted_at is null and upper(p.estado) = 'ENTREGADO' and p.q is not null and coalesce(f.finalizado, 0) < p.q
+ order by diferencia desc;
+```
+Cada caso: si hubo merma legítima se deja cerrado; si quedan unidades fabricadas listas, reabrir y regularizar. Es una aproximación (no excluye entregas duplicadas ni reproceso): confirmar en el formulario, que usa la misma función que el Portal.
+
+**Pruebas:** `quantities.test.ts` (flujo 26492, históricas sin duplicar, tope, merma), `estados-productivos.db.integration.test.ts` (reabrir idempotente y concurrente, regularización, anulación, historial unificado, sin avisos, sin tocar stock/q).
