@@ -405,6 +405,88 @@ export async function meStockByCodigoDb(codigo: string): Promise<number> {
 }
 
 
+export const MIN_RECUPERAR_MOTIVO = 5;
+export type MeRecoverResult = {
+  /** true = el ingreso ya estaba vigente (doble clic / otra sesión): no se hizo nada y el stock no cambió. */
+  replayed: boolean;
+  row: MeIngresoRow;
+  /** Stock calculado del código DESPUÉS de recuperar (ingresos vigentes − salidas + ajustes). */
+  stock: number;
+  /** Estado del ingreso en el mapa de Ubicaciones: UBICADO = la cantidad sigue en el mapa; RETIRADO = se retiró al anularlo (hay que volver a ubicarla); null = nunca se ubicó. */
+  ubicacion: "UBICADO" | "RETIRADO" | null;
+};
+
+/**
+ * RECUPERAR un ingreso ME anulado (reactivarlo): transaccional, idempotente, con auditoría (quién / cuándo / motivo).
+ * El stock ME es CALCULADO (Σ ingresos no anulados − salidas + ajustes): anular lo saca de la suma y recuperar lo vuelve a sumar
+ * UNA sola vez; un segundo intento (doble clic, otra sesión) encuentra el ingreso ya vigente y no hace nada. Se rechaza si volver a
+ * sumarlo duplicaría otro ingreso vigente (mismo remito, código, cantidad y fecha). El mapa de Ubicaciones NO se toca (su retiro
+ * fue una acción explícita): se informa el estado para que Depósito lo vuelva a ubicar si hace falta.
+ */
+async function recoverMeIngresoImpl(actor: InventoryActor, input: { id: string; reason: string }): Promise<MeRecoverResult> {
+  assertWrite(actor, "me_ingresos");
+  const id = String(input.id ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new InventoryValidationError("Ingreso inválido.");
+  const motivo = String(input.reason ?? "").trim();
+  if (motivo.length < MIN_RECUPERAR_MOTIVO) throw new InventoryValidationError(`Indicá el motivo de la recuperación (mín. ${MIN_RECUPERAR_MOTIVO} caracteres).`);
+  return getDb().transaction(async (tx) => {
+    const [found] = await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos).where(eq(invMeIngresos.id, id)).for("update");
+    if (!found) throw new InventoryNotFoundError("Ingreso ME no encontrado.");
+    const before = found.payload as MeIngresoRow;
+    const codigo = normalizeMeCodigo(before.codigo);
+    await lockCodigos(tx, [codigo]);
+    const placement = async (): Promise<MeRecoverResult["ubicacion"]> => {
+      const r = await tx.execute(sql`select status from deposito_ingreso_ubicacion where ingreso_id = ${id} limit 1`).catch(() => null);
+      const st = (r?.rows?.[0] as { status?: string } | undefined)?.status;
+      return st === "UBICADO" || st === "RETIRADO" ? st : null;
+    };
+    if (!before.anulado) {
+      const data = await loadLedgerInputs(tx);
+      return { replayed: true, row: before, stock: codigo ? stockOf(codigo, data).stock : 0, ubicacion: await placement() };
+    }
+    const all = (await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos)).map((r) => r.payload as MeIngresoRow);
+    const dup = before.remitoNro?.trim() && all.find((r) => r.id !== id && !r.anulado && r.remitoNro.trim().toUpperCase() === before.remitoNro.trim().toUpperCase() && normalizeMeCodigo(r.codigo) === codigo && (r.total ?? null) === (before.total ?? null) && r.fecha === before.fecha);
+    if (dup) throw new InventoryValidationError(`No se puede recuperar: duplicaría el ingreso vigente ${dup.ingresoNro} (mismo remito, código, cantidad y fecha). Anulá o corregí ese ingreso primero.`);
+    const now = new Date().toISOString();
+    const next: MeIngresoRow = {
+      ...before,
+      codigo: before.codigo,
+      anulado: false,
+      anuladoAt: null,
+      anuladoReason: null,
+      recoveredAt: now,
+      recoveredBy: actor.email,
+      recoveredReason: motivo,
+      updatedBy: actor.email,
+      updatedAt: nextVersion(before.updatedAt),
+    };
+    if (codigo && !next.materialId) next.materialId = await ensureMaterialForCodigo(tx, codigo, { descripcion: next.descripcionInsumo, cliente: next.cliente, ubicacion: next.ubicacion }, actor);
+    const res = await tx.update(invMeIngresos).set({ payload: next, updatedAt: new Date() }).where(and(eq(invMeIngresos.id, id), sql`${invMeIngresos.payload}->>'updatedAt' = ${before.updatedAt}`)).returning({ id: invMeIngresos.id });
+    if (res.length === 0) throw new MeSheetConflictError("Otro usuario modificó este ingreso mientras lo recuperabas. Recargá y revisá.");
+    // El pedido y el snapshot de DIFERENCIA se resuelven de nuevo (un anulado no cuenta; al volver, sí).
+    await reprocessIngreso(tx, actor, id, { resetSnapshot: true });
+    const data = await loadLedgerInputs(tx);
+    const stock = codigo ? stockOf(codigo, data).stock : 0;
+    // Cache del saldo en el material (el valor de verdad es el cálculo).
+    if (next.materialId) {
+      const [mat] = await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, next.materialId)).for("update");
+      if (mat) await tx.update(invMeMaterials).set({ payload: { ...(mat.payload as MeMaterial), stockActual: stock }, updatedAt: new Date() }).where(eq(invMeMaterials.id, next.materialId));
+    }
+    const a = auditRow(actor, "me_ingresos", id, "recover", { anulado: true, anuladoAt: before.anuladoAt ?? null, anuladoReason: before.anuladoReason ?? null }, { anulado: false, stockCodigo: codigo, stock }, motivo);
+    await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    const [fresh] = await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos).where(eq(invMeIngresos.id, id));
+    return { replayed: false, row: (fresh?.payload as MeIngresoRow) ?? next, stock, ubicacion: await placement() };
+  });
+}
+
+export async function recoverMeIngresoDb(...args: Parameters<typeof recoverMeIngresoImpl>): ReturnType<typeof recoverMeIngresoImpl> {
+  try {
+    return await recoverMeIngresoImpl(...args);
+  } finally {
+    triggerMeControlSync();
+  }
+}
+
 export async function patchMeSheetCells(...args: Parameters<typeof patchMeSheetCellsImpl>): ReturnType<typeof patchMeSheetCellsImpl> {
   try {
     return await patchMeSheetCellsImpl(...args);

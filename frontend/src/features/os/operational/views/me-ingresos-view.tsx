@@ -3,9 +3,10 @@
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SyncStatus, listSignature, useAutoSync } from "../lib/use-auto-sync";
-import { ClipboardPaste, History, Pencil, Plus, Trash2 } from "lucide-react";
+import { ClipboardPaste, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { MeHistoryDialog } from "@/features/os/operational/components/me-history-dialog";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
+import { isPermanentHttpStatus } from "@/features/os/operational/hooks/sheet-commit-result";
 import { Button } from "@/components/ui/button";
 import { TwinShell } from "@/features/os/shell/twin-shell";
 import { LifecycleConfirmDialog } from "@/features/os/operational/components/lifecycle-confirm-dialog";
@@ -31,6 +32,7 @@ import { IngresoUbicacionSelect } from "@/features/os/operational/components/ubi
 import { opIngresoMe } from "@/lib/ubicaciones/client";
 import { IngresoRemitoFotosButton, useIngresoAdjuntoCounts } from "@/features/os/operational/components/ingreso-remito-fotos";
 import { canManageAdjuntos, canViewAdjuntos } from "@/lib/inventory/ingreso-adjuntos-rules";
+import { RecoverIngresoDialog } from "@/features/os/operational/components/recover-ingreso-dialog";
 import { IngresoConRemitoButtons } from "@/features/os/operational/components/ingreso-con-remito";
 import { usePreviewSession, usePreviewContext } from "@/features/os/session/preview-context";
 import { SortSelect } from "@/features/os/operational/components/sort-select";
@@ -121,6 +123,7 @@ export function MeIngresosView() {
   const [form, setForm] = useState<FormState | null>(null);
   const [ubicacionId, setUbicacionId] = useState("");
   const [pendingDelete, setPendingDelete] = useState<{ id: string; label: string } | null>(null);
+  const [pendingRecover, setPendingRecover] = useState<{ id: string; label: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   // Historial permanente: por defecto se ven TODOS los ingresos, también los anulados (marcados). Nada se oculta solo.
   const [showAnulados, setShowAnulados] = useState(true);
@@ -130,10 +133,12 @@ export function MeIngresosView() {
   const markSyncedRef = useRef<() => void>(() => undefined);
   const reload = useCallback(async () => {
     const res = await fetchInventory<MeIngresoRow>("me_ingresos", { includeAnulado: true });
-    lastSig.current = listSignature(res.data);
-    setRows(res.data);
     setPersistence(res.persistence);
     setBanner(res.message ?? null);
+    // Sin conexión con la base el servidor responde vacío: eso NO es «no hay ingresos». Se conserva lo que ya se ve.
+    if (!res.persistence) return;
+    lastSig.current = listSignature(res.data);
+    setRows(res.data);
     void dif.reload();
     markSyncedRef.current();
   }, []);
@@ -195,7 +200,7 @@ export function MeIngresosView() {
                 await reload();
                 return { ok: true, message: "Ingreso registrado: ya suma al stock del material." };
               } catch (e) {
-                return { ok: false, message: e instanceof InventoryClientError ? e.message : "No se pudo registrar el ingreso." };
+                return { ok: false, message: e instanceof InventoryClientError ? e.message : "No se pudo registrar el ingreso.", permanent: e instanceof InventoryClientError && isPermanentHttpStatus(e.status) };
               }
             },
           }
@@ -278,7 +283,7 @@ export function MeIngresosView() {
       hideOnMobile: ME_INGRESO_PRIMARY.has(label) ? false : ("xl" as const),
       render: (row) => displayCell(row[key]),
       text: (row) => (row[key] == null ? "" : String(row[key])),
-      cellClassName: (row: MeIngresoRow) => (row.anulado ? "line-through opacity-60" : undefined),
+      cellClassName: (row: MeIngresoRow) => (row.anulado ? "genus-cell-anulado" : undefined),
       // Planilla editable (Depósito): todas las columnas se corrigen en la celda (TOTAL corrige la cantidad por bulto).
       edit: sheet.edit(label),
       readOnlyReason: readOnlyReason("me_ingresos", label),
@@ -304,7 +309,7 @@ export function MeIngresosView() {
     hideOnMobile: "xl" as const,
     text: (row: MeIngresoRow) => row.unidad ?? "",
     render: (row: MeIngresoRow) => (row.unidad ? row.unidad : "—"),
-    cellClassName: (row: MeIngresoRow) => (row.anulado ? "line-through opacity-60" : undefined),
+    cellClassName: (row: MeIngresoRow) => (row.anulado ? "genus-cell-anulado" : undefined),
   } as OperationalTableColumn<MeIngresoRow>);
   const fmtWhen = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("es-AR") : "");
   columns.push(
@@ -329,7 +334,7 @@ export function MeIngresosView() {
       hideOnMobile: "xl" as const,
       text: (row: MeIngresoRow) => row.createdBy ?? "",
       render: (row: MeIngresoRow) => (row.createdBy ? row.createdBy.split("@")[0] : "—"),
-      cellClassName: (row: MeIngresoRow) => (row.anulado ? "line-through opacity-60" : undefined),
+      cellClassName: (row: MeIngresoRow) => (row.anulado ? "genus-cell-anulado" : undefined),
     } as OperationalTableColumn<MeIngresoRow>
   );
 
@@ -448,7 +453,7 @@ export function MeIngresosView() {
         />
         <label className="inline-flex items-center gap-2 text-sm">
           <input type="checkbox" checked={showAnulados} onChange={(e) => setShowAnulados(e.target.checked)} data-testid="me-ingresos-show-anulados" />
-          Mostrar anulados{rows.some((r) => r.anulado) ? ` (${rows.filter((r) => r.anulado).length})` : ""}
+          Ver anulados{rows.some((r) => r.anulado) ? ` (${rows.filter((r) => r.anulado).length})` : ""}
         </label>
       </div>
 
@@ -479,6 +484,18 @@ export function MeIngresosView() {
                   header: "",
                   render: (row: MeIngresoRow) => (
                     <div className="flex flex-wrap gap-1">
+                      {row.anulado && (
+                        <button
+                          type="button"
+                          aria-label="Recuperar ingreso"
+                          title="Recuperar ingreso: vuelve a estar vigente y a sumar al stock (queda en la auditoría)"
+                          className="inline-flex h-8 items-center gap-1 rounded border border-[var(--os-teal)] px-2 text-xs font-semibold text-[var(--os-teal)]"
+                          onClick={() => setPendingRecover({ id: row.id, label: `Ingreso ${row.ingresoNro || "s/n"} · ${row.codigo || "sin código"}` })}
+                          data-testid="me-ingreso-recuperar"
+                        >
+                          <RotateCcw className="size-3.5" /> Recuperar ingreso
+                        </button>
+                      )}
                       {!row.anulado && (
                         <>
                       <MePedidoPicker ingresoId={row.id} row={dif.data.ingresos[row.id]} onChanged={() => void dif.reload()} />
@@ -696,6 +713,21 @@ export function MeIngresosView() {
             );
           }
           await reload();
+        }}
+      />
+      <RecoverIngresoDialog
+        target={pendingRecover}
+        stockNote="El ingreso vuelve a estar vigente y su cantidad se suma de nuevo al stock del código (una sola vez). Después se puede corregir normalmente."
+        onClose={() => setPendingRecover(null)}
+        onConfirm={async (id, reason) => {
+          const res = await mutateInventory<{ replayed: boolean; ubicacion: "UBICADO" | "RETIRADO" | null; stock: number }>({ action: "recover", resource: "me_ingresos", id, reason });
+          await reload();
+          const d = res.data;
+          showToast(
+            d.replayed
+              ? "Ese ingreso ya estaba vigente: no se sumó de nuevo."
+              : `Ingreso recuperado. Stock del código: ${d.stock.toLocaleString("es-AR")}.${d.ubicacion === "RETIRADO" ? " Su cantidad se había retirado del mapa: ubicala de nuevo desde Ubicaciones." : ""}`
+          );
         }}
       />
       <MeHistoryDialog target={historyFor} onClose={() => setHistoryFor(null)} />

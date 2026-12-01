@@ -8,7 +8,8 @@ import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { MP_TRACE_FIELDS, ingresoTraceNote, originalIngresoByLot, stockTraceNote, type MpTraceField } from "@/features/os/operational/lib/mp-trazabilidad";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SyncStatus, listSignature, useAutoSync } from "../lib/use-auto-sync";
-import { ClipboardPaste, Pencil, Plus, Trash2 } from "lucide-react";
+import { ClipboardPaste, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { RecoverIngresoDialog } from "@/features/os/operational/components/recover-ingreso-dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { LifecycleConfirmDialog } from "../components/lifecycle-confirm-dialog";
@@ -271,6 +272,9 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
   const [ajusteOpen, setAjusteOpen] = useState(false);
   const [ledgerKey, setLedgerKey] = useState(0);
   const [search, setSearch] = useState("");
+  // Ingresos anulados: conservan el historial. Por defecto no ocupan la hoja, pero el contador de «Ver anulados» los hace visibles (nunca parecen perdidos).
+  const [showAnulados, setShowAnulados] = useState(false);
+  const [pendingRecover, setPendingRecover] = useState<{ id: string; label: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [stock, setStock] = useState<MpStockRow[]>([]);
   const [ingresos, setIngresos] = useState<MpIngresoRow[]>([]);
@@ -301,13 +305,16 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
       fetchInventory<MpControlRow>("mp_control"),
       fetchInventory<MpCompraRow>("mp_compras"),
     ]);
-    setStock(s.data);
-    ingresosSig.current = listSignature(i.data);
-    setIngresos(i.data);
-    setControl(c.data);
-    setCompras(p.data);
     setPersistence(s.persistence);
     setBanner(s.message ?? null);
+    // Sin conexión con la base el servidor responde vacío: no se reemplaza lo que ya se ve por «nada».
+    if (s.persistence && i.persistence && c.persistence && p.persistence) {
+      setStock(s.data);
+      ingresosSig.current = listSignature(i.data);
+      setIngresos(i.data);
+      setControl(c.data);
+      setCompras(p.data);
+    }
     markSyncedRef.current();
 
     // Probe schema 0005 via ledger (vacío / schemaPending)
@@ -378,6 +385,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
         const status = r.status ?? "BORRADOR";
         const statusVisible =
           status !== "ANULADO" ||
+          showAnulados ||
           q.includes("anulado") ||
           q === status.toLowerCase();
         if (!statusVisible) return false;
@@ -404,7 +412,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
           [r.materiaPrima, r.proveedor, r.estado, r.produccionesAfecta].join(" ").toLowerCase().includes(q))
     );
     return applySort(filteredCompras, MP_COMPRA_SORT_OPTIONS, compraSort);
-  }, [tab, stock, ingresos, control, compras, search, stockSort, ingresoSort, compraSort]);
+  }, [tab, stock, ingresos, control, compras, search, stockSort, ingresoSort, compraSort, showAnulados]);
 
   // Hoja única: todas las filas (la planilla las virtualiza; la lista clásica las carga de a tandas al bajar).
   const pageRows = rows;
@@ -938,6 +946,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
         header: short,
         headerTitle: label,
         hideOnMobile: collapse === false ? false : collapse,
+        cellClassName: (r: MpIngresoRow) => (r.status === "ANULADO" ? "genus-cell-anulado" : undefined),
         // El código vaciado en un ingreso se muestra VACÍO: la identidad interna INT-MP-… es solo la clave del libro mayor.
         ...(label === "CÓDIGO" ? { text: (r: MpIngresoRow) => (r.codigoPendiente || isMpInternalCodigo(r.codigo) ? "" : displayCell(r.codigo)) } : {}),
         render: (r: MpIngresoRow) => {
@@ -995,6 +1004,18 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
               >
                 Confirmar
               </Button>
+            ) : null}
+            {canWrite && r.status === "ANULADO" ? (
+              <button
+                type="button"
+                title="Recuperar ingreso: vuelve a estar vigente y se reaplica su stock (queda en la auditoría)"
+                aria-label="Recuperar ingreso"
+                className="inline-flex h-8 items-center gap-1 rounded border border-[var(--os-teal)] px-2 text-xs font-semibold text-[var(--os-teal)]"
+                onClick={() => setPendingRecover({ id: r.id, label: `Ingreso ${r.ingresoNro || "s/n"} · ${r.codigo || "sin código"}` })}
+                data-testid="mp-ingreso-recuperar"
+              >
+                <RotateCcw className="size-3.5" /> Recuperar ingreso
+              </button>
             ) : null}
             {canWrite && r.status !== "ANULADO" ? (
               <>
@@ -1287,6 +1308,12 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
             options={MP_INGRESO_SORT_OPTIONS}
             testId="mp-ingresos-sort"
           />
+        ) : null}
+        {tab === "Ingresos MP" ? (
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={showAnulados} onChange={(e) => setShowAnulados(e.target.checked)} data-testid="mp-ingresos-show-anulados" />
+            Ver anulados{ingresos.some((r) => r.status === "ANULADO") ? ` (${ingresos.filter((r) => r.status === "ANULADO").length})` : ""}
+          </label>
         ) : null}
         {tab === "Compras MP" ? (
           <SortSelect
@@ -1629,6 +1656,17 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
           });
           setFormOpen(true);
           setIngresoPrefill(null);
+        }}
+      />
+
+      <RecoverIngresoDialog
+        target={pendingRecover}
+        stockNote="El ingreso vuelve a estar vigente. Si estaba confirmado, su cantidad se vuelve a sumar al lote y al libro mayor (una sola vez). Después se puede corregir normalmente."
+        onClose={() => setPendingRecover(null)}
+        onConfirm={async (id, reason) => {
+          await mutateInventory({ action: "recover", resource: "mp_ingresos", id, reason });
+          await reload();
+          showToast("Ingreso recuperado: vuelve a estar vigente.");
         }}
       />
 

@@ -126,10 +126,12 @@ export function MeSalidasView() {
       fetchInventory<MeSalidaRow>("me_salidas"),
       fetchInventory<MeMaterial>("me_stock"),
     ]);
-    setRows(salidas.data);
-    setMaterials(stock.data);
     setPersistence(salidas.persistence);
     setBanner(salidas.message ?? null);
+    // Sin conexión con la base el servidor responde vacío: no se reemplaza lo que ya se ve por «nada».
+    if (!salidas.persistence || !stock.persistence) return;
+    setRows(salidas.data);
+    setMaterials(stock.data);
   }, []);
   const [historyFor, setHistoryFor] = useState<{ id: string; label: string } | null>(null);
   const sheet = useMeSheetEditing<MeSalidaRow>("me_salidas", sectorId, canWrite, ME_SALIDA_SHEET_FIELD_OF, reload);

@@ -158,6 +158,9 @@ export function normalizeMpIngresoPayload(raw: unknown): MpIngresoRow {
     stockImpacted: Boolean(r.stockImpacted),
     stockMessage: r.stockMessage,
     ...(r.confirmadoPrevio ? { confirmadoPrevio: true } : {}),
+    // Anulación / recuperación: marcas que NO se pueden perder al releer (un normalizador que las descarta las borra en la próxima escritura).
+    ...(r.anuladoDeConfirmado ? { anuladoDeConfirmado: true } : {}),
+    ...(r.recoveredAt ? { recoveredAt: r.recoveredAt, recoveredBy: r.recoveredBy ?? null, recoveredReason: r.recoveredReason ?? null } : {}),
     createdBy: r.createdBy ?? "",
     updatedBy: r.updatedBy ?? "",
     createdAt: r.createdAt ?? "",

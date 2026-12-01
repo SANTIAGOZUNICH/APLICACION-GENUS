@@ -12,6 +12,7 @@ import { parseFlexibleDate } from "@/features/os/operational/lib/delivery-date";
 import { parseNonNegativeNumber } from "@/features/os/operational/lib/clipboard-import";
 import type { SectorId } from "@/types/operational/sector";
 import { canWriteInventory } from "./rbac";
+import { ANULADO_PROTECTION } from "./anulado-protection";
 
 export type MpSheetResource = "mp_ingresos" | "mp_compras";
 
@@ -91,7 +92,7 @@ export function mpSheetProtection(
   if (!isSuperadmin && !canWriteInventory(sector as SectorId, resource)) {
     return "Solo Materia Prima edita esta planilla.";
   }
-  if (resource === "mp_ingresos" && row.status === "ANULADO") return "Ingreso anulado: no se edita (conserva el historial).";
+  if (resource === "mp_ingresos" && row.status === "ANULADO") return ANULADO_PROTECTION;
   if (resource === "mp_compras" && String(row.estado ?? "").toLowerCase() === "cancelada" && field !== "estado" && field !== "nota") {
     return "Compra cancelada: solo se cambia el estado o la nota.";
   }

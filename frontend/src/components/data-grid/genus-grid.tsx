@@ -135,7 +135,13 @@ export interface GenusGridCellChange {
 export interface GenusGridCommitResult {
   ok: boolean;
   message?: string;
-  failures?: { rowId: string; columnKey: string; message: string }[];
+  /**
+   * El rechazo es PERMANENTE (validación, celda protegida, duplicado, registro inexistente, conflicto con el valor que otra
+   * persona cambió): reintentar con lo mismo falla igual. Se muestra una vez, con el motivo, y solo ofrece Descartar.
+   * Sin esto (o `false`) el error se trata como transitorio (red, 5xx, versión re-sincronizable) y ofrece Reintentar.
+   */
+  permanent?: boolean;
+  failures?: { rowId: string; columnKey: string; message: string; permanent?: boolean }[];
 }
 
 export interface GenusGridProps<T> {
@@ -228,7 +234,7 @@ export interface GenusGridDraftRows {
   /** Validación de la fila completa antes de crear (null = válida). */
   validate?: (values: Record<string, string>) => string | null;
   /** Crea el registro. `draftId` es el id definitivo: reintentar con el mismo id NUNCA duplica. */
-  onCreate: (draftId: string, values: Record<string, string>) => Promise<{ ok: boolean; message?: string }>;
+  onCreate: (draftId: string, values: Record<string, string>) => Promise<{ ok: boolean; message?: string; permanent?: boolean }>;
 }
 
 const MIN_SHEET_HEIGHT = 240;
@@ -368,6 +374,8 @@ interface FailedBatch {
   id: number;
   changes: GenusGridCellChange[];
   message: string;
+  /** Rechazo permanente: no se ofrece Reintentar ni se conserva tras recargar (solo Descartar / corregir el valor). */
+  permanent?: boolean;
   /** Celdas rechazadas con su motivo (para mostrar el detalle de un pegado/relleno grande). */
   details?: { label: string; message: string }[];
 }
@@ -572,16 +580,18 @@ function DraftInfo({
           : `Filas en blanco al final: escribí directo y la fila se crea sola cuando tiene ${requiredKeys.map(titleOf).join(", ")}.`}
       </span>
       {incomplete.length > 0 ? (
-        <span className="rounded bg-amber-500/15 px-2 py-0.5 text-amber-800 dark:text-amber-300" data-testid={`${testId}-drafts-incomplete`}>
+        <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200" data-testid={`${testId}-drafts-incomplete`}>
           {incomplete.length} fila{incomplete.length === 1 ? "" : "s"} nueva{incomplete.length === 1 ? "" : "s"} sin completar (falta {missingTitles.join(", ")}): no se guarda{incomplete.length === 1 ? "" : "n"} hasta completar{incomplete.length === 1 ? "la" : "las"}.
         </span>
       ) : null}
       {failed.map((d) => (
-        <span key={d.id} className="inline-flex items-center gap-1 rounded bg-red-500/15 px-2 py-0.5 text-red-800 dark:text-red-300" data-testid={`${testId}-drafts-error`}>
+        <span key={d.id} className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-error`}>
           No se creó: {d.error ?? "error"}
-          <button type="button" className="min-h-8 rounded border border-current px-2 font-medium" onClick={() => onRetry(d.id)}>
-            Reintentar
-          </button>
+          {d.permanent ? " Corregí la fila (al cambiar una celda se vuelve a intentar)." : (
+            <button type="button" className="min-h-8 rounded border border-current px-2 font-medium" onClick={() => onRetry(d.id)}>
+              Reintentar
+            </button>
+          )}
         </span>
       ))}
       <button type="button" className="min-h-11 rounded border border-[var(--os-border)] px-3 font-medium text-[var(--os-text)]" onClick={onAddRows} data-testid={`${testId}-drafts-add`}>
@@ -711,7 +721,7 @@ export function GenusGrid<T>({
     if (!queueKey || typeof window === "undefined") return [];
     try {
       const parsed = JSON.parse(window.localStorage.getItem(queueKey) ?? "[]") as FailedBatch[];
-      return Array.isArray(parsed) ? parsed.filter((b) => b && Array.isArray(b.changes) && b.changes.length > 0) : [];
+      return Array.isArray(parsed) ? parsed.filter((b) => b && !b.permanent && Array.isArray(b.changes) && b.changes.length > 0) : [];
     } catch {
       return [];
     }
@@ -1076,6 +1086,14 @@ export function GenusGrid<T>({
     ) => {
       setNotice(null);
       setSaveState("saving");
+      // Volver a escribir una celda con rechazo permanente es corregirla: el aviso viejo deja de tener sentido.
+      if (opts.retryOf == null) {
+        const touched = new Set(changes.map((c) => cellKey(c.rowId, c.columnKey)));
+        setFailed((prev) => {
+          const rest = prev.filter((b) => !(b.permanent && b.changes.some((c) => touched.has(cellKey(c.rowId, c.columnKey)))));
+          return rest.length === prev.length ? prev : rest;
+        });
+      }
       guardRef.current?.lock(3000);
       {
         const at = Date.now();
@@ -1139,6 +1157,7 @@ export function GenusGrid<T>({
               rowId: c.change.rowId,
               columnKey: c.change.columnKey,
               message: `Conflicto (409): otra persona cambió esta celda${c.current === null ? " (el registro ya no existe)" : ` (ahora dice «${c.current}»)`}. No se pisó. Recargá los datos y volvé a aplicar tu cambio.`,
+              permanent: true,
             }));
         if (conflictFailures.length > 0) result = { ok: false, message: conflictFailures[0]!.message };
         failures.push(...conflictFailures);
@@ -1153,8 +1172,8 @@ export function GenusGrid<T>({
           if (r.ok) okChunks.add(chunk);
           else {
             if (result.ok) result = { ok: false, message: r.message };
-            if (r.failures?.length) failures.push(...r.failures);
-            else failures.push(...chunk.map((c) => ({ rowId: c.rowId, columnKey: c.columnKey, message: r.message ?? "" })));
+            if (r.failures?.length) failures.push(...r.failures.map((f) => ({ ...f, permanent: f.permanent ?? r.permanent })));
+            else failures.push(...chunk.map((c) => ({ rowId: c.rowId, columnKey: c.columnKey, message: r.message ?? "", permanent: r.permanent })));
           }
         }
         if (!result.ok) result = { ...result, failures };
@@ -1200,9 +1219,13 @@ export function GenusGrid<T>({
             .sort((a, b) => Number(COLLATERAL_RE.test(a.message)) - Number(COLLATERAL_RE.test(b.message)));
           const message = details.find((d) => !COLLATERAL_RE.test(d.message))?.message ?? friendlySaveError({ message: result.failures?.[0]?.message ?? result.message ?? "" }, "No se pudo guardar.");
           setSaveState("error");
+          // Permanente = TODAS las celdas rechazadas por motivo propio lo son (las arrastradas por otra del mismo lote no cuentan).
+          const permByCell = new Map((result.failures ?? []).map((f) => [cellKey(f.rowId, f.columnKey), f.permanent ?? result.permanent ?? false] as const));
+          const own = failedChanges.filter((c) => !COLLATERAL_RE.test(msgByCell.get(cellKey(c.rowId, c.columnKey)) ?? result.message ?? ""));
+          const permanent = (own.length > 0 ? own : failedChanges).every((c) => permByCell.get(cellKey(c.rowId, c.columnKey)) ?? result.permanent ?? false);
           setFailed((prev) => {
             const id = opts.retryOf ?? ++batchSeq.current;
-            const entry = { id, changes: failedChanges, message, details: details.length > 1 ? details.slice(0, 200) : undefined };
+            const entry = { id, changes: failedChanges, message, permanent: permanent || undefined, details: details.length > 1 ? details.slice(0, 200) : undefined };
             return prev.some((b) => b.id === id) ? prev.map((b) => (b.id === id ? entry : b)) : [...prev, entry];
           });
         }
@@ -1228,7 +1251,7 @@ export function GenusGrid<T>({
   }, []);
 
   const retryFailed = useCallback(
-    (batch: FailedBatch) => void runCommit(batch.changes, { useLatestVersion: false, recordUndo: true, retryOf: batch.id }),
+    (batch: FailedBatch) => void runCommit(batch.changes, { useLatestVersion: true, recordUndo: true, retryOf: batch.id }),
     [runCommit]
   );
 
@@ -1240,17 +1263,19 @@ export function GenusGrid<T>({
   useEffect(() => {
     if (!queueKey) return;
     try {
-      if (failed.length === 0) window.localStorage.removeItem(queueKey);
-      else window.localStorage.setItem(queueKey, JSON.stringify(failed));
+      // Solo se conserva lo transitorio: un rechazo permanente (validación, protegida…) volvería a aparecer sin poder resolverse.
+      const keep = failed.filter((b) => !b.permanent);
+      if (keep.length === 0) window.localStorage.removeItem(queueKey);
+      else window.localStorage.setItem(queueKey, JSON.stringify(keep));
     } catch {
       /* sin almacenamiento local */
     }
   }, [failed, queueKey]);
   useEffect(() => {
     if (!queueKey) return;
-    const onOnline = () => failedRef.current.forEach((b) => void runCommit(b.changes, { useLatestVersion: false, recordUndo: true, retryOf: b.id }));
+    const onOnline = () => failedRef.current.filter((b) => !b.permanent).forEach((b) => void runCommit(b.changes, { useLatestVersion: true, recordUndo: true, retryOf: b.id }));
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (failedRef.current.length > 0) {
+      if (failedRef.current.some((b) => !b.permanent)) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -1285,13 +1310,13 @@ export function GenusGrid<T>({
       const invalid = draftRows.validate?.(d.values) ?? null;
       const patch = (p: Partial<DraftRow>) => setDrafts((prev) => prev.map((x) => (x.id === id ? { ...x, ...p } : x)));
       if (invalid) {
-        patch({ status: "error", error: invalid });
+        patch({ status: "error", error: invalid, permanent: true });
         setNotice(`Fila nueva no creada — ${invalid}`);
         return;
       }
-      patch({ status: "saving", error: undefined });
+      patch({ status: "saving", error: undefined, permanent: undefined });
       setSaveState("saving");
-      let res: { ok: boolean; message?: string };
+      let res: { ok: boolean; message?: string; permanent?: boolean };
       try {
         res = await draftRows.onCreate(d.id, d.values);
       } catch (e) {
@@ -1304,7 +1329,7 @@ export function GenusGrid<T>({
         setNotice(res.message ?? null);
         onReload?.();
       } else {
-        patch({ status: "error", error: res.message ?? "No se pudo crear la fila." });
+        patch({ status: "error", error: res.message ?? "No se pudo crear la fila.", permanent: res.permanent });
         setSaveState("error");
         setNotice(`Fila nueva no creada — ${res.message ?? "error"}. Lo escrito se conserva: corregí la fila o tocá una celda para reintentar.`);
       }
@@ -2891,10 +2916,10 @@ export function GenusGrid<T>({
           {saveState === "saved" && (
             <span className="text-[var(--os-teal)]">✓ Guardado{savedCount > 1 ? ` (${savedCount} celdas)` : ""}</span>
           )}
-          {saveState === "error" && <span className="text-[var(--genus-error)]">🔴 Error al guardar</span>}
+          {saveState === "error" && <span className="text-red-300">🔴 Error al guardar</span>}
         </span>
         {notice && (
-          <span className="text-[var(--genus-error)]" role="alert" data-testid={`${testId}-notice`}>
+          <span className="text-red-300" role="alert" data-testid={`${testId}-notice`}>
             {notice}
           </span>
         )}
@@ -3136,21 +3161,24 @@ export function GenusGrid<T>({
 
       {failed.length > 0 && (
         <div
-          className="space-y-1 rounded-[var(--os-radius-sm)] border border-[var(--genus-error)]/40 bg-[var(--genus-error-soft)] p-2 text-xs"
+          className="space-y-1 rounded-[var(--os-radius-sm)] border border-red-400/50 bg-[color-mix(in_srgb,#ef4444_18%,var(--os-surface,#0f2634))] p-2 text-xs text-[var(--os-text)]"
           role="alert"
           data-testid={`${testId}-failed`}
         >
           {failed.map((batch) => (
             <div key={batch.id} className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-[var(--genus-error)]">
+              <span className="font-medium text-red-300">
                 🔴 {batch.changes.length === 1
                   ? `${batch.changes[0]!.rowLabel} · ${batch.changes[0]!.columnTitle}: ${previewValue(batch.changes[0]!.oldValue)} → ${previewValue(batch.changes[0]!.newValue)}`
                   : `${batch.changes.length} cambios`}{" "}
                 sin guardar — {batch.message}
+                {batch.permanent ? " Corregí el valor o descartá el cambio." : ""}
               </span>
-              <Button type="button" size="sm" variant="secondary" className="h-6 px-2 text-xs" onClick={() => retryFailed(batch)}>
-                Reintentar
-              </Button>
+              {batch.permanent ? null : (
+                <Button type="button" size="sm" variant="secondary" className="h-6 px-2 text-xs" onClick={() => retryFailed(batch)}>
+                  Reintentar
+                </Button>
+              )}
               <Button type="button" size="sm" variant="secondary" className="h-6 px-2 text-xs" onClick={() => discardFailed(batch)}>
                 Descartar
               </Button>
@@ -3316,7 +3344,7 @@ export function GenusGrid<T>({
               )}
               {preview.skipped.length > 0 && (
                 <section>
-                  <h4 className="font-semibold text-[var(--genus-error)]">
+                  <h4 className="font-semibold text-red-300">
                     {preview.skipped.length} celda(s) protegidas — NO se modifican
                   </h4>
                   <ul className="mt-1 max-h-32 overflow-y-auto text-xs">
@@ -3330,7 +3358,7 @@ export function GenusGrid<T>({
               )}
               {preview.invalid.length > 0 && (
                 <section>
-                  <h4 className="font-semibold text-[var(--genus-error)]">{preview.invalid.length} valor(es) inválidos — NO se guardan</h4>
+                  <h4 className="font-semibold text-red-300">{preview.invalid.length} valor(es) inválidos — NO se guardan</h4>
                   <ul className="mt-1 max-h-32 overflow-y-auto text-xs">
                     {preview.invalid.slice(0, 30).map(({ change, message }, i) => (
                       <li key={i}>
