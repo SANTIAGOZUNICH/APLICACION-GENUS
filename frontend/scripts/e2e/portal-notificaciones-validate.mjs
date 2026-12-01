@@ -236,17 +236,22 @@ try {
   await must(await envApi.post("/api/v1/live-sync/operations", { data: { action: "complete_work", item: { id: `native:${destId}` }, finishedQty: "400", observation: "ok", actorSectorId: "ENVASADO_MASIVO" } }), "finalizar envasado");
   await sleep(1500);
   check("4a Envasado finaliza sin marcar listo: el portal sigue «En envasado» y NO hay push de listo", (await apiStatus()) === "En envasado" && received.filter((r) => r.message).length === 3);
+  // «Marcar listo» ya NO mueve el estado ni avisa (#278): LISTO = la ENTREGA FINAL del último sector.
   await must(await envApi.post("/api/v1/disponibilidad", { data: { action: "mark", workItemId: destId, idempotencyKey: `e2e-nt-mark-${RUN}` } }), "marcar listo");
-  await step("4b «Marcar listo para entregar»", { portal: "Listo para entregar", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO", push: { title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." }, pushCount: 4 });
+  await sleep(1500);
+  check("4b «Marcar listo para entregar» NO cambia el portal (sigue «En envasado») ni emite push", (await apiStatus()) === "En envasado" && received.filter((r) => r.message).length === 3);
+  const finalDeliver = (key) => envApi.post("/api/v1/live-sync/operations", { data: { action: "deliver_work", workItemId: `native:${destId}`, actorSectorId: "ENVASADO_MASIVO", deliverQuantity: null, idempotencyKey: `e2e-nt-fin-${RUN}-${key}`, actualDeliveredAt: new Date().toISOString(), sourceSector: "ENVASADO_MASIVO", completion: { finishedQty: "400", packingGroups: [{ cajas: 4, unidadesPorCaja: 100 }], packagingTotalUnits: 400 } } });
+  await must(await finalDeliver("1"), "entrega final de Envasado");
+  await step("4c Entrega FINAL de Envasado (último sector)", { portal: "Listo para entregar", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO", push: { title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." }, pushCount: 4 });
 
-  // ───────── 5. Entrega PARCIAL y TOTAL (Depósito/Entregas, endpoint real «deliver_work») ─────────
-  const deliver = (qty, key) => envApi.post("/api/v1/live-sync/operations", { data: { action: "deliver_work", workItemId: `native:${destId}`, actorSectorId: "ENVASADO_MASIVO", deliverQuantity: qty, partial: qty != null, idempotencyKey: `e2e-nt-dlv-${RUN}-${key}`, actualDeliveredAt: new Date().toISOString(), sourceSector: "ENVASADO_MASIVO", product: "" } });
-  await must(await deliver(150, "1"), "entrega parcial");
+  // ───────── 5. Entrega PARCIAL y TOTAL AL CLIENTE (Producción, endpoint real de entregas al cliente, #284) ─────────
+  const clientDeliver = (qty, key) => produccion.post(`/api/v1/production-pedidos/${ped.item.id}/client-deliveries`, { data: { quantity: qty, deliveredAt: new Date().toISOString(), idempotencyKey: `e2e-nt-cd-${RUN}-${key}` } });
+  await must(await clientDeliver(150, "1"), "entrega parcial al cliente");
   await portal.getByTestId("delivery-row").first().waitFor({ timeout: 30_000 }); // el portal abierto lo muestra solo (sondeo de 5 s)
   await sleep(1500);
-  check("5a Entrega PARCIAL: el portal sigue «Listo para entregar», con la entrega en el historial, y NO hay push de «entregado»", (await apiStatus()) === "Listo para entregar" && received.filter((r) => r.message).length === 4 && (await portal.getByTestId("delivery-row").count()) === 1, `estado=${await apiStatus()} pushes=${received.filter((r) => r.message).length} filas=${await portal.getByTestId("delivery-row").count()}`);
-  await must(await deliver(null, "2"), "entrega total");
-  await step("5b Entrega TOTAL", { portal: "Entregado", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO,ENTREGADO", dbPedido: "ENTREGADO", push: { title: "¡Tu pedido fue entregado!", body: "Gracias por confiar en Laboratorio Genus." }, pushCount: 5 });
+  check("5a Entrega PARCIAL al cliente: el portal sigue «Listo para entregar», con la entrega en el historial, y NO hay push de «entregado»", (await apiStatus()) === "Listo para entregar" && received.filter((r) => r.message).length === 4 && (await portal.getByTestId("delivery-row").count()) === 1, `estado=${await apiStatus()} pushes=${received.filter((r) => r.message).length}`);
+  await must(await clientDeliver(250, "2"), "entrega total al cliente");
+  await step("5b Entrega TOTAL al cliente", { portal: "Entregado", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO,ENTREGADO", dbPedido: "LISTO_PARA_ENTREGAR", /* ENTREGADO se DERIVA de las entregas al cliente; lo persistido no se reescribe (Bloque E, opcional) */ push: { title: "¡Tu pedido fue entregado!", body: "Gracias por confiar en Laboratorio Genus." }, pushCount: 5 });
   await portal.getByTestId("delivered-section").waitFor({ timeout: 15_000 });
   check("el pedido entregado queda en la sección «Entregados» con su fecha", /Entregado el \d{2}\/\d{2}\/\d{4}/.test(await portal.getByTestId("delivered-section").innerText()));
   await portal.screenshot({ path: `${OUT}/01-portal-entregado.png`, fullPage: true });
@@ -254,16 +259,31 @@ try {
   // ───────── 6. Vía del ESTADO DEL PEDIDO (edición de Producción): Listo y Entregado ─────────
   const OP2 = `${OP}-M`;
   const ped2 = await must(await produccion.post("/api/v1/production-pedidos", { data: { op: OP2, cliente: NAME, producto: "CREMA NT", q: 20, portalClientId: idA } }), "crear pedido 2");
-  const upd = (estado) => produccion.patch(`/api/v1/production-pedidos/${ped2.item.id}`, { data: { op: OP2, cliente: NAME, producto: "CREMA NT", q: 20, estado } });
+  let ver2 = ped2.item.updatedAt; // control optimista: cada guardado devuelve la versión nueva
+  const upd = async (estado) => {
+    const r = await produccion.patch(`/api/v1/production-pedidos/${ped2.item.id}`, { data: { op: OP2, cliente: NAME, producto: "CREMA NT", q: 20, estado, expectedVersion: ver2 } });
+    const text = await r.text();
+    if (r.ok()) ver2 = JSON.parse(text).item.updatedAt;
+    return { status: () => r.status(), text: async () => text, json: async () => JSON.parse(text) };
+  };
   const n0 = received.filter((r) => r.message).length;
   await waitPush(n0 + 1);
-  await must(await upd("LISTO PARA ENTREGAR"), "estado listo");
+  const ord2 = () => portal.getByTestId("order").filter({ hasText: `Pedido ${OP2}` });
+  // Declarar «LISTO PARA ENTREGAR» a mano SIN producción real NO mueve el portal ni avisa (el estado lo deciden los hechos, #278).
+  await must(await upd("LISTO PARA ENTREGAR"), "estado listo manual");
+  await sleep(1500);
+  check("6a declarar «Listo» a mano sin producción real: el portal sigue «Pedido recibido» y no sale ningún push", /Pedido recibido/.test(await ord2().getByTestId("order-status").innerText()) && received.filter((r) => r.message).length === n0 + 1);
+  // Producción real del pedido (Envasado produce y registra su entrega final) → LISTO + push.
+  const a2 = await must(await produccion.post("/api/v1/work-assignments", { data: { sector: "ENVASADO_MASIVO", line: "Línea 1", client: NAME, product: "CREMA NT", plannedQuantity: "20", unit: "un", plannedDate, productionPedidoId: ped2.item.id, idempotencyKey: `e2e-nt-assign2-${RUN}` } }), "asignar envasado pedido 2");
+  const w2 = String(a2.item?.id ?? a2.workItem?.id).replace(/^native:/, "");
+  await must(await envApi.post("/api/v1/live-sync/operations", { data: { action: "deliver_work", workItemId: `native:${w2}`, actorSectorId: "ENVASADO_MASIVO", deliverQuantity: null, idempotencyKey: `e2e-nt-fin2-${RUN}`, actualDeliveredAt: new Date().toISOString(), sourceSector: "ENVASADO_MASIVO", completion: { finishedQty: "20", packingGroups: [{ cajas: 1, unidadesPorCaja: 20 }], packagingTotalUnits: 20 } } }), "entrega final pedido 2");
   await waitPush(n0 + 2);
-  await portal.getByTestId("order").filter({ hasText: `Pedido ${OP2}` }).getByTestId("order-status").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 30_000 });
+  await ord2().getByTestId("order-status").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 30_000 });
+  // Producción cierra el pedido como ENTREGADO (entrega efectiva al cliente declarada por estado).
   await must(await upd("ENTREGADO"), "estado entregado");
   await waitPush(n0 + 3);
   await portal.getByTestId("delivered-section").getByTestId("order").filter({ hasText: `Pedido ${OP2}` }).waitFor({ timeout: 30_000 });
-  check("6 Producción pasa el estado del pedido a «Listo» y «Entregado»: el portal abierto lo refleja y llegan los pushes", received.filter((r) => r.message).slice(-2).map((r) => r.message.title).join("|") === "¡TU PEDIDO ESTÁ LISTO! 🎉|¡Tu pedido fue entregado!");
+  check("6 vía estado del pedido: «Listo» llega por la entrega final real y «Entregado» por el cierre de Producción; el portal abierto lo refleja y llegan los pushes", received.filter((r) => r.message).slice(-2).map((r) => r.message.title).join("|") === "¡TU PEDIDO ESTÁ LISTO! 🎉|¡Tu pedido fue entregado!");
 
   // ───────── 7. Cliente aislado y sin envío real: eventos simulados, nada sale ─────────
   const before = received.length;
