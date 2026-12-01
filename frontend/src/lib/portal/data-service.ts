@@ -114,7 +114,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
   const list = inList(workIds);
   const works = (await db.execute(sql`
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
-           w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, w.planned_quantity, w.unit,
+           w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, to_char(w.planned_date, 'YYYY-MM-DD') as planned_date, w.planned_quantity, w.unit,
            w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id, w.parent_work_item_id::text as parent_work_item_id,
            p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, w.quality_status, (w.rework_requested_at is not null) as rework_open
       from work_items w
@@ -156,6 +156,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         progressUpdatedAt: isoOrNull(r.progress_updated_at),
         sentToCodificadoAt: isoOrNull(r.sent_to_codificado_at),
         viaCodificado: Boolean(r.via_codificado),
+        plannedDate: str(r.planned_date),
         parentWorkItemId: str(r.parent_work_item_id),
         plannedQuantity: str(r.planned_quantity),
         unit: str(r.unit),

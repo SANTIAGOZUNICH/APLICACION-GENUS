@@ -28,6 +28,7 @@ import {
   stageIndex,
   type DeliveryFact,
   type Milestones,
+  buenosAiresToday,
   type PortalStageId,
   type PortalSubstage,
   type PortalWorkSector,
@@ -47,6 +48,8 @@ export type RawWorkRow = {
   progressUpdatedAt: string | null;
   sentToCodificadoAt: string | null;
   viaCodificado: boolean;
+  /** work_items.planned_date (YYYY-MM-DD): fecha programada del trabajo. En Elaboración decide cuándo pasa a «En elaboración». */
+  plannedDate?: string | null;
   /** work_items.parent_work_item_id: trabajo de Envasado del que Codificado recibe traspasos parciales (solo para detectar tránsito). */
   parentWorkItemId?: string | null;
   plannedQuantity: string | null;
@@ -248,6 +251,7 @@ export function toWorkFact(
     progressUpdatedAt: w.progressUpdatedAt,
     sentToCodificadoAt: w.sentToCodificadoAt,
     viaCodificado: w.viaCodificado,
+    plannedDate: w.plannedDate ?? null,
     plannedQuantity: w.plannedQuantity,
     unit: w.unit,
     finishedQty: w.finishedQty,
@@ -268,14 +272,20 @@ export function toWorkFact(
  * (`buildOverview`) y GENUS OS (`resolvePedidoEstados`): ASIGNAR NO ES ENTREGAR y el estado persistido adelantado se ignora; solo
  * «ENTREGADO» (entrega efectiva registrada por Producción) y «EN ELABORACIÓN» (pedido enviado a Elaboración) cuentan como declaración.
  */
-export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[]) {
+export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string) {
   const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
   // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
   const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
   const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
-  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt });
+  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today });
   if (!derived) return null;
-  const started = rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
+  // «En elaboración»: con fecha programada de Elaboración manda la FECHA (hoy >= fecha) o un avance real; asignar/enviar el pedido ya no alcanza.
+  // Sin fecha programada se conserva la regla anterior (el pedido enviado a Elaboración cuenta desde que se asigna).
+  const realAdvance = rows.some((r) => r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null));
+  const started =
+    derived.scheduleReached != null
+      ? realAdvance || derived.scheduleReached
+      : rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
   // Entrega efectiva registrada a mano con trabajos todavía sin completar: Producción es la autoridad del «Entregado».
   const forced: PortalStageId | null = clientDelivered && derived.stage !== "ENTREGADO" ? "ENTREGADO" : null;
   const stage: ProductStage = forced
@@ -306,6 +316,7 @@ export function buildOverview(input: {
   calendar?: BusinessCalendarOptions;
 }): PortalOverviewData {
   const { clientId, now } = input;
+  const today = buenosAiresToday(now);
   const eventsByWork = new Map<string, RawEventRow[]>();
   for (const e of input.events) eventsByWork.set(e.workItemId, [...(eventsByWork.get(e.workItemId) ?? []), e]);
   const delByWork = new Map<string, RawDeliveryRow[]>();
@@ -333,7 +344,7 @@ export function buildOverview(input: {
   const ready: PortalOverviewData["ready"] = [];
 
   for (const g of groups.values()) {
-    const resolved = resolveProductGroup(g.rows, g.facts);
+    const resolved = resolveProductGroup(g.rows, g.facts, today);
     if (!resolved) continue;
     const { stage, commercial, cs, estadoAt } = resolved;
     const down = g.rows.filter((r) => r.sector !== "ELABORACION");
