@@ -11,13 +11,28 @@ export type DraftRow = {
   error?: string;
   /** El rechazo no se arregla reintentando lo mismo (validación, duplicado…): no se ofrece Reintentar, se corrige la fila. */
   permanent?: boolean;
+  /** --- Persistencia en PostgreSQL (solo con `remote`): ver `draft-sync.ts`. --- */
+  /** Última versión del servidor; `undefined` = todavía no existe en el servidor. */
+  version?: number;
+  /** Valores tal como los tiene el servidor (base para calcular qué celdas cambió el usuario y el valor esperado). */
+  base?: Record<string, string>;
+  /** Venía solo del navegador (localStorage): se importa al servidor (idempotente por id) y recién entonces se limpia la copia local. */
+  restored?: boolean;
+  /** Otra sesión lo está confirmando ahora mismo. */
+  confirming?: boolean;
+  /** Último guardado/sincronización con el servidor (ms). */
+  syncedAt?: number;
+  /** Quién lo tocó por última vez (servidor). */
+  editor?: string;
+  /** Fallo de sincronización transitorio (sin red…): se reintenta solo. */
+  syncError?: string;
 };
 
 export const DRAFT_PREFIX = "__draft:";
 export const isDraftRowId = (id: string) => id.startsWith(DRAFT_PREFIX);
 export const draftIdOf = (rowId: string) => rowId.slice(DRAFT_PREFIX.length);
 
-const hasAnyValue = (d: DraftRow) => Object.values(d.values).some((v) => v.trim() !== "");
+export const hasAnyValue = (d: DraftRow) => Object.values(d.values).some((v) => v.trim() !== "");
 
 export function newDraft(makeId: () => string): DraftRow {
   return { id: makeId(), values: {}, status: "editing" };
@@ -40,11 +55,11 @@ export function topUpDrafts(drafts: DraftRow[], minBlank: number, makeId: () => 
 }
 
 /** Serializa solo lo que vale la pena conservar (filas con contenido). */
-export function serializeDrafts(drafts: DraftRow[]): string {
-  return JSON.stringify(drafts.filter(hasAnyValue).map((d) => ({ id: d.id, values: d.values })));
+export function serializeDrafts(drafts: DraftRow[], keep: (d: DraftRow) => boolean = () => true): string {
+  return JSON.stringify(drafts.filter((d) => hasAnyValue(d) && keep(d)).map((d) => ({ id: d.id, values: d.values })));
 }
 
-export function parseDrafts(raw: string | null): DraftRow[] {
+export function parseDrafts(raw: string | null, restored = false): DraftRow[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -54,7 +69,7 @@ export function parseDrafts(raw: string | null): DraftRow[] {
       if (typeof it?.id !== "string" || !it.values || typeof it.values !== "object") continue;
       const values: Record<string, string> = {};
       for (const [k, v] of Object.entries(it.values as Record<string, unknown>)) if (typeof v === "string") values[k] = v;
-      out.push({ id: it.id, values, status: "editing" });
+      out.push({ id: it.id, values, status: "editing", ...(restored ? { restored: true } : {}) });
     }
     return out;
   } catch {

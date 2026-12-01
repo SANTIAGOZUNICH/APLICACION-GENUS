@@ -70,7 +70,9 @@ import { planEdgeFill } from "./fill-edge";
 import { jumpToEdge, movingCorner } from "./selection";
 import { planSheetAction } from "./sheet-action";
 import { useSheetGestures, type FillPlan, type SheetRange } from "./sheet-gestures";
-import { DRAFT_PREFIX, applyPastedToDrafts, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
+import { DRAFT_PREFIX, applyPastedToDrafts, hasAnyValue, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
+import { needsLocalCopy, syncLabel, type DraftRemote } from "./draft-sync";
+import { useDraftRemote } from "./use-draft-remote";
 
 export interface GenusGridColumn<T> {
   key: string;
@@ -235,6 +237,13 @@ export interface GenusGridDraftRows {
   validate?: (values: Record<string, string>) => string | null;
   /** Crea el registro. `draftId` es el id definitivo: reintentar con el mismo id NUNCA duplica. */
   onCreate: (draftId: string, values: Record<string, string>) => Promise<{ ok: boolean; message?: string; permanent?: boolean }>;
+  /**
+   * Borradores en PostgreSQL: lo escrito en filas incompletas se guarda solo en el servidor (visible para los demás sectores con acceso,
+   * sobrevive a recargar / cerrar sesión / cambiar de equipo) y NO afecta stock. Sin esto, viven solo en el navegador.
+   */
+  remote?: DraftRemote;
+  /** Etiqueta de la fila guardada (por defecto «Borrador»). */
+  draftLabel?: string;
 }
 
 const MIN_SHEET_HEIGHT = 240;
@@ -249,6 +258,8 @@ export interface GenusGridRowCheck {
 }
 
 const ROW_CHECK_GUTTER = 72;
+/** Ancho extra de la columna de numeración cuando hay borradores (la etiqueta «Borrador» es compacta: no se ensancha la hoja). */
+const DRAFT_GUTTER_EXTRA = 0;
 
 /** Encabezado de columna: orden (▲▼), filtro y borde para redimensionar. Lee su estado de un contexto (no remonta el motor). */
 interface HeaderCtxValue {
@@ -315,6 +326,32 @@ const RowCheckContext = createContext<GenusGridRowCheck | null>(null);
 function RowCheckGutterCell({ rowData, rowIndex }: { rowData: GenusGridRow; rowIndex: number }) {
   const rc = useContext(RowCheckContext);
   const id = rowData.__id;
+  const draft = rowData.__draft;
+  if (draft) return (
+    <span className="flex size-full items-center gap-1 pl-1 pr-0.5 text-xs text-[var(--os-text-muted)]">
+      {rc ? rowIndex + 1 : null}
+      <span
+        className="genus-draft-badge"
+        data-testid="draft-badge"
+        data-sync={draft.sync}
+        data-complete={draft.complete ? "1" : "0"}
+        title={
+          draft.confirming
+            ? "Otra sesión la está confirmando."
+            : draft.sync === "error"
+              ? "Borrador SIN guardar en el servidor todavía: se conserva en este navegador y se reintenta solo."
+              : draft.sync === "pending"
+                ? "Guardando el borrador en el servidor…"
+                : draft.sync === "synced"
+                  ? `Borrador guardado en el servidor${draft.by ? ` (${draft.by})` : ""}. NO es un ingreso: no suma stock hasta completar los datos obligatorios.`
+                  : "Borrador en este navegador. NO es un ingreso: no suma stock hasta completar los datos obligatorios."
+        }
+      >
+        {draft.confirming ? "Confirm…" : draft.label}
+        <i className="genus-draft-dot" aria-hidden="true" />
+      </span>
+    </span>
+  );
   if (!rc || isDraftRowId(id)) return <span className="px-2 text-xs text-[var(--os-text-muted)]">{rowIndex + 1}</span>;
   return (
     <label className="flex size-full cursor-pointer items-center gap-1.5 px-2 text-xs text-[var(--os-text-muted)]" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
@@ -560,7 +597,11 @@ function DraftInfo({
   testId,
   onAddRows,
   onRetry,
+  remote,
+  onConfirm,
 }: {
+  remote?: boolean;
+  onConfirm?: (ids: string[]) => void;
   drafts: DraftRow[];
   requiredKeys: string[];
   titleOf: (key: string) => string;
@@ -571,14 +612,28 @@ function DraftInfo({
   const used = drafts.filter((d) => Object.values(d.values).some((v) => v.trim() !== ""));
   const incomplete = used.filter((d) => d.status === "editing" && missingRequired(d, requiredKeys).length > 0);
   const failed = used.filter((d) => d.status === "error");
+  const syncFailed = remote ? used.filter((d) => d.syncError) : [];
+  const completePending = used.filter((d) => d.status === "editing" && !d.confirming && missingRequired(d, requiredKeys).length === 0);
   const missingTitles = [...new Set(incomplete.flatMap((d) => missingRequired(d, requiredKeys)))].map(titleOf);
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--os-text-muted)]" data-testid={`${testId}-drafts-info`}>
       <span>
         {requiredKeys.length === 0
           ? "Filas en blanco al final: escribí o pegá directo; cada fila se guarda sola (se puede completar después)."
-          : `Filas en blanco al final: escribí directo y la fila se crea sola cuando tiene ${requiredKeys.map(titleOf).join(", ")}.`}
+          : remote
+            ? `Filas en blanco al final: se guardan solas como «Borrador» en el servidor (no suman stock). Se confirman solas cuando tienen ${requiredKeys.map(titleOf).join(", ")}.`
+            : `Filas en blanco al final: escribí directo y la fila se crea sola cuando tiene ${requiredKeys.map(titleOf).join(", ")}.`}
       </span>
+      {syncFailed.length > 0 ? (
+        <span className="rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-syncerror`}>
+          {syncFailed.length} borrador{syncFailed.length === 1 ? "" : "es"} sin guardar en el servidor ({syncFailed[0]!.syncError}): se conserva{syncFailed.length === 1 ? "" : "n"} en este navegador y se reintenta solo.
+        </span>
+      ) : null}
+      {remote && completePending.length > 0 && onConfirm ? (
+        <button type="button" className="min-h-8 rounded border border-[var(--os-border)] px-2 font-medium text-[var(--os-text)]" onClick={() => onConfirm(completePending.map((d) => d.id))} data-testid={`${testId}-drafts-confirm`}>
+          Confirmar ingreso{completePending.length === 1 ? "" : `s (${completePending.length})`}
+        </button>
+      ) : null}
       {incomplete.length > 0 ? (
         <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200" data-testid={`${testId}-drafts-incomplete`}>
           {incomplete.length} fila{incomplete.length === 1 ? "" : "s"} nueva{incomplete.length === 1 ? "" : "s"} sin completar (falta {missingTitles.join(", ")}): no se guarda{incomplete.length === 1 ? "" : "n"} hasta completar{incomplete.length === 1 ? "la" : "las"}.
@@ -757,11 +812,12 @@ export function GenusGrid<T>({
   const [selectedRowCount, setSelectedRowCount] = useState(0);
   const [selectionLabel, setSelectionLabel] = useState("");
   const minBlank = draftRows?.minBlank ?? 8;
+  const gutterW = (rowCheck ? ROW_CHECK_GUTTER : 44) + (draftRows ? DRAFT_GUTTER_EXTRA : 0);
   const [drafts, setDrafts] = useState<DraftRow[]>(() => {
     if (!draftRows) return [];
     let stored: DraftRow[] = [];
     try {
-      if (typeof window !== "undefined") stored = parseDrafts(window.localStorage.getItem(draftRows.storageKey));
+      if (typeof window !== "undefined") stored = parseDrafts(window.localStorage.getItem(draftRows.storageKey), Boolean(draftRows.remote));
     } catch {
       /* sin almacenamiento local: arranca vacío */
     }
@@ -877,6 +933,7 @@ export function GenusGrid<T>({
                     : draftRows.computed?.[col.key] ? "Calculada: se actualiza sola." : "Se completa solo al crear el registro.";
                 if (d.status !== "editing") out.__st[col.key] = d.status === "saving" ? "saving" : "error";
               }
+              if (hasAnyValue(d)) out.__draft = { label: draftRows.draftLabel ?? "Borrador", sync: draftRows.remote ? syncLabel(d) : "local", confirming: Boolean(d.confirming), by: d.editor ?? "", complete: missingRequired(d, draftRows.requiredKeys).length === 0 };
               return out;
             })
           : []
@@ -1300,7 +1357,17 @@ export function GenusGrid<T>({
     if (batch) void runCommit(batch, { useLatestVersion: true, recordUndo: true, keepRedo: true, conflictMode: "skip" });
   }, [runCommit]);
 
-  // ---- filas en blanco: se crean recién cuando están completas; mientras tanto viven en el navegador ----
+  // ---- filas en blanco: borradores guardados en PostgreSQL (si hay `remote`); se crean recién cuando están completas ----
+  const draftRemote = useDraftRemote({
+    remote: draftRows?.remote,
+    setDrafts,
+    draftsRef,
+    hasRealRow: (id) => rowByIdRef.current.has(id),
+    makeId: makeDraftId,
+    minBlank,
+    notify: (m) => setNotice(m),
+    onSettledElsewhere: () => onReload?.(),
+  });
   const submitDraft = useCallback(
     async (id: string) => {
       if (!draftRows) return;
@@ -1316,25 +1383,62 @@ export function GenusGrid<T>({
       }
       patch({ status: "saving", error: undefined, permanent: undefined });
       setSaveState("saving");
+      const remote = draftRows.remote;
+      const done = (message: string | null) => {
+        setDrafts((prev) => topUpDrafts(prev.filter((x) => x.id !== id), minBlank, makeDraftId));
+        setSaveState("saved");
+        setSavedCount((n) => n + 1);
+        setNotice(message);
+        onReload?.();
+      };
+      const fail = (message: string, permanent?: boolean) => {
+        patch({ status: "error", error: message, permanent });
+        setSaveState("error");
+        setNotice(`Fila nueva no creada — ${message}. Lo escrito se conserva: corregí la fila o tocá una celda para reintentar.`);
+      };
+      let values = d.values;
+      if (remote) {
+        // 1) El borrador tiene que estar guardado en el servidor; 2) una sola sesión lo reserva (el resto recibe «en curso»).
+        const out = await draftRemote.flush();
+        if (out.failed.has(id)) return fail("no se pudo guardar el borrador en el servidor (sin conexión). Se reintenta solo");
+        if (out.settled.has(id)) return done("Esa fila ya fue confirmada o eliminada desde otra sesión.");
+        if (rowByIdRef.current.has(id)) {
+          await remote.finish(id).catch(() => undefined);
+          return done(null);
+        }
+        let claim = await remote.claim(id).catch((e: unknown) => ({ ok: false as const, code: "NET" as const, message: friendlySaveError(e, "No se pudo reservar el borrador.") }));
+        if (!claim.ok && claim.code === "NOT_FOUND") {
+          await draftRemote.flush();
+          claim = await remote.claim(id).catch((e: unknown) => ({ ok: false as const, code: "NET" as const, message: friendlySaveError(e, "No se pudo reservar el borrador.") }));
+        }
+        if (!claim.ok) {
+          if (claim.code === "ALREADY_CONFIRMED" || claim.code === "DELETED") return done("Esa fila ya fue confirmada o eliminada desde otra sesión: no se duplicó.");
+          patch({ status: "editing", error: undefined });
+          setSaveState("idle");
+          setNotice(claim.code === "IN_PROGRESS" ? "Otra sesión (o un doble clic) ya está confirmando esta fila: no se duplica." : claim.message);
+          return;
+        }
+        values = claim.values; // los valores vigentes del servidor mandan
+      }
       let res: { ok: boolean; message?: string; permanent?: boolean };
       try {
-        res = await draftRows.onCreate(d.id, d.values);
+        res = await draftRows.onCreate(d.id, values);
       } catch (e) {
         res = { ok: false, message: friendlySaveError(e, "No se pudo crear la fila.") };
       }
       if (res.ok) {
-        setDrafts((prev) => topUpDrafts(prev.filter((x) => x.id !== id), minBlank, makeDraftId));
-        setSaveState("saved");
-        setSavedCount((n) => n + 1);
-        setNotice(res.message ?? null);
-        onReload?.();
+        if (remote) {
+          let finished = false;
+          for (let i = 0; i < 3 && !finished; i += 1) finished = await remote.finish(id).then(() => true, () => false);
+        }
+        done(res.message ?? null);
       } else {
-        patch({ status: "error", error: res.message ?? "No se pudo crear la fila.", permanent: res.permanent });
-        setSaveState("error");
-        setNotice(`Fila nueva no creada — ${res.message ?? "error"}. Lo escrito se conserva: corregí la fila o tocá una celda para reintentar.`);
+        if (remote) await remote.release(id).catch(() => undefined);
+        fail(res.message ?? "No se pudo crear la fila.", res.permanent);
       }
     },
-    [draftRows, minBlank, onReload]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- draftRemote.flush es estable
+    [draftRows, minBlank, onReload, draftRemote.flush]
   );
   const scheduleDraftSubmit = useCallback(
     (id: string) => {
@@ -1342,8 +1446,10 @@ export function GenusGrid<T>({
       if (old) clearTimeout(old);
       // Pequeña espera: el usuario suele seguir escribiendo las celdas de la misma fila (ubicación, observaciones…).
       draftTimers.current.set(id, setTimeout(() => void submitDraft(id), 1200));
+      draftRemote.touch();
     },
-    [submitDraft]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- draftRemote.touch es estable
+    [submitDraft, draftRemote.touch]
   );
   useLayoutEffect(() => {
     applyDraftDiffsRef.current = (diffs) => {
@@ -1371,7 +1477,7 @@ export function GenusGrid<T>({
   useEffect(() => {
     if (!draftRows) return;
     try {
-      const raw = serializeDrafts(drafts);
+      const raw = serializeDrafts(drafts, draftRows.remote ? needsLocalCopy : undefined);
       if (raw === "[]") window.localStorage.removeItem(draftRows.storageKey);
       else window.localStorage.setItem(draftRows.storageKey, raw);
     } catch {
@@ -2863,8 +2969,8 @@ export function GenusGrid<T>({
       headerRowHeight={rowHeight}
       stickyRightColumn={stickyRight}
       gutterColumn={
-        (rowCheck
-          ? { basis: ROW_CHECK_GUTTER, minWidth: ROW_CHECK_GUTTER, title: <RowCheckHeader />, component: RowCheckGutterCell }
+        (rowCheck || draftRows
+          ? { basis: gutterW, minWidth: gutterW, title: rowCheck ? <RowCheckHeader /> : "#", component: RowCheckGutterCell }
           : { basis: 44, minWidth: 44, title: "#" }) as never
       }
       rowClassName={
@@ -3259,7 +3365,7 @@ export function GenusGrid<T>({
                   rowHeight={rowHeight}
                   onSelectRow={(row) => gridRef.current?.setSelection({ min: { col: 0, row }, max: { col: columns.length - 1, row } })}
                   testId={testId}
-                  gutterWidth={rowCheck ? ROW_CHECK_GUTTER : 44}
+                  gutterWidth={gutterW}
                 />
                 {sheetOverlay}
               </div>
@@ -3285,6 +3391,8 @@ export function GenusGrid<T>({
           testId={testId}
           onAddRows={() => setDrafts((prev) => [...prev, ...Array.from({ length: 10 }, () => newDraft(makeDraftId))])}
           onRetry={(id) => void submitDraft(id)}
+          remote={Boolean(draftRows.remote)}
+          onConfirm={(ids) => ids.forEach((id) => void submitDraft(id))}
         />
       ) : null}
       {hint && <p className="text-[11px] text-[var(--os-text-muted)]">{hint}</p>}

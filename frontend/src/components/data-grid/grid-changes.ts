@@ -15,6 +15,8 @@ export interface GenusGridRow {
   __note?: Record<string, string | null>;
   /** Clase extra por celda calculada junto con la fila: así la celda se repinta cuando cambia el dato (p. ej. semáforo). */
   __cls?: Record<string, string | undefined>;
+  /** Fila en blanco (borrador): se muestra con la etiqueta «Borrador» y el estado de su guardado en el servidor. */
+  __draft?: { label: string; sync: "synced" | "pending" | "error" | "local"; confirming: boolean; by: string; complete: boolean };
   /** columna → coincidencia de «Buscar» en esta celda («cur» = la actual). */
   __find?: Record<string, "m" | "cur">;
   [columnKey: string]: unknown;

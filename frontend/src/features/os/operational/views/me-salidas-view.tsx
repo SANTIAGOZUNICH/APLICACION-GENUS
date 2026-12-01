@@ -7,6 +7,7 @@ import { MeHistoryDialog } from "@/features/os/operational/components/me-history
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
 import { ME_SALIDA_MOTIVOS, meSalidaMotivo } from "@/lib/inventory/me-sheet-edit";
 import { ME_SALIDA_DRAFT_CREATE_KEYS, ME_SALIDA_DRAFT_REQUIRED_KEYS, meSalidaPayloadFromDraft } from "@/lib/inventory/me-draft-rows";
+import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
 import type { GenusGridDraftRows } from "@/components/data-grid/genus-grid";
 import { Button } from "@/components/ui/button";
 import { TwinShell } from "@/features/os/shell/twin-shell";
@@ -143,6 +144,7 @@ export function MeSalidasView() {
             createKeys: ME_SALIDA_DRAFT_CREATE_KEYS,
             requiredKeys: ME_SALIDA_DRAFT_REQUIRED_KEYS,
             storageKey: `genus-draft:${email ?? "anon"}:me-salidas`,
+            remote: makeDraftRemote("me_salidas"),
             validate: (v) => {
               const r = meSalidaPayloadFromDraft("validate", v);
               return r.ok ? null : r.message;
