@@ -153,13 +153,13 @@ check("el JSON del cliente no incluye ids internos, observaciones ni datos de co
 await a.evaluate(() => { window.__noReloadMarker = "vivo"; window.__navCount = performance.getEntriesByType("navigation").length; });
 const overviewStatuses = [];
 a.on("response", (r) => { if (r.url().includes("/entregas/api/overview")) overviewStatuses.push(r.status()); });
-// Cambio real en GENUS OS: Envasado termina el shampoo y confirma «Listo para entregar» (circuito oficial, vía API).
+// Cambio real en GENUS OS: Envasado registra la entrega final del shampoo («Listo para entregar») (circuito oficial, vía API).
 await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [wA1]);
-const mk = await envCtx.post("/api/v1/disponibilidad", { data: { action: "mark", workItemId: wA1, idempotencyKey: `e2e-pu-${RUN}` } });
-const mkOk = mk.status() < 300;
-if (!mkOk) {
-  // Respaldo: marca directa en la base de prueba (misma tabla que usa la API).
-  await q("insert into portal_availability_marks (work_item_id, quantity, unit, delivered_before, client_name, product, sector, marked_by, idempotency_key) values ($1, 5000, 'un', 0, $2, 'SHAMPOO REPARADOR', 'ENVASADO_MASIVO', 'e2e-envasado@genus.test', $3)", [wA1, NAME_A, `e2e-pu-${RUN}`]);
+// «Listo para entregar» = el último sector registra su ENTREGA FINAL (la marca de disponibilidad ya no cambia el estado).
+{
+  await q("update work_items set operational_status = 'entregado' where id = $1", [wA1]);
+  const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO REPARADOR',NAME_A,'ENVASADO_MASIVO','5000','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [wA1]);
+  await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,5000,'un','FINAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),5000)", [wA1, wdF.id, `e2e-final-pu-${RUN}`]);
 }
 await cardOf("SHAMPOO REPARADOR").getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60000 });
 check("el cambio operativo aparece SOLO en el portal (sin recargar la página)", (await a.evaluate(() => window.__noReloadMarker)) === "vivo" && (await a.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);

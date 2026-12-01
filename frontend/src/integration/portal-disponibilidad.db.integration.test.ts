@@ -85,19 +85,23 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
   });
 
   // ───────────────────────── Quién puede marcar ─────────────────────────
-  it("1 · Envasado Masivo como último sector: marca, el portal pasa a «Listo para entregar» con el mensaje oficial", async () => {
+  it("1 · Envasado Masivo como último sector: la marca NO cambia el portal; «Listo para entregar» llega con su entrega final registrada", async () => {
     const w = await mkWork("MASIVO LISTO", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
     const s = await svc();
     expect((await s.getAvailabilityState(masivo, w)).canMark).toBe(true);
-    // Antes de confirmar NO es «Listo»: terminado no alcanza.
-    expect(await product("MASIVO LISTO")).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION" });
+    // Terminado no alcanza, y la marca de disponibilidad tampoco: el portal sigue en Envasado.
+    expect(await product("MASIVO LISTO")).toMatchObject({ stage: "ENVASADO" });
     const r = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
     expect(r).toMatchObject({ replayed: false, quantity: 5000 });
+    expect(await product("MASIVO LISTO")).toMatchObject({ stage: "ENVASADO" });
+    // Envasado (circuito A, último sector) registra su entrega final → LISTO.
+    expect((await deliverReal(w, null)).complete).toBe(true);
     const p = await product("MASIVO LISTO");
     expect(p).toMatchObject({ stage: "LISTO", stageLabel: "Listo para entregar", message: "¡Tu producto está listo! Podés coordinar la entrega con nuestro equipo." });
     expect(p.quantities).toMatchObject({ requested: 5000, available: 5000, delivered: 0, pending: 0 });
     expect(p.availableSince).toBeTruthy();
     expect(p.timeline.find((t) => t.stage === "LISTO")?.date).toBe(p.availableSince);
+    expect(p.deliveries).toEqual([]); // la entrega final del sector no es una entrega al cliente
   });
 
   it("2 · Envasado Premium como último sector", async () => {
@@ -105,6 +109,8 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const s = await svc();
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() }), 403, "FORBIDDEN_SECTOR"); // otro Envasado
     await s.markReadyForDelivery(premium, { workItemId: w, idempotencyKey: key() });
+    expect((await product("PREMIUM LISTO")).stage).toBe("ENVASADO");
+    await deliverReal(w, null);
     expect((await product("PREMIUM LISTO")).stage).toBe("LISTO");
   });
 
@@ -128,8 +134,10 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const s = await svc();
     await rejects(s.markReadyForDelivery(codificado, { workItemId: w, idempotencyKey: key() }), 409, "SIN_CANTIDAD_TERMINADA"); // todavía incompleto
     await q("update work_items set via_codificado = true, sent_to_codificado_at = now(), operational_status = 'revision', completed_at = now() where id = $1", [w]);
-    expect(await product("COD FINAL")).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION" }); // terminado, sin confirmar
+    expect(await product("COD FINAL")).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION" }); // terminado, sin entrega final
     await s.markReadyForDelivery(codificado, { workItemId: w, idempotencyKey: key() });
+    expect((await product("COD FINAL")).stage).toBe("ENVASADO"); // la marca no alcanza
+    await deliverReal(w, null); // Codificado registra su entrega final
     expect((await product("COD FINAL")).stage).toBe("LISTO");
   });
 
@@ -186,7 +194,7 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     expect(again).toMatchObject({ replayed: true, markId: first.markId });
     expect(await q("select 1 from portal_availability_marks where work_item_id = $1", [w])).toHaveLength(1);
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() }), 409, "NADA_PENDIENTE_DE_MARCAR");
-    expect((await product("DOBLE CLIC")).quantities.available).toBe(5000);
+    expect((await product("DOBLE CLIC")).quantities.available).toBe(0); // la marca no mueve cantidades del portal
     // la clave de otra operación no se reutiliza en otro trabajo
     const other = await mkWork("OTRA CLAVE", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
     await rejects(s.markReadyForDelivery(masivo, { workItemId: other, idempotencyKey: k }), 409, "KEY_REUSED");
@@ -201,9 +209,8 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     await s.markReadyForDelivery(masivo, { workItemId: w, quantity: 2000, idempotencyKey: key() });
     const p = await product("PARCIAL");
     expect(p.stage).toBe("ENVASADO");
-    expect(p.quantities).toMatchObject({ requested: 5000, available: 2000, delivered: 0, pending: 3000 });
-    expect(p.message).toBe("Una parte de tu pedido ya está lista para entregar; el resto sigue en proceso.");
-    expect((await (await data()).loadPortalOverview(clientId)).overview.summary.listos).toBeGreaterThanOrEqual(0);
+    // La marca de disponibilidad no es una entrega del último sector: el portal no muestra nada disponible.
+    expect(p.quantities).toMatchObject({ requested: 5000, available: 0, delivered: 0, pending: 5000 });
     // sin avance nuevo no se puede marcar de nuevo (no duplica las 2.000)
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() }), 409, "NADA_PENDIENTE_DE_MARCAR");
     expect((await s.getAvailabilityState(masivo, w)).canMark).toBe(false);
@@ -220,8 +227,7 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, quantity: 3001, idempotencyKey: key() }), 409, "EXCEEDS");
     await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
     const p = await product("NUEVA DISP");
-    expect(p.stage).toBe("LISTO");
-    expect(p.quantities).toMatchObject({ available: 5000, pending: 0 });
+    expect(p.stage).toBe("ENVASADO");
     expect(await q("select quantity from portal_availability_marks where work_item_id = $1 order by marked_at", [w])).toEqual([{ quantity: 2000 }, { quantity: 3000 }]);
   });
 
@@ -232,8 +238,9 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const r = await deliverReal(w, 2000);
     expect(r.complete).toBe(false);
     const p = await product("ENTREGA PARCIAL");
-    expect(p.stage).toBe("LISTO");
-    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 2000, available: 3000, pending: 0 });
+    // Entrega final PARCIAL del último sector: no es listo; lo entregado queda disponible y lo demás pendiente.
+    expect(p.stage).toBe("ENVASADO");
+    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
     expect(p.partialDelivery).toBe(true);
     expect(await s.getAvailabilityState(masivo, w)).toMatchObject({ marked: 5000, delivered: 2000, available: 3000, canMark: false });
   });
@@ -246,8 +253,8 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, quantity: 3001, idempotencyKey: key() }), 409, "EXCEEDS");
     await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
     const p = await product("HISTORICO");
-    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 2000, available: 3000, pending: 0 });
-    expect(p.stage).toBe("LISTO");
+    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
+    expect(p.stage).toBe("ENVASADO");
   });
 
   it("12 · entrega total posterior: pasa a Entregado y ya no se puede marcar; las marcas quedan como historia", async () => {
@@ -257,6 +264,8 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     await deliverReal(w, 2000);
     const done = await deliverReal(w, null); // el saldo
     expect(done.complete).toBe(true);
+    expect((await product("ENTREGA TOTAL")).stage).toBe("LISTO"); // entrega final del sector ≠ entrega al cliente
+    await q("update production_pedidos set estado = 'ENTREGADO' where id = (select production_pedido_id from work_items where id = $1)", [w]); // entrega efectiva
     expect((await product("ENTREGA TOTAL")).stage).toBe("ENTREGADO");
     await rejects(s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() }), 409, "ENTREGADO");
     expect(await q("select 1 from portal_availability_marks where work_item_id = $1 and retracted_at is null", [w])).toHaveLength(1);
@@ -267,12 +276,12 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const w = await mkWork("RECTIFICA", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
     const s = await svc();
     const m = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
-    expect((await product("RECTIFICA")).stage).toBe("LISTO");
+    expect((await product("RECTIFICA")).stage).toBe("ENVASADO");
     await rejects(s.retractAvailability(masivo, { markId: m.markId }), 400, "NO_REASON");
     await rejects(s.retractAvailability(deposito, { markId: m.markId, reason: "me equivoqué" }), 403);
     const r = await s.retractAvailability(masivo, { markId: m.markId, reason: "Se marcó el pedido equivocado" });
     expect(r.clientNotified).toBe(false);
-    expect(await product("RECTIFICA")).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION" });
+    expect(await product("RECTIFICA")).toMatchObject({ stage: "ENVASADO" });
     const [row] = await q("select retracted_at, retracted_by, retracted_by_sector, retract_reason, quantity from portal_availability_marks where id = $1::uuid", [m.markId]);
     expect(row).toMatchObject({ retracted_by: masivo.email, retracted_by_sector: "ENVASADO_MASIVO", retract_reason: "Se marcó el pedido equivocado", quantity: 5000 });
     expect(row!.retracted_at).toBeTruthy();
@@ -292,7 +301,8 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const s = await svc();
     const n = await notify();
     const m = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
-    await n.scanPortalNotifications();
+    // Aviso «listo» emitido ANTES de la separación Listo/entrega final (clave por marca): la rectificación igual debe corregirlo.
+    await q("insert into portal_notifications (client_id, kind, dedupe_key, title, body, payload) values ($1::uuid, 'LISTO_PARA_ENTREGAR', $2, 'Tu producto está listo', 'AVISADO · 5.000 un disponibles', '{}'::jsonb)", [clientId, `ready:${m.markId}`]);
     expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISADO%'", [clientId])).toHaveLength(1);
     const r = await s.retractAvailability(masivo, { markId: m.markId, reason: "Faltan cajas por contar" });
     expect(r.clientNotified).toBe(true);
@@ -362,47 +372,39 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
   });
 
   // ───────────────────────── Avisos ─────────────────────────
-  it("16/17 · el aviso «listo» sale SOLO por la confirmación explícita, una vez por marca; lo terminado sin confirmar no avisa", async () => {
+  it("16/17 · el aviso «listo» sale SOLO por la entrega final del último sector, una vez por entrega; marcar o terminar no avisa", async () => {
     const n = await notify();
     const s = await svc();
     await q("delete from portal_notifications where client_id = $1::uuid", [clientId]);
-    // trabajos TERMINADOS históricos sin confirmar: no generan avisos
-    const hist = await mkWork("HISTORICO SIN MARCA", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date(Date.now() - 86_400_000).toISOString() });
-    const first = await n.scanPortalNotifications();
-    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and payload::text like '%HISTORICO%'", [clientId])).toHaveLength(0);
-    expect(first.readyNotified).toBeGreaterThanOrEqual(0);
-    // confirmación explícita → un aviso con producto y cantidad realmente disponible
-    const w = await mkWork("AVISO UNICO", "ENVASADO_MASIVO", { status: "en_curso", finished: "2000" });
-    await s.markReadyForDelivery(masivo, { workItemId: w, quantity: 1200, idempotencyKey: key() });
+    // trabajo TERMINADO y con marca, pero sin entrega final: no genera avisos
+    const hist = await mkWork("SIN ENTREGA FINAL", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date(Date.now() - 86_400_000).toISOString() });
+    await s.markReadyForDelivery(masivo, { workItemId: hist, idempotencyKey: key() });
+    await n.scanPortalNotifications();
+    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%SIN ENTREGA FINAL%'", [clientId])).toHaveLength(0);
+    // entrega final parcial real → un aviso con producto y cantidad realmente entregada por el sector
+    const w = await mkWork("AVISO UNICO", "ENVASADO_MASIVO", { status: "revision", finished: "5000", completedAt: new Date().toISOString() });
+    await deliverReal(w, 1200);
     const outbox = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
     await n.scanPortalNotifications();
     await n.scanPortalNotifications();
     const mine = await q("select body from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId]);
     expect(mine).toHaveLength(1);
     expect(String(mine[0]!.body)).toMatch(/1\.200/);
-    // nueva disponibilidad → aviso NUEVO solo por esa cantidad
-    await s.markReadyForDelivery(masivo, { workItemId: w, quantity: 800, idempotencyKey: key() });
+    // nueva entrega final → aviso NUEVO solo por esa cantidad; releer no duplica
+    await deliverReal(w, 800);
     await n.scanPortalNotifications();
-    await n.scanPortalNotifications();
-    const more = await q("select body from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%' and body like '%800 %'", [clientId]);
-    expect(more).toHaveLength(1);
-    expect(String(more[0]!.body)).not.toMatch(/1\.200/);
-    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId])).toHaveLength(2);
-    // el cierre del trabajo (sin tocar la confirmación) tampoco avisa
-    await q("update work_items set operational_status = 'revision', completed_at = now(), finished_qty = '5000' where id = $1", [w]);
     await n.scanPortalNotifications();
     expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId])).toHaveLength(2);
+    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%' and body like '%800 %'", [clientId])).toHaveLength(1);
     // ya no se encola ningún correo
     expect((await q("select count(*)::int n from portal_email_outbox"))[0]!.n).toBe(outbox);
-    void hist;
   });
 
-  it("marca vieja (más de 48 h): queda registrada en silencio", async () => {
+  it("entrega final vieja (más de 48 h): queda registrada en silencio", async () => {
     const n = await notify();
-    const s = await svc();
-    const w = await mkWork("MARCA VIEJA", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
-    const m = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
-    await q("update portal_availability_marks set marked_at = now() - interval '10 days' where id = $1::uuid", [m.markId]);
+    const w = await mkWork("ENTREGA VIEJA", "ENVASADO_MASIVO", { status: "revision", finished: "5000", completedAt: new Date().toISOString() });
+    await deliverReal(w, 5000);
+    await q("update work_item_delivery_lines set actual_delivered_at = now() - interval '10 days' where work_item_id = $1", [w]);
     const r = await n.scanPortalNotifications();
     expect(r.readySilenced).toBeGreaterThanOrEqual(1);
   });

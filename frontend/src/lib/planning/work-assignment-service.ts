@@ -176,26 +176,21 @@ const PEDIDO_STATUS_RANK: Record<string, number> = {
 };
 
 /**
- * EN_CODIFICADO (migración 0029) es un estado real y distinto — Codificado
- * ya no reusa EN_ENVASADO. Esto es independiente de
- * touchPedidoEnEnvasado/touchPedidoListoParaEntregar en
- * codificado-handoff-service.ts, que señalan el handoff Envasado→Codificado
- * (no la asignación) y siguen sin cambios.
+ * ASIGNAR NO ES ENTREGAR. Asignar un trabajo a Envasado o a Codificado es PLANIFICACIÓN: no mueve el estado del pedido. Esos estados
+ * (EN_ENVASADO, EN_CODIFICADO) los escriben ÚNICAMENTE las entregas reales entre sectores: Elaboración → Envasado
+ * (sendElaboracionToEnvasadoDurable) y Envasado → Codificado (handoffToCodificado*). Solo la asignación a Elaboración marca el pedido
+ * como EN_ELABORACION (Producción lo envió a Elaboración). Productos sin Elaboración: conservan su estado hasta que el sector ejecute.
  */
 function targetPedidoStatusForSector(
   sector: PlanningWorkItemRecord["sector"]
-): "EN_ELABORACION" | "EN_ENVASADO" | "EN_CODIFICADO" | null {
+): "EN_ELABORACION" | null {
   if (sector === "ELABORACION") return "EN_ELABORACION";
-  if (sector === "ENVASADO_MASIVO" || sector === "ENVASADO_PREMIUM") return "EN_ENVASADO";
-  if (sector === "CODIFICADO") return "EN_CODIFICADO";
   return null;
 }
 
 /**
- * Al asignar un trabajo con Pedido vinculado, hace avanzar el estado del
- * Pedido según el sector asignado — nunca retrocede (un Pedido con varios
- * work items siempre refleja la fase más avanzada real) y nunca duplica
- * (no-op si ya está en ese estado o más adelante). Reusa
+ * Al asignar un trabajo a ELABORACIÓN con Pedido vinculado, el Pedido pasa a EN_ELABORACION — nunca retrocede y nunca duplica
+ * (no-op si ya está en ese estado o más adelante). Asignar a Envasado/Codificado NO cambia el estado (ver targetPedidoStatusForSector). Reusa
  * production_pedido_status_events para la auditoría — mismo patrón que
  * touchPedidoEnEnvasado/touchPedidoListoParaEntregar.
  */

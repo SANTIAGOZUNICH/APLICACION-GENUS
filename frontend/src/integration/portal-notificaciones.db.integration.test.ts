@@ -221,7 +221,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
   const OP = `OP-NT-${RUN}`;
   const OPB = `OP-NT-${RUN}-B`;
   let pedidoIds: string[] = [];
-  let ids = { elab1: "", elab2: "", env1: "", env2: "" };
+  const ids = { elab1: "", elab2: "", env1: "", env2: "" };
   let svc: ReturnType<typeof import("@/lib/production-pedidos/service").getProductionPedidosService>;
 
   it("0 · configuración de producción por defecto: envío GLOBAL apagado; el cliente de prueba activa sus dispositivos (sin piloto todavía)", async () => {
@@ -294,39 +294,37 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     ids.env2 = String(w.find((x) => x.product === "TONICO NT")!.id);
   });
 
-  it("4 · Envasado FINALIZA ambos (sin marcar listo → sigue «En envasado»); «Marcar listo» de UNO → progreso 1 de 2, SIN push; del otro → «Listo para entregar» + push exacto", async () => {
-    const { completeWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
+  it("4 · Envasado FINALIZA ambos y «Marca listo» (no alcanza → sigue «En envasado»); la ENTREGA FINAL de UNO → progreso 1 de 2, SIN push; la del otro → «Listo para entregar» + push exacto", async () => {
+    const { completeWorkDurable, deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
     const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
+    const fin = (id: string, k: string) => deliverWorkDurable({ workItemId: id, codigo: null, sourceSector: "ENVASADO_MASIVO", plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, deliverQuantity: null, idempotencyKey: `nt-fin-${RUN}-${k}` } as never, envasado as never);
     await transition(A, OP, async () => {
       await completeWorkDurable(ids.env1, { finishedQty: "500", observation: "ok", completedBy: envasado.email }, "ENVASADO_MASIVO");
       await completeWorkDurable(ids.env2, { finishedQty: "100", observation: "ok", completedBy: envasado.email }, "ENVASADO_MASIVO");
     }, { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"], etagChanges: false });
-    const r = await transition(A, OP, () => markReadyForDelivery(envasado as never, { workItemId: ids.env1, idempotencyKey: `nt-mark-${RUN}-1` }), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"] });
+    // «Marcar listo para entregar» ya NO mueve el estado (solo la entrega final del último sector).
+    await transition(A, OP, () => markReadyForDelivery(envasado as never, { workItemId: ids.env1, idempotencyKey: `nt-mark-${RUN}-1` }), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"], etagChanges: false });
+    const r = await transition(A, OP, () => fin(ids.env1, "1"), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"] });
     expect(orderIn(r.body, OP)!.progress).toMatchObject({ total: 2, listos: 1, enProceso: 1 });
     expect(orderIn(r.body, OP)!.todoListo).toBe(false);
-    await transition(A, OP, () => markReadyForDelivery(envasado as never, { workItemId: ids.env2, idempotencyKey: `nt-mark-${RUN}-2` }), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"] });
+    await transition(A, OP, () => fin(ids.env2, "2"), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"], sourcePedido: "LISTO_PARA_ENTREGAR" });
     const listo = (await events(A, OP)).find((x) => x.event_type === "LISTO")!;
     expect(listo).toMatchObject({ status: "ENVIADA", mode: "REAL", title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." });
     expect(sentTo("/devA1").at(-1)!.message).toMatchObject({ title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." });
   });
 
-  it("5 · entrega PARCIAL: el pedido sigue «Listo para entregar» con el progreso por producto y sin push de entregado; la entrega total de UN producto tampoco cierra el pedido", async () => {
-    const { deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
-    const dlv = (id: string, qty: number | null, k: string) => deliverWorkDurable({ workItemId: id, codigo: null, sourceSector: "ENVASADO_MASIVO", plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: qty != null, deliverQuantity: qty, idempotencyKey: `nt-dlv-${RUN}-${k}` } as never, envasado as never);
-    const parcial = await transition(A, OP, () => dlv(ids.env1, 200, "1a"), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"] });
+  it("5 · la entrega EFECTIVA de UN producto no cierra el pedido: sigue «Listo para entregar» con el progreso por producto y sin push de entregado", async () => {
+    const parcial = await transition(A, OP, () => q("update production_pedidos set estado = 'ENTREGADO' where op = $1 and producto = 'SHAMPOO NT'", [OP]), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"], etagChanges: true });
     const shampoo = parcial.body.products.find((p) => p.product === "SHAMPOO NT")!;
-    expect(shampoo).toMatchObject({ commercial: { label: "Listo para entregar" }, quantities: { delivered: 200, available: 300 } });
-    expect((await source(OP)).works.find((w) => w.startsWith("SHAMPOO NT:ENVASADO"))).toContain("ent=200");
-    expect(parcial.body.deliveries).toHaveLength(1);
-    const restoUno = await transition(A, OP, () => dlv(ids.env1, null, "1b"), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"] });
-    expect(restoUno.body.products.find((p) => p.product === "SHAMPOO NT")!.commercial.label).toBe("Entregado");
-    expect(orderIn(restoUno.body, OP)!.progress).toMatchObject({ listos: 1, entregados: 1 });
-    expect((await source(OP)).pedidos.filter((e) => e === "ENTREGADO")).toHaveLength(1); // solo el renglón ya entregado; el otro no
+    expect(shampoo).toMatchObject({ commercial: { label: "Entregado" }, quantities: { delivered: 500, available: 0 } });
+    expect(parcial.body.products.find((p) => p.product === "TONICO NT")!).toMatchObject({ commercial: { label: "Listo para entregar" }, quantities: { delivered: 0, available: 100 } });
+    expect(orderIn(parcial.body, OP)!.progress).toMatchObject({ listos: 1, entregados: 1 });
+    expect((await source(OP)).pedidos.filter((e) => e === "ENTREGADO")).toHaveLength(1);
   });
 
-  it("6 · entrega del ÚLTIMO producto → «Entregado» + push exacto; el pedido queda en el HISTORIAL con fecha, aunque la entrega se archive; sin duplicados", async () => {
-    const { deliverWorkDurable, archiveDeliveryDurable } = await import("@/lib/planning/work-item-progress-repository");
-    const r = await transition(A, OP, () => deliverWorkDurable({ workItemId: ids.env2, codigo: null, sourceSector: "ENVASADO_MASIVO", plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, deliverQuantity: null, idempotencyKey: `nt-dlv-${RUN}-2` } as never, envasado as never),
+  it("6 · entrega efectiva del ÚLTIMO producto → «Entregado» + push exacto; el pedido queda en el HISTORIAL con fecha, aunque la entrega se archive; sin duplicados", async () => {
+    const { archiveDeliveryDurable } = await import("@/lib/planning/work-item-progress-repository");
+    const r = await transition(A, OP, () => q("update production_pedidos set estado = 'ENTREGADO', updated_at = now() where op = $1 and producto = 'TONICO NT'", [OP]),
       { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"], sourcePedido: "ENTREGADO" });
     const o = orderIn(r.body, OP)!;
     expect(o.deliveredAt).toBeTruthy();
@@ -368,7 +366,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     await s.setClientRealSend(direccion, A.id, true, { confirm: true });
   });
 
-  it("8 · vía REAL del ESTADO DEL PEDIDO: Producción pasa un pedido CON trabajos a «LISTO PARA ENTREGAR» y luego a «ENTREGADO» → el portal y el push lo reflejan", async () => {
+  it("8 · ESTADO DEL PEDIDO editado a mano: «LISTO PARA ENTREGAR» NO es evidencia (ni con trabajos ni sin ellos); «ENTREGADO» (entrega efectiva) sí", async () => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const OPM = `OP-NT-${RUN}-M`;
     let pid = "";
@@ -377,40 +375,41 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
       pid = p.id;
       await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "CREMA NT", plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: pid, plannedDate: "2039-05-04", idempotencyKey: `nt-m-${RUN}` } as never, produccion as never, randomUUID());
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
-    await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "LISTO PARA ENTREGAR" } as never), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "LISTO"], sourcePedido: "LISTO_PARA_ENTREGAR" });
-    const r = await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "LISTO", "ENTREGADO"], sourcePedido: "ENTREGADO" });
+    await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "LISTO PARA ENTREGAR" } as never), { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"], etagChanges: false, sourcePedido: "LISTO_PARA_ENTREGAR" });
+    const r = await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "ENTREGADO"], sourcePedido: "ENTREGADO" });
     expect(orderIn(r.body, OPM)!.deliveredAt).toBeTruthy();
     expect(sentTo("/devA1").at(-1)!.message?.title).toBe("¡Tu pedido fue entregado!");
-    // pedido SIN trabajos con estado manual: «Listo» y «Entregado» se ven y no desaparecen
+    // pedido SIN trabajos: «Listo» editado a mano no se muestra como listo (sigue «recibido»); «Entregado» sí y no desaparece
     const OPS = `OP-NT-${RUN}-S`;
     let pid2 = "";
     await transition(A, OPS, async () => { pid2 = (await svc.create(produccion as never, { op: OPS, cliente: A.name, producto: "JABON NT", q: 10, portalClientId: A.id } as never)).id; }, { portal: "Pedido recibido", events: ["RECIBIDO"] });
-    await transition(A, OPS, () => svc.update(produccion as never, pid2, { op: OPS, cliente: A.name, producto: "JABON NT", q: 10, estado: "LISTO PARA ENTREGAR" } as never), { portal: "Listo para entregar", events: ["RECIBIDO", "LISTO"] });
-    const fin = await transition(A, OPS, () => svc.update(produccion as never, pid2, { op: OPS, cliente: A.name, producto: "JABON NT", q: 10, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "LISTO", "ENTREGADO"] });
+    await transition(A, OPS, () => svc.update(produccion as never, pid2, { op: OPS, cliente: A.name, producto: "JABON NT", q: 10, estado: "LISTO PARA ENTREGAR" } as never), { portal: "Pedido recibido", events: ["RECIBIDO"], etagChanges: false });
+    const fin = await transition(A, OPS, () => svc.update(produccion as never, pid2, { op: OPS, cliente: A.name, producto: "JABON NT", q: 10, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "ENTREGADO"] });
     expect(orderIn(fin.body, OPS)!.deliveredAt).toBeTruthy();
   });
 
-  it("9 · REPROCESO («Rehacer» real) tras «Listo»: el cliente vuelve a «En envasado» sin push; al re-terminar y volver a marcar no se duplica el aviso de «Listo»", async () => {
+  it("9 · REHACER sobre Elaboración tras la entrega a Envasado: el cliente vuelve a «En elaboración» sin push; al volver a entregar no se duplica el aviso de «En envasado»", async () => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const { sendElaboracionToEnvasadoDurable } = await import("@/lib/planning/circuit/elaboracion-handoff");
-    const { completeWorkDurable, reworkWorkItemDurable } = await import("@/lib/planning/work-item-progress-repository");
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
+    const { reworkWorkItemDurable } = await import("@/lib/planning/work-item-progress-repository");
     const OPR = `OP-NT-${RUN}-R`;
-    let envId = "";
+    let elabId = "";
     await transition(A, OPR, async () => {
       const p = await svc.create(produccion as never, { op: OPR, cliente: A.name, producto: "ACOND NT", q: 60, portalClientId: A.id } as never);
       const w = await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", branchOwner: "Cristian", productionPedidoId: p.id, plannedDate: "2039-05-05", idempotencyKey: `nt-r-${RUN}` } as never, produccion as never, randomUUID());
-      await sendElaboracionToEnvasadoDurable({ workItemId: w.item.id, destination: "ENVASADO_MASIVO", producedQuantity: "60", idempotencyKey: `nt-r-env-${RUN}` } as never, elab as never);
-      envId = String((await q("select id::text as id from work_items where production_pedido_id = $1::uuid and sector = 'ENVASADO_MASIVO'", [p.id]))[0]!.id);
-    }, { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"] });
-    await completeWorkDurable(envId, { finishedQty: "60", observation: "ok", completedBy: envasado.email }, "ENVASADO_MASIVO");
-    await transition(A, OPR, () => markReadyForDelivery(envasado as never, { workItemId: envId, idempotencyKey: `nt-r-mark-${RUN}` }), { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"] });
+      elabId = w.item.id;
+    }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
+    // Asignar el trabajo de Envasado NO cambia nada (asignar no es entregar)
+    await transition(A, OPR, async () => {
+      const p = (await q("select id::text as id from production_pedidos where op = $1", [OPR]))[0]!;
+      await assignWorkItemDurable({ sector: "ENVASADO_MASIVO", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", line: "Línea 1", productionPedidoId: String(p.id), plannedDate: "2039-05-06", idempotencyKey: `nt-r-env-asig-${RUN}` } as never, produccion as never, randomUUID());
+    }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"], etagChanges: false, sourcePedido: "EN_ELABORACION" });
+    await transition(A, OPR, () => sendElaboracionToEnvasadoDurable({ workItemId: elabId, destination: "ENVASADO_MASIVO", producedQuantity: "60", idempotencyKey: `nt-r-env-${RUN}` } as never, elab as never), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"], sourcePedido: "EN_ENVASADO" });
     const n = sentTo("/devA1").length;
-    await transition(A, OPR, () => reworkWorkItemDurable(envId, { requestedBy: produccion.email, requestedBySector: "PRODUCCION", reason: "rehacer" }), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"] });
+    await transition(A, OPR, () => reworkWorkItemDurable(elabId, { requestedBy: produccion.email, requestedBySector: "PRODUCCION", reason: "rehacer" }), { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION", "ENVASADO"] });
     expect(sentTo("/devA1")).toHaveLength(n); // retroceso: ningún aviso (el cliente nunca ve el motivo interno)
-    await completeWorkDurable(envId, { finishedQty: "60", observation: "re-terminado", completedBy: envasado.email }, "ENVASADO_MASIVO");
-    await transition(A, OPR, async () => undefined, { portal: "Listo para entregar", events: ["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"], etagChanges: false });
-    expect(sentTo("/devA1")).toHaveLength(n); // «Listo» ya estaba notificado: no se repite
+    await transition(A, OPR, () => sendElaboracionToEnvasadoDurable({ workItemId: elabId, destination: "ENVASADO_MASIVO", producedQuantity: "60", idempotencyKey: `nt-r-env2-${RUN}` } as never, elab as never), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"] });
+    expect(sentTo("/devA1")).toHaveLength(n); // «En envasado» ya estaba notificado: no se repite
   });
 
   it("10 · CANCELACIÓN: un pedido cancelado no genera avisos y se informa como cancelado", async () => {

@@ -713,9 +713,11 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
 }
 
 /**
- * Cuando TODOS los trabajos de despacho (Envasado/Codificado, no cancelados ni borrados) de un pedido están
- * entregados, el pedido pasa a ENTREGADO. Monótono: nunca retrocede ni repite (si ya está ENTREGADO no hace nada)
- * y deja un evento en production_pedido_status_events. Elaboración no entrega a cliente: no cuenta.
+ * Cuando TODOS los trabajos del ÚLTIMO sector (Envasado/Codificado, no cancelados ni borrados) de un pedido registraron su entrega
+ * final, el pedido pasa a LISTO_PARA_ENTREGAR. NO a ENTREGADO: la entrega final del último sector deja la mercadería lista; el
+ * ENTREGADO es la entrega efectiva al cliente (la registra Producción). Monótono: nunca retrocede ni repite (si ya está LISTO o
+ * ENTREGADO no hace nada) y deja un evento en production_pedido_status_events. Elaboración no entrega: no cuenta.
+ * (Nombre histórico: antes marcaba ENTREGADO; lo conserva para no tocar a sus llamadores.)
  */
 export async function closePedidoIfAllDelivered(
   tx: Tx,
@@ -732,10 +734,10 @@ export async function closePedidoIfAllDelivered(
     // entonces ve a la hermana ya `entregado` (sin esto ninguna de las dos cerraba el pedido).
     .for("update")
     .limit(1);
-  if (!pedido || pedido.estado === "ENTREGADO") return false;
+  if (!pedido || pedido.estado === "ENTREGADO" || pedido.estado === "LISTO_PARA_ENTREGAR") return false;
 
   const siblings = await tx
-    .select({ id: workItems.id, operationalStatus: workItems.operationalStatus, sector: workItems.sector })
+    .select({ id: workItems.id, operationalStatus: workItems.operationalStatus, sector: workItems.sector, parentWorkItemId: workItems.parentWorkItemId, sector2: workItems.sector, via: workItems.viaCodificado, progressAt: workItems.progressUpdatedAt })
     .from(workItems)
     .where(
       and(
@@ -747,18 +749,27 @@ export async function closePedidoIfAllDelivered(
       )
     );
   if (siblings.length === 0) return false;
-  if (!siblings.every((s: { operationalStatus: string }) => s.operationalStatus === "entregado")) return false;
+  // Un trabajo de Envasado cuyo total pasó a Codificado por traspasos (tiene un trabajo hijo de Codificado y ya terminó) es de TRÁNSITO:
+  // no entrega por sí mismo, la entrega final la hace Codificado.
+  const parents = new Set(siblings.map((s: { parentWorkItemId: string | null }) => s.parentWorkItemId).filter(Boolean));
+  const isTransit = (s: { id: string; operationalStatus: string }) => parents.has(s.id) && s.operationalStatus === "completo";
+  // Un trabajo de Codificado que es solo planificación (asignado, sin avance ni traspaso) mientras otro ya recibió el traspaso real no bloquea.
+  type Sib = { id: string; operationalStatus: string; sector: string; via: boolean; progressAt: Date | null; parentWorkItemId: string | null };
+  const hasReceiver = siblings.some((o: Sib) => o.sector === "CODIFICADO" && (o.via || o.parentWorkItemId));
+  const isStub = (s: Sib) => s.sector === "CODIFICADO" && !s.via && !s.parentWorkItemId && s.operationalStatus === "pendiente" && !s.progressAt && hasReceiver;
+  const final = siblings.filter((s: Sib) => !isTransit(s) && !isStub(s));
+  if (final.length === 0 || !final.every((s: { operationalStatus: string }) => s.operationalStatus === "entregado")) return false;
 
   const now = new Date();
   await tx
     .update(productionPedidos)
-    .set({ estado: "ENTREGADO", updatedBy: actor.email, updatedAt: now })
+    .set({ estado: "LISTO_PARA_ENTREGAR", updatedBy: actor.email, updatedAt: now })
     .where(eq(productionPedidos.id, pedidoId));
   await tx.insert(productionPedidoStatusEvents).values({
     pedidoId,
     workItemId: item.id,
     fromEstado: pedido.estado,
-    toEstado: "ENTREGADO",
+    toEstado: "LISTO_PARA_ENTREGAR",
     actorEmail: actor.email,
     actorSector: actor.sector,
     event: "ALL_WORK_DELIVERED",
@@ -769,7 +780,7 @@ export async function closePedidoIfAllDelivered(
 
 /**
  * Inversa de `closePedidoIfAllDelivered`: si se cancela o se baja una entrega y algún trabajo de despacho del pedido ya no está entregado, el
- * pedido NO puede seguir figurando ENTREGADO. Solo se revierte cuando el último cambio de estado del pedido fue el automático «todo entregado»
+ * pedido NO puede seguir figurando LISTO_PARA_ENTREGAR (o ENTREGADO, en registros anteriores a la separación Listo/Entregado). Solo se revierte cuando el último cambio de estado del pedido fue el automático «todo entregado»
  * (si alguien lo cambió a mano después, no se toca) y vuelve al estado anterior, con su evento. No modifica trabajos ni remitos.
  */
 export async function reopenPedidoIfNotAllDelivered(tx: Tx, workItemId: string, actor: DeliveryActor): Promise<boolean> {
@@ -782,7 +793,7 @@ export async function reopenPedidoIfNotAllDelivered(tx: Tx, workItemId: string, 
     .where(and(eq(productionPedidos.id, pedidoId), sql`${productionPedidos.deletedAt} IS NULL`))
     .for("update")
     .limit(1);
-  if (!pedido || pedido.estado !== "ENTREGADO") return false;
+  if (!pedido || (pedido.estado !== "ENTREGADO" && pedido.estado !== "LISTO_PARA_ENTREGAR")) return false;
   const [last] = await tx
     .select()
     .from(productionPedidoStatusEvents)
@@ -803,12 +814,12 @@ export async function reopenPedidoIfNotAllDelivered(tx: Tx, workItemId: string, 
       )
     );
   if (siblings.length > 0 && siblings.every((s: { operationalStatus: string }) => s.operationalStatus === "entregado")) return false;
-  const back = last.fromEstado && last.fromEstado !== "ENTREGADO" ? last.fromEstado : "EN_ENVASADO";
+  const back = last.fromEstado && last.fromEstado !== "ENTREGADO" && last.fromEstado !== "LISTO_PARA_ENTREGAR" ? last.fromEstado : "EN_ENVASADO";
   await tx.update(productionPedidos).set({ estado: back, updatedBy: actor.email, updatedAt: new Date() }).where(eq(productionPedidos.id, pedidoId));
   await tx.insert(productionPedidoStatusEvents).values({
     pedidoId,
     workItemId,
-    fromEstado: "ENTREGADO",
+    fromEstado: pedido.estado,
     toEstado: back,
     actorEmail: actor.email,
     actorSector: actor.sector,

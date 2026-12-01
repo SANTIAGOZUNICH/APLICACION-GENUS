@@ -18,6 +18,7 @@ import { getDb } from "@/lib/db/client";
 import { operationalEvents, workItemCodificadoTransfers, workItems } from "@/lib/db/schema";
 import { canTransferToCodificado, canWorkReceivedCodificado, planCodificadoTransfer, summarizeCodificado, type CodificadoSummary } from "@/lib/planning/circuit/codificado-transfer";
 import { sumActiveDeliveredUnits } from "@/lib/planning/circuit/delivery-core";
+import { touchPedidoEnCodificado } from "@/lib/planning/codificado-handoff-service";
 import { parseQuantity } from "@/lib/planning/circuit/delivery-math";
 import { validateDeliveryPacking, type DeliveryPackingGroup } from "@/lib/remitos/delivery-packing";
 import { sumActiveCodificadoTransfers } from "@/lib/planning/circuit/codificado-transfers-sum";
@@ -307,6 +308,8 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
     });
     await tx.insert(operationalEvents).values({ workItemId: child!.id, planningWeekId: row.planningWeekId, type: "CODIFICADO_RECEIVED", fromStatus: row.sector, toStatus: "EN_CODIFICADO", actorEmail: actor.email, actorSector: actor.sector, note: `#${seq} +${plan.quantity} (recibidas ${cumulativeToCod})` });
 
+    // Entrega REAL de Envasado a Codificado: el pedido pasa a EN_CODIFICADO (interno; el cliente sigue viendo «En envasado»).
+    await touchPedidoEnCodificado(tx as never, id, row.productionPedidoId, actor, "PARTIAL_TRANSFER_TO_CODIFICADO");
     return { replayed: false, transfer: toDto(transfer!), view: await buildView(tx, parentAfter!, child!), complete: fullyOut };
   });
   // Aviso a Producción FUERA de la transacción (best-effort, id determinístico por entrega: un replay no duplica; una falla no bloquea).

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { belongsToClient, buildNameIndex, choicesMatching, isClientUuid, manualStageOf, resolveName, workOwner } from "./client-link-rules";
+import { belongsToClient, buildNameIndex, choicesMatching, isClientUuid, manualStageOf, pedidoEstadoOverride, resolveName, workOwner } from "./client-link-rules";
 import { buildOverview } from "./overview";
 
 const A = "11111111-1111-4111-8111-111111111111";
@@ -76,16 +76,12 @@ describe("selector del formulario", () => {
 });
 
 describe("estado manual de un pedido sin trabajos", () => {
-  it("mapea Elaboración/Envasado y también Listo/Entregado (vías reales del estado del pedido)", () => {
+  it("solo valen dos declaraciones explícitas: EN_ELABORACION y ENTREGADO; EN_ENVASADO/EN_CODIFICADO/LISTO NO son evidencia (asignar no es entregar)", () => {
     expect(manualStageOf("EN_ELABORACION")).toBe("ELABORACION");
-    expect(manualStageOf("EN_ENVASADO")).toBe("ENVASADO");
-    expect(manualStageOf("EN_CODIFICADO")).toBe("ENVASADO");
-    expect(manualStageOf("LISTO_PARA_ENTREGAR")).toBe("LISTO");
-    expect(manualStageOf("LISTO PARA ENTREGAR")).toBe("LISTO");
-    expect(manualStageOf("TERMINADO")).toBe("LISTO");
     expect(manualStageOf("ENTREGADO")).toBe("ENTREGADO");
-    expect(manualStageOf("INGRESO")).toBeNull();
-    expect(manualStageOf(null)).toBeNull();
+    for (const e of ["EN_ENVASADO", "EN_CODIFICADO", "LISTO_PARA_ENTREGAR", "LISTO PARA ENTREGAR", "TERMINADO", "INGRESO", null]) expect(manualStageOf(e)).toBeNull();
+    expect(pedidoEstadoOverride("LISTO_PARA_ENTREGAR")).toBeNull();
+    expect(pedidoEstadoOverride("ENTREGADO")).toBe("ENTREGADO");
   });
 
   const base = { clientId: A, works: [], deliveries: [], events: [], confirmations: new Map(), now: new Date("2039-01-10T12:00:00Z") };
@@ -108,12 +104,12 @@ describe("estado manual de un pedido sin trabajos", () => {
   });
 });
 
-import { pedidoSentToSector } from "./client-link-rules";
-describe("pedidoSentToSector", () => {
-  it("el pedido ya enviado a un sector (estado EN_*) cuenta como iniciado", () => {
-    for (const e of ["EN_ELABORACION", "en_envasado", "EN_CODIFICADO", "LISTO_PARA_ENTREGAR"]) expect(pedidoSentToSector(e)).toBe(true);
+import { pedidoSentToElaboracion } from "./client-link-rules";
+describe("pedidoSentToElaboracion", () => {
+  it("solo el pedido enviado a Elaboración cuenta como iniciado", () => {
+    for (const e of ["EN_ELABORACION", "en_proceso"]) expect(pedidoSentToElaboracion(e)).toBe(true);
   });
-  it("sin estado o INGRESO no", () => {
-    for (const e of [null, undefined, "", "INGRESO", "ENTREGADO"]) expect(pedidoSentToSector(e)).toBe(false);
+  it("EN_ENVASADO / EN_CODIFICADO / LISTO (asignaciones o ediciones) no, ni sin estado, INGRESO o ENTREGADO", () => {
+    for (const e of [null, undefined, "", "INGRESO", "ENTREGADO", "EN_ENVASADO", "EN_CODIFICADO", "LISTO_PARA_ENTREGAR"]) expect(pedidoSentToElaboracion(e)).toBe(false);
   });
 });

@@ -105,14 +105,14 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
   const works = (await db.execute(sql`
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
            w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, w.planned_quantity, w.unit,
-           w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id,
+           w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id, w.parent_work_item_id::text as parent_work_item_id,
            p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, w.quality_status, (w.rework_requested_at is not null) as rework_open
       from work_items w
       left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
      where w.id in (${list}) and ${LIVE}`)).rows as Row[];
   const events = (await db.execute(sql`
     select work_item_id::text as work_item_id, type, created_at from operational_events
-     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION')`)).rows as Row[];
+     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION', 'SENT_TO_ENVASADO')`)).rows as Row[];
   // Entregas FINALES al cliente vigentes (mismo criterio que el calendario interno de Entregas).
   const lines = (await db.execute(sql`
     select l.id::text as id, l.work_item_id::text as work_item_id, l.actual_delivered_at as at, l.quantity::float8 as quantity, coalesce(l.unit, d.unit) as unit
@@ -125,7 +125,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
      where d.work_item_id in (${list}) and d.status::text = 'ENTREGADO' and d.deleted_at is null
        and not exists (select 1 from work_item_delivery_lines l2 where l2.delivery_id = d.id and l2.status = 'ACTIVA')`)).rows as Row[];
 
-  // Confirmaciones explícitas de «Listo para entregar» (las retiradas no cuentan, pero la primera fija la base de entregas previas).
+  // Marcas de disponibilidad: informativas (ya NO determinan «Listo para entregar»: lo decide la entrega final del último sector).
   const marks = (await db.execute(sql`
     select id::text as id, work_item_id::text as work_item_id, quantity, marked_at, delivered_before, retracted_at from portal_availability_marks
      where work_item_id in (${list})`)).rows as Row[];
@@ -146,6 +146,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         progressUpdatedAt: isoOrNull(r.progress_updated_at),
         sentToCodificadoAt: isoOrNull(r.sent_to_codificado_at),
         viaCodificado: Boolean(r.via_codificado),
+        parentWorkItemId: str(r.parent_work_item_id),
         plannedQuantity: str(r.planned_quantity),
         unit: str(r.unit),
         finishedQty: str(r.finished_qty),

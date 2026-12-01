@@ -5,7 +5,7 @@ import { resolveManualLoteLinkPatch } from "@/lib/asignacion-lotes/lote-link";
 import { loadResolvedPackingByLine } from "@/lib/remitos/delivery-packing-resolve";
 import { and, desc, eq, inArray, isNotNull, isNull, like, ne, or, sql } from "drizzle-orm";
 import { getDb, remitoLineLockKey } from "@/lib/db/client";
-import { operationalEvents, operationalOrders, workItemDeliveries, workItemDeliveryLines, workItems } from "@/lib/db/schema";
+import { operationalEvents, operationalOrders, productionPedidos, productionPedidoStatusEvents, workItemDeliveries, workItemDeliveryLines, workItems } from "@/lib/db/schema";
 import type { SectorId } from "@/types/operational/sector";
 import {
   canActOnWorkItemSector,
@@ -1354,6 +1354,7 @@ export async function reworkWorkItemDurable(id: string, input: ReworkWorkItemInp
         completedAt: workItems.completedAt,
         deliveredFromCodificadoAt: workItems.deliveredFromCodificadoAt,
         deletedAt: workItems.deletedAt,
+        productionPedidoId: workItems.productionPedidoId,
       })
       .from(workItems)
       .where(eq(workItems.id, id))
@@ -1418,6 +1419,25 @@ export async function reworkWorkItemDurable(id: string, input: ReworkWorkItemInp
       actorSector: String(input.requestedBySector),
       note: reason,
     });
+
+    // «Rehacer» sobre Elaboración retira su entrega a Envasado: el pedido retrocede a EN_ELABORACION (mismo criterio que el Portal).
+    // Solo desde EN_ENVASADO / EN_CODIFICADO; un pedido ya LISTO o ENTREGADO no se toca (Rehacer no se permite con entregas finales).
+    if (row.sector === "ELABORACION" && row.productionPedidoId) {
+      const [pedido] = await tx.select({ estado: productionPedidos.estado }).from(productionPedidos).where(and(eq(productionPedidos.id, row.productionPedidoId), isNull(productionPedidos.deletedAt))).limit(1);
+      if (pedido && (pedido.estado === "EN_ENVASADO" || pedido.estado === "EN_CODIFICADO")) {
+        await tx.update(productionPedidos).set({ estado: "EN_ELABORACION", updatedBy: input.requestedBy, updatedAt: now }).where(eq(productionPedidos.id, row.productionPedidoId));
+        await tx.insert(productionPedidoStatusEvents).values({
+          pedidoId: row.productionPedidoId,
+          workItemId: id,
+          fromEstado: pedido.estado,
+          toEstado: "EN_ELABORACION",
+          actorEmail: input.requestedBy,
+          actorSector: String(input.requestedBySector),
+          event: "REWORK_REQUESTED",
+          motivo: reason,
+        });
+      }
+    }
 
     return updated;
   });

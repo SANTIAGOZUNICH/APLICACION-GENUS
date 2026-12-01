@@ -86,14 +86,31 @@ describe("vista del cliente", () => {
     const o = build([v], { deliveries: [del], events: [assigned("w-v")] });
     const p = o.products[0]!;
     expect(p.partialDelivery).toBe(true);
-    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 2000, pending: 3000 });
-    expect(p.stage).not.toBe("ENTREGADO");
-    expect(o.deliveries).toHaveLength(1);
-    expect(o.deliveries[0]).toMatchObject({ quantity: 2000, canConfirm: true, confirmation: null });
+    // 2.000 las entregó el último sector (disponibles); al cliente todavía no se le entregó nada.
+    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
+    expect(p.stage).toBe("ENVASADO");
+    // La entrega final del sector es interna: no figura como «entrega» al cliente ni se puede confirmar recepción.
+    expect(o.deliveries).toHaveLength(0);
+  });
+
+  it("entrega efectiva al cliente (estado del pedido ENTREGADO): las entregas se listan y se puede confirmar recepción", () => {
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO", pedidoEstadoAt: "2026-10-20T10:00:00Z" });
+    const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
+    const o = build([v], { deliveries: [del] });
+    expect(o.products[0]).toMatchObject({ stage: "ENTREGADO", deliveredAt: "2026-10-20T10:00:00Z" });
+    expect(o.deliveries[0]).toMatchObject({ quantity: 5000, canConfirm: true, confirmation: null });
+  });
+
+  it("entrega final del último sector SIN entrega efectiva: LISTO (no entregado) y sin entregas confirmables", () => {
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado" });
+    const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
+    const o = build([v], { deliveries: [del] });
+    expect(o.products[0]).toMatchObject({ stage: "LISTO", commercial: { id: 5 } });
+    expect(o.deliveries).toHaveLength(0);
   });
 
   it("recepción ya confirmada: no se puede confirmar de nuevo", () => {
-    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado" });
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO" });
     const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
     const o = build([v], { deliveries: [del], confirmations: new Map([["line:L1", { at: "2026-10-19T14:00:00Z", by: "ana@acme.com" }]]) });
     expect(o.products[0]!.stage).toBe("ENTREGADO");
@@ -119,34 +136,31 @@ describe("vista del cliente", () => {
     expect(Object.keys(toClientPayload(o)).sort()).toEqual(["deliveries", "disclaimer", "orders", "products", "summary"]);
   });
 
-  it("una confirmación explícita de disponibilidad genera el insumo del aviso con la cantidad confirmada", () => {
-    const v = row({ id: "w-v", sector: "CODIFICADO", operationalStatus: "revision", viaCodificado: true, completedAt: "2026-10-18T09:00:00Z" });
-    const o = build([v], { marks: [{ id: "mark-1", workItemId: "w-v", quantity: 5000, at: "2026-10-19T14:00:00Z" }] });
+  it("la entrega final del último sector (Codificado) genera el insumo del aviso con la cantidad entregada", () => {
+    const v = row({ id: "w-v", sector: "CODIFICADO", operationalStatus: "entregado", viaCodificado: true, completedAt: "2026-10-18T09:00:00Z" });
+    const o = build([v], { deliveries: [{ key: "line:F1", workItemId: "w-v", at: "2026-10-19T14:00:00Z", quantity: 5000, unit: "un." }] });
     expect(o.products[0]!.stage).toBe("LISTO");
     expect(o.products[0]!.availableSince).toBe("2026-10-19T14:00:00Z");
-    expect(o.ready).toEqual([expect.objectContaining({ workItemId: "w-v", markId: "mark-1", available: 5000, product: "Shampoo Plus 500 ml", readySince: "2026-10-19T14:00:00Z" })]);
+    expect(o.ready).toEqual([expect.objectContaining({ workItemId: "w-v", markId: "line:F1", available: 5000, product: "Shampoo Plus 500 ml", readySince: "2026-10-19T14:00:00Z" })]);
     expect(o.summary.listos).toBe(1);
   });
 
-  it("trabajo terminado SIN confirmación: no es «Listo», no hay insumo de aviso y se ve «en proceso de finalización»", () => {
+  it("trabajo terminado SIN entrega final: no es «Listo», no hay insumo de aviso", () => {
     for (const sector of ["ENVASADO_MASIVO", "ENVASADO_PREMIUM", "CODIFICADO"] as const) {
       const v = row({ id: "w-v", sector, operationalStatus: "revision", completedAt: "2026-10-17T09:00:00Z" });
       const o = build([v]);
-      expect(o.products[0]).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION", message: "Tu producto está en proceso de finalización.", availableSince: null });
+      expect(o.products[0]).toMatchObject({ stage: "ENVASADO", availableSince: null });
       expect(o.ready).toEqual([]);
       expect(o.summary.listos).toBe(0);
     }
   });
 
-  it("disponibilidad parcial: 5.000 pedidas, 2.000 entregadas, 1.500 disponibles y 1.500 pendientes — no figura como pedido listo", () => {
+  it("entrega parcial del último sector: 5.000 pedidas, 2.000 entregadas por el sector (disponibles), 3.000 pendientes — no figura como pedido listo", () => {
     const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "en_curso", finishedQty: "3500" });
-    const o = build([v], {
-      marks: [{ id: "mk", workItemId: "w-v", quantity: 1500, at: "2026-10-19T14:00:00Z", deliveredBefore: 2000 }],
-      deliveries: [{ key: "line:1", workItemId: "w-v", at: "2026-10-16T12:00:00Z", quantity: 2000, unit: "un." }],
-    });
+    const o = build([v], { deliveries: [{ key: "line:1", workItemId: "w-v", at: "2026-10-16T12:00:00Z", quantity: 2000, unit: "un." }] });
     const p = o.products[0]!;
     expect(p.stage).toBe("ENVASADO");
-    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 2000, available: 1500, pending: 1500 });
+    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
     expect(p.message).toBe("Una parte de tu pedido ya está lista para entregar; el resto sigue en proceso.");
     expect(o.summary.listos).toBe(0);
   });
@@ -201,10 +215,9 @@ describe("estado comercial y pedidos (vista del cliente)", () => {
   it("producto cancelado no bloquea el pedido y figura como «Cancelado»; pedido 100 % cancelado no cuenta como en proceso", () => {
     const mixed = buildOverview({
       clientId: CLIENT,
-      works: [mk("w3", "PD", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "revision", completedAt: "2026-10-18T09:00:00Z" })],
-      deliveries: [],
+      works: [mk("w3", "PD", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "entregado", completedAt: "2026-10-18T09:00:00Z" })],
+      deliveries: [{ key: "line:3", workItemId: "w3", at: "2026-10-19T14:00:00Z", quantity: 5000, unit: "un." }],
       events: [],
-      marks: [{ id: "m1", workItemId: "w3", quantity: 5000, at: "2026-10-19T14:00:00Z" }],
       pedidos: [{ id: "PE", op: "OP-77", producto: "Crema", estado: "INGRESO", cancelledWorks: 1 }],
       confirmations: new Map(),
       now: NOW,
@@ -216,10 +229,10 @@ describe("estado comercial y pedidos (vista del cliente)", () => {
     expect(all.summary).toMatchObject({ inProcess: 0, pedidos: 0 });
   });
 
-  it("pedido de dos productos: uno listo (marca explícita) y otro en envasado → el pedido NO es «Listo para entregar»", () => {
-    const a = mk("wa", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "revision", completedAt: "2026-10-18T09:00:00Z" });
+  it("pedido de dos productos: uno listo (entrega final del sector) y otro en envasado → el pedido NO es «Listo para entregar»", () => {
+    const a = mk("wa", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "entregado", completedAt: "2026-10-18T09:00:00Z" });
     const b = mk("wb", "PH", "Acondicionador", { sector: "ENVASADO_MASIVO", operationalStatus: "en_curso" });
-    const o = build([a, b], { marks: [{ id: "m1", workItemId: "wa", quantity: 5000, at: "2026-10-19T14:00:00Z" }] });
+    const o = build([a, b], { deliveries: [{ key: "line:a", workItemId: "wa", at: "2026-10-19T14:00:00Z", quantity: 5000, unit: "un." }] });
     const prods = Object.fromEntries(o.products.map((p) => [p.product, p.commercial.id]));
     expect(prods).toEqual({ Shampoo: 5, Acondicionador: 4 });
     expect(o.orders).toHaveLength(1);
@@ -227,12 +240,23 @@ describe("estado comercial y pedidos (vista del cliente)", () => {
     expect(o.orders[0]!.progressText).toBe("Productos listos o entregados: 1 de 2");
   });
 
-  it("reproceso (Calidad rechazó): un producto listo vuelve a «En envasado» y el cliente no ve el motivo", () => {
-    const a = mk("wa", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "revision", completedAt: "2026-10-18T09:00:00Z", qualityStatus: "rechazado" });
-    const o = build([a], { marks: [{ id: "m1", workItemId: "wa", quantity: 5000, at: "2026-10-19T14:00:00Z" }] });
-    expect(o.products[0]).toMatchObject({ commercial: { id: 4 }, stage: "ENVASADO" });
+  it("Rehacer sobre Elaboración (ya entregada a Envasado): el producto retrocede a «En elaboración» y el cliente no ve el motivo", () => {
+    const elab = mk("we", "PG", "Shampoo", { sector: "ELABORACION", operationalStatus: "en_curso", reworkOpen: true });
+    const env = mk("wv", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "pendiente" });
+    const events = [{ workItemId: "we", type: "SENT_TO_ENVASADO", at: "2026-10-14T10:00:00Z" }, { workItemId: "wv", type: "RECEIVED_FROM_ELABORACION", at: "2026-10-14T10:00:05Z" }];
+    const o = build([elab, env], { events });
+    expect(o.products[0]).toMatchObject({ commercial: { id: 3 }, stage: "ELABORACION" });
     const json = JSON.stringify(toClientPayload(o)).toLowerCase();
-    for (const leak of ["rechaz", "calidad", "reproceso", "quality"]) expect(json).not.toContain(leak);
+    for (const leak of ["rechaz", "calidad", "reproceso", "quality", "rework", "rehacer"]) expect(json).not.toContain(leak);
+  });
+
+  it("asignar a Envasado sin la entrega de Elaboración NO cambia el estado; con la entrega real pasa a «En envasado»", () => {
+    const elab = mk("we", "PG", "Shampoo", { sector: "ELABORACION", operationalStatus: "en_curso", progressUpdatedAt: "2026-10-10T10:00:00Z" });
+    const env = mk("wv", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "pendiente" });
+    const asig = [{ workItemId: "wv", type: "ITEM_ASSIGNED", at: "2026-10-12T10:00:00Z" }];
+    expect(build([elab, env], { events: asig }).products[0]).toMatchObject({ commercial: { id: 3 }, stage: "ELABORACION" });
+    const entrega = [...asig, { workItemId: "we", type: "SENT_TO_ENVASADO", at: "2026-10-14T10:00:00Z" }, { workItemId: "wv", type: "RECEIVED_FROM_ELABORACION", at: "2026-10-14T10:00:05Z" }];
+    expect(build([{ ...elab, operationalStatus: "completo" }, env], { events: entrega }).products[0]).toMatchObject({ commercial: { id: 4 }, stage: "ENVASADO" });
   });
 
   it("lista blanca: campos extra en las filas operativas (fórmula, costo, operario, incidencia) NO llegan al cliente", () => {

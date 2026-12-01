@@ -16,7 +16,7 @@ import {
 } from "./order-status";
 import { stageCountdown, type BusinessCalendarOptions, type Countdown } from "./business-days";
 import { hmac } from "./security";
-import { pedidoEstadoOverride, pedidoSentToSector, type ManualStage } from "./client-link-rules";
+import { pedidoEstadoOverride, pedidoPastElaboracion, pedidoSentToElaboracion, type ManualStage } from "./client-link-rules";
 import {
   ESTIMATE_DISCLAIMER,
   FINALIZATION_MESSAGE,
@@ -47,6 +47,8 @@ export type RawWorkRow = {
   progressUpdatedAt: string | null;
   sentToCodificadoAt: string | null;
   viaCodificado: boolean;
+  /** work_items.parent_work_item_id: trabajo de Envasado del que Codificado recibe traspasos parciales (solo para detectar tránsito). */
+  parentWorkItemId?: string | null;
   plannedQuantity: string | null;
   unit: string | null;
   finishedQty: string | null;
@@ -240,6 +242,8 @@ export function buildOverview(input: {
   const marksByWork = new Map<string, RawMarkRow[]>();
   for (const m of input.marks ?? []) marksByWork.set(m.workItemId, [...(marksByWork.get(m.workItemId) ?? []), m]);
   const first = (events: RawEventRow[] | undefined, type: string) => (events ?? []).filter((e) => e.type === type).map((e) => e.at).sort()[0] ?? null;
+  /** Trabajos de Envasado que ya tienen un trabajo vivo de Codificado vinculado (traspasos parciales). */
+  const withCodificadoChild = new Set(input.works.filter((w) => w.sector === "CODIFICADO" && w.parentWorkItemId).map((w) => w.parentWorkItemId as string));
 
   type Group = { key: string; rows: RawWorkRow[]; facts: WorkFact[] };
   const groups = new Map<string, Group>();
@@ -253,6 +257,9 @@ export function buildOverview(input: {
       createdAt: w.createdAt,
       assignedAt: first(ev, "ITEM_ASSIGNED"),
       receivedFromElaboracionAt: first(ev, "RECEIVED_FROM_ELABORACION"),
+      sentToEnvasadoAt: first(ev, "SENT_TO_ENVASADO"),
+      reworkOpen: w.reworkOpen === true,
+      hasCodificadoChild: withCodificadoChild.has(w.id),
       completedAt: w.completedAt,
       progressUpdatedAt: w.progressUpdatedAt,
       sentToCodificadoAt: w.sentToCodificadoAt,
@@ -285,28 +292,31 @@ export function buildOverview(input: {
   const ready: PortalOverviewData["ready"] = [];
 
   for (const g of groups.values()) {
-    const derived = deriveProductStage(g.facts);
+    const reprocess = g.rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
+    // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
+    const clientDelivered = !reprocess && pedidoEstadoOverride(g.rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
+    const estadoAt = g.rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
+    // UNA sola resolución del estado, desde EVENTOS REALES (entregas entre sectores): asignar o programar un trabajo NO mueve el estado.
+    const derived = deriveProductStage(g.facts, { clientDelivered, clientDeliveredAt: estadoAt });
     if (!derived) continue;
     const down = g.rows.filter((r) => r.sector !== "ELABORACION");
     const label = g.rows.find((r) => r.pedidoProducto)?.pedidoProducto ?? (down[0] ?? g.rows[0]!).product;
     const orderRef = g.rows.find((r) => r.pedidoOp)?.pedidoOp?.trim() || null;
     const id = opaque(clientId, "product", g.key);
     const orderKey = orderKeyOf(orderRef, g.key);
-    // «En elaboración» desde que Producción envía el pedido a Elaboración (estado del pedido), no recién cuando hay avance.
-    const started = g.rows.some((r) => r.sector !== "ELABORACION" || r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoSentToSector(r.pedidoEstado));
-    const reprocess = g.rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
-    // UNA sola resolución del estado: trabajos + marcas de disponibilidad + entregas + ESTADO DEL PEDIDO (Producción puede pasar el
-    // pedido a «Listo para entregar» o «Entregado» a mano). Sin reproceso abierto, el estado del pedido nunca deja al cliente por debajo.
-    const estadoOverride = reprocess ? null : pedidoEstadoOverride(g.rows.find((r) => r.pedidoEstado)?.pedidoEstado);
-    const estadoAt = g.rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
-    const forced: PortalStageId | null = estadoOverride && stageIndex(estadoOverride) > stageIndex(derived.stage) ? estadoOverride : null;
+    // «En elaboración» desde que Producción envía el pedido a Elaboración (estado del pedido) o Elaboración ya trabajó. Un trabajo
+    // asignado a Envasado/Codificado NO cuenta (asignar no es entregar).
+    const started = g.rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
+    // Entrega efectiva registrada a mano con trabajos todavía sin completar: Producción es la autoridad del «Entregado».
+    const forced: PortalStageId | null = clientDelivered && derived.stage !== "ENTREGADO" ? "ENTREGADO" : null;
     const stage: ProductStage = forced
       ? {
           ...derived,
           stage: forced,
           substage: null,
-          quantities: forced === "ENTREGADO" ? { ...derived.quantities, pending: 0 } : derived.quantities,
-          milestones: { ...derived.milestones, listo: derived.milestones.listo ?? estadoAt, entregado: forced === "ENTREGADO" ? (derived.milestones.entregado ?? derived.lastDeliveryAt ?? estadoAt) : derived.milestones.entregado },
+          internalStage: "ENTREGADO",
+          quantities: { ...derived.quantities, pending: 0 },
+          milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? derived.lastDeliveryAt ?? estadoAt },
         }
       : derived;
     const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
@@ -321,8 +331,9 @@ export function buildOverview(input: {
       }
     }
 
-    const dels: PortalDeliveryView[] = g.facts
-      .flatMap((f) => f.deliveries)
+    // Las entregas finales registradas por el último sector son un movimiento interno (el producto queda LISTO): al cliente se le
+    // muestran como «entregas» (y puede confirmar recepción) recién cuando la entrega efectiva está registrada (ENTREGADO).
+    const dels: PortalDeliveryView[] = (cs.id === 6 ? g.facts.flatMap((f) => f.deliveries) : [])
       .sort((a, b) => (a.at < b.at ? 1 : -1))
       .map((d) => {
         const conf = input.confirmations.get(d.key) ?? null;
@@ -352,7 +363,7 @@ export function buildOverview(input: {
       countdown,
       progressPct: visualProgress(stage.stage, stage.substage, countdown),
       lastDeliveryAt: stage.lastDeliveryAt,
-      deliveredAt: cs.id === 6 ? (stage.lastDeliveryAt ?? stage.milestones.entregado ?? estadoAt) : null,
+      deliveredAt: cs.id === 6 ? (stage.milestones.entregado ?? stage.lastDeliveryAt ?? estadoAt) : null,
       availableSince: stage.availableSince,
       timeline: timelineOf(stage.stage, stage.milestones),
       deliveries: dels,
@@ -366,7 +377,8 @@ export function buildOverview(input: {
     if (seenPedidos.has(key)) continue;
     seenPedidos.add(key);
     const cancelled = ped.cancelledWorks > 0;
-    const received = !cancelled && (ped.estado == null || ped.estado === "" || ped.estado === "INGRESO");
+    // Un pedido SIN trabajos cuyo estado fue editado a EN_ENVASADO / EN_CODIFICADO / LISTO_PARA_ENTREGAR no tiene evidencia de avance: sigue «recibido».
+    const received = !cancelled && !ped.manualStage && (ped.estado == null || ped.estado === "" || ["INGRESO", "EN_ENVASADO", "EN_CODIFICADO", "LISTO_PARA_ENTREGAR", "TERMINADO"].includes(ped.estado));
     const manual = !cancelled && !received ? ped.manualStage ?? null : null;
     if (!cancelled && !received && !manual) continue; // estado ajeno al circuito sin trabajos: no se inventa nada
     const commercial = manual

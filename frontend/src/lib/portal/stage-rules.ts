@@ -1,38 +1,48 @@
 /**
- * Etapas del Portal de Clientes: traducción PURA de los trabajos reales de GENUS OS al estado que ve el cliente.
+ * Etapas del Portal de Clientes (y estado productivo de GENUS OS): traducción PURA de los EVENTOS REALES de producción al estado.
  * Sin E/S. Todo lo que no se puede verificar queda en null: NUNCA se inventan fechas, estados ni cantidades.
  *
- * Etapas visibles (4): ELABORACION → ENVASADO → LISTO (para entregar) → ENTREGADO.
- *  - Codificado NO es una etapa propia para el cliente: es «proceso de finalización» dentro de ENVASADO. Un producto
- *    que pasó de Envasado a Codificado sigue en proceso y nunca figura como entregado.
- *  - Una transferencia interna entre sectores (Elaboración → Envasado → Codificado) NO es una entrega. Solo las entregas
- *    finales registradas en GENUS OS (work_item_deliveries / líneas) cuentan como entregado.
+ * ASIGNAR NO ES ENTREGAR. Un trabajo asignado/programado a un sector (work_items, planificación semanal, orden de envasado) es
+ * PLANIFICACIÓN: no mueve el estado. Solo lo mueven las entregas registradas entre sectores:
+ *
+ *  - ENVASADO   Elaboración registró la entrega a Envasado Masivo/Premium (evento SENT_TO_ENVASADO / RECEIVED_FROM_ELABORACION).
+ *               Producto SIN Elaboración (ningún trabajo de Elaboración): ingreso real = el sector ya ejecutó (avance, entrega o
+ *               traspaso); nunca la asignación.
+ *  - LISTO      el ÚLTIMO sector registró su entrega final (work_item_deliveries / líneas de entrega) por TODO lo pedido.
+ *               Circuito A (sin Codificado): Elaboración → Envasado → Listo (entrega final de Envasado).
+ *               Circuito B (con Codificado):  Elaboración → Envasado → Codificado → Listo (entrega final de Codificado).
+ *               Envasado → Codificado es un traspaso interno: NO es listo. El circuito se determina por los trabajos y
+ *               relaciones reales (sector CODIFICADO, vía Codificado, traspasos), nunca por el nombre del producto.
+ *  - ENTREGADO  entrega efectiva al cliente (estado del pedido «ENTREGADO», registrado por Producción) sobre un producto LISTO.
+ *
+ * Codificado es una etapa INTERNA (EN CODIFICADO en GENUS OS); para el cliente sigue «En envasado» hasta que Codificado entrega.
  *
  * Reglas (por producto = conjunto de trabajos vivos de un mismo pedido-producto):
- *  1. Si hay trabajos de Envasado/Codificado, mandan ellos (la Elaboración ya se envió: su estado «completo» es traspaso).
- *  2. ENTREGADO: todos los trabajos de Envasado/Codificado tienen su entrega final completa.
- *  3. LISTO: SOLO por confirmación EXPLÍCITA («Marcar listo para entregar») de un usuario autorizado del último sector.
- *     Que un sector haya terminado su tarea NO alcanza (ni hay plazos automáticos): un trabajo terminado sin confirmación
- *     queda «en proceso de finalización». La disponibilidad son marcas con cantidad (`marks`): disponible = marcado −
- *     entregado. Con una parte lista y otra pendiente el producto NO es LISTO: muestra lo disponible y lo pendiente.
- *  4. Con varios trabajos se muestra la etapa MENOS avanzada, y la cantidad ya disponible aparte (entrega parcial).
- *  5. Cantidades: solicitada, disponible (marcada y aún sin entregar), entregada y pendiente de producción o finalización
- *     (solicitada − entregada − disponible, nunca negativa); no es «entregado» hasta completar.
+ *  1. Con varios trabajos de Elaboración (lotes) se avanza recién cuando TODOS entregaron a Envasado (etapa menos avanzada).
+ *  2. «Rehacer» sobre Elaboración retira la entrega a Envasado: el producto vuelve a Elaboración.
+ *  3. Entregas parciales: lo que el último sector ya entregó queda como DISPONIBLE (available); el producto NO es LISTO hasta
+ *     cubrir todo lo pedido. Un trabajo de Envasado cuyo total ya pasó a Codificado (traspaso) es «de tránsito»: no cuenta de
+ *     nuevo, su cantidad la cubre el trabajo de Codificado.
+ *  4. Cantidades: solicitada, disponible (entregada por el último sector, aún no entregada al cliente), entregada al cliente y
+ *     pendiente (solicitada − lo que el último sector entregó, nunca negativa).
  */
 import { parseQuantity } from "@/lib/entregas/rules";
-import { availabilityFigures } from "./availability-rules";
 
 export type PortalStageId = "ELABORACION" | "ENVASADO" | "LISTO" | "ENTREGADO";
-/** FINALIZACION = en Codificado (o recién terminado en Envasado, a la espera de definir destino). */
+/** FINALIZACION = en Codificado (o ya con todo traspasado a Codificado). */
 export type PortalSubstage = "FINALIZACION" | "TERMINADA_EN_TRASPASO" | null;
 export type PortalWorkSector = "ELABORACION" | "ENVASADO_MASIVO" | "ENVASADO_PREMIUM" | "CODIFICADO";
+/** Etapa interna (GENUS OS): Codificado se ve acá, no para el cliente. */
+export type InternalStageId = "ELABORACION" | "ENVASADO" | "CODIFICADO" | "LISTO" | "ENTREGADO";
+/** A = sin Codificado (Envasado entrega al final); B = con Codificado (Codificado entrega al final). */
+export type ProductionCircuit = "A" | "B";
 
 export const STAGE_ORDER: readonly PortalStageId[] = ["ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"];
 /** Días hábiles estimados por etapa (solo orientativos; no son una fecha de entrega comprometida). */
 export const STAGE_ESTIMATE_DAYS: Partial<Record<PortalStageId, number>> = { ELABORACION: 10, ENVASADO: 5 };
 
 export type DeliveryFact = {
-  /** `line:<id>` (envío físico) o `delivery:<id>` (registro histórico sin líneas). Único por entrega. */
+  /** `line:<id>` (entrega física registrada por el último sector) o `delivery:<id>` (registro histórico sin líneas). Único por entrega. */
   key: string;
   at: string;
   quantity: number | null;
@@ -47,30 +57,35 @@ export type WorkFact = {
   /** 'native' | 'import_sheets' | null */
   source: string | null;
   createdAt: string | null;
-  /** Evento ITEM_ASSIGNED (asignación real por Producción). */
+  /** Evento ITEM_ASSIGNED (asignación por Producción: PLANIFICACIÓN, nunca cambia el estado). */
   assignedAt: string | null;
-  /** Evento RECEIVED_FROM_ELABORACION (ingreso real a Envasado por el circuito). */
+  /** Evento RECEIVED_FROM_ELABORACION (ingreso real a Envasado por la entrega de Elaboración). */
   receivedFromElaboracionAt: string | null;
+  /** Evento SENT_TO_ENVASADO (en el trabajo de Elaboración): Elaboración registró su entrega a Envasado. */
+  sentToEnvasadoAt?: string | null;
   completedAt: string | null;
   progressUpdatedAt: string | null;
   sentToCodificadoAt: string | null;
   viaCodificado: boolean;
+  /** «Rehacer» pedido y todavía sin volver a terminar (work_items.rework_requested_at). */
+  reworkOpen?: boolean;
+  /** Existe un trabajo vivo de Codificado vinculado a este (traspasos parciales de Envasado a Codificado). */
+  hasCodificadoChild?: boolean;
   plannedQuantity: string | null;
   unit: string | null;
   finishedQty: string | null;
   deliverableUnits: number | null;
   packagingTotalUnits: number | null;
-  /** Entregas finales vigentes (no anuladas) de este trabajo. */
+  /** Entregas finales vigentes (no anuladas) de este trabajo, registradas por el último sector. */
   deliveries: DeliveryFact[];
-  /** Marcas de disponibilidad vigentes (no retiradas): confirmaciones explícitas de «Listo para entregar». */
-  marks: MarkFact[];
-  /** Unidades ya entregadas al hacerse la primera confirmación del trabajo (null = nunca hubo una). */
+  /** Informativo: ya NO determinan el estado (la disponibilidad es la entrega final del último sector). */
+  marks?: MarkFact[];
   markBase?: number | null;
 };
 
 export type MarkFact = { id: string; quantity: number; at: string };
 
-export type StartSource = "asignacion" | "ingreso_envasado" | "carga_nativa";
+export type StartSource = "asignacion" | "ingreso_envasado" | "carga_nativa" | "entrega_elaboracion";
 
 /** Fechas REALES verificables de cada hito (null = sin dato verificable: no se inventa). */
 export type Milestones = { elaboracion: string | null; envasado: string | null; listo: string | null; entregado: string | null };
@@ -78,6 +93,10 @@ export type Milestones = { elaboracion: string | null; envasado: string | null; 
 export type ProductStage = {
   stage: PortalStageId;
   substage: PortalSubstage;
+  /** Etapa interna de GENUS OS (igual a `stage`, salvo EN CODIFICADO). */
+  internalStage: InternalStageId;
+  /** Circuito real del producto (null si todavía no entró a Envasado). */
+  circuit: ProductionCircuit | null;
   /** Ingreso REAL verificable a la etapa actual (null = no hay dato verificable: no se inventa). */
   stageStartedAt: string | null;
   stageStartSource: StartSource | null;
@@ -85,25 +104,34 @@ export type ProductStage = {
     unit: string | null;
     /** Cantidad solicitada (suma de lo planificado en los trabajos de la etapa vigente). */
     requested: number | null;
+    /** Entregado EFECTIVAMENTE al cliente (solo cuando el pedido está entregado). */
     delivered: number;
-    /** Lo que falta producir o finalizar: solicitado − entregado − disponible (nunca negativo). */
+    /** Lo que falta producir o entregar por el último sector: solicitado − entregado por el último sector (nunca negativo). */
     pending: number | null;
-    /** Lo que un usuario autorizado confirmó como disponible y todavía no se entregó. */
+    /** Lo que el último sector ya entregó (entrega final registrada) y todavía no se entregó al cliente. */
     available: number;
     /** true si hay trabajos con unidades distintas: no se suma entre unidades. */
     mixedUnits: boolean;
   };
   partialDelivery: boolean;
-  /** Fecha de la última entrega final registrada. */
+  /** Fecha de la última entrega final registrada por el último sector. */
   lastDeliveryAt: string | null;
   milestones: Milestones;
-  /** Marcas de disponibilidad con cantidad aún sin entregar (disparan el aviso «listo», una vez por marca). */
+  /** Entregas finales aún no entregadas al cliente (disparan el aviso interno «listo», una vez por entrega). */
   readyWorks: Array<{ workItemId: string; markId: string; available: number; readySince: string }>;
-  /** Fecha y hora de la primera disponibilidad vigente (null si no hay). */
+  /** Fecha y hora de la primera entrega final vigente aún no entregada al cliente (null si no hay). */
   availableSince: string | null;
 };
 
+/** Evidencia a nivel producto que no está en los trabajos. */
+export type StageContext = {
+  /** Entrega efectiva al cliente registrada (estado del pedido ENTREGADO, sin reproceso abierto). */
+  clientDelivered?: boolean;
+  clientDeliveredAt?: string | null;
+};
+
 const FINISHED = new Set(["completo", "revision", "entregado"]);
+const EXECUTED = new Set(["en_curso", "revision", "completo", "entregado"]);
 const EPS = 1e-6;
 
 const num = (raw: string | null | undefined): number | null => {
@@ -141,12 +169,35 @@ function isDeliveredComplete(w: WorkFact): boolean {
   return target == null || delivered + EPS >= target || w.deliveries.every((d) => d.quantity == null);
 }
 
-const earliest = (values: Array<string | null>): string | null => {
+/**
+ * Trabajo de Envasado cuyo total ya pasó a Codificado por traspasos parciales (existe un trabajo de Codificado vinculado y el
+ * propio trabajo terminó): es de TRÁNSITO. No cuenta como pendiente ni como cantidad: la cubre el trabajo de Codificado.
+ */
+const isTransit = (w: WorkFact): boolean => w.hasCodificadoChild === true && (w.status === "completo" || w.status === "entregado");
+
+/**
+ * Trabajo de Codificado que es SOLO planificación (asignado por Producción, sin avance, sin entregas ni traspasos) mientras otro trabajo
+ * de Codificado del mismo producto ya recibió el traspaso real de Envasado: es un duplicado de planificación y no bloquea el «Listo».
+ * Sin ese otro trabajo (nadie recibió nada todavía) sigue contando como pendiente.
+ */
+const isPlanningStub = (w: WorkFact, all: readonly WorkFact[]): boolean =>
+  w.sector === "CODIFICADO" && !w.viaCodificado && w.sentToCodificadoAt == null && w.status === "pendiente" && w.progressUpdatedAt == null && !hasDelivery(w) &&
+  all.some((o) => o !== w && o.sector === "CODIFICADO" && (o.viaCodificado || o.sentToCodificadoAt != null));
+
+/** El trabajo del último sector ya hizo algo REAL (nunca la asignación): avance, entrega o traspaso. */
+const workExecuted = (w: WorkFact): boolean =>
+  EXECUTED.has(w.status) || w.progressUpdatedAt != null || hasDelivery(w) || w.sentToCodificadoAt != null || w.hasCodificadoChild === true;
+
+const earliest = (values: Array<string | null | undefined>): string | null => {
   const v = values.filter((x): x is string => Boolean(x) && !Number.isNaN(new Date(x as string).getTime())).sort();
   return v[0] ?? null;
 };
+const latest = (values: Array<string | null | undefined>): string | null => {
+  const v = values.filter((x): x is string => Boolean(x) && !Number.isNaN(new Date(x as string).getTime())).sort();
+  return v.at(-1) ?? null;
+};
 
-/** Ingreso real verificable a Elaboración. */
+/** Ingreso a Elaboración (informativo: fecha de asignación/carga; NO cambia el estado). */
 function elaboracionStart(w: WorkFact): { at: string | null; source: StartSource | null } {
   if (w.assignedAt) return { at: w.assignedAt, source: "asignacion" };
   // Un trabajo cargado en el sistema nativo se crea al asignarlo; uno importado de una hoja no tiene fecha real.
@@ -154,158 +205,147 @@ function elaboracionStart(w: WorkFact): { at: string | null; source: StartSource
   return { at: null, source: null };
 }
 
-/** Ingreso real verificable a Envasado. */
-function envasadoStart(w: WorkFact): { at: string | null; source: StartSource | null } {
-  if (w.receivedFromElaboracionAt) return { at: w.receivedFromElaboracionAt, source: "ingreso_envasado" };
-  if (w.assignedAt) return { at: w.assignedAt, source: "asignacion" };
-  if (w.source === "native" && w.createdAt) return { at: w.createdAt, source: "carga_nativa" };
-  return { at: null, source: null };
+/** Ingreso REAL a Envasado: la entrega de Elaboración; sin Elaboración, el primer avance real del sector (nunca la asignación). */
+function envasadoEntry(elab: readonly WorkFact[], down: readonly WorkFact[]): { at: string | null; source: StartSource | null } {
+  const received = earliest(down.map((w) => w.receivedFromElaboracionAt));
+  if (received) return { at: received, source: "ingreso_envasado" };
+  const sent = latest(elab.map((w) => w.sentToEnvasadoAt));
+  if (sent) return { at: sent, source: "entrega_elaboracion" };
+  const progress = earliest(down.map((w) => w.progressUpdatedAt));
+  return progress ? { at: progress, source: "carga_nativa" } : { at: null, source: null };
 }
 
-
-function milestonesOf(elab: readonly WorkFact[], down: readonly WorkFact[], entregadoAt: string | null): Milestones {
-  const readySinces = down.flatMap((w) => w.marks.map((m) => m.at));
-  return {
-    elaboracion: earliest(elab.map((w) => elaboracionStart(w).at)),
-    envasado: earliest(down.map((w) => envasadoStart(w).at)),
-    listo: earliest(readySinces),
-    entregado: entregadoAt,
-  };
+/** ¿Elaboración ya entregó TODO a Envasado? (evidencia real; la asignación o la fecha planificada no cuentan). */
+function elaboracionHandedOff(elab: readonly WorkFact[], down: readonly WorkFact[]): boolean {
+  if (elab.some((w) => w.reworkOpen)) return false; // «Rehacer»: la entrega queda sin efecto hasta volver a entregar
+  if (elab.length === 0) return down.some(workExecuted); // producto sin Elaboración: ingreso real = el sector ya ejecutó
+  if (elab.every((w) => Boolean(w.sentToEnvasadoAt))) return true;
+  // Registros anteriores al evento SENT_TO_ENVASADO: ingresaron a Envasado por el circuito y Elaboración terminó.
+  if (down.some((w) => w.receivedFromElaboracionAt) && elab.every((w) => FINISHED.has(w.status))) return true;
+  // Aguas abajo ya hubo entregas o traspasos reales: el producto ya salió de Elaboración.
+  return down.some((w) => hasDelivery(w) || w.sentToCodificadoAt != null || w.hasCodificadoChild === true);
 }
 
+/** Circuito REAL: B si algún trabajo pasó por Codificado (sector, vía Codificado o traspasos); si no, A. */
+function circuitOf(down: readonly WorkFact[]): ProductionCircuit {
+  return down.some((w) => w.sector === "CODIFICADO" || w.viaCodificado || w.sentToCodificadoAt != null || w.hasCodificadoChild === true) ? "B" : "A";
+}
+
+function milestonesOf(elab: readonly WorkFact[], entryAt: string | null, listoAt: string | null, entregadoAt: string | null): Milestones {
+  return { elaboracion: earliest(elab.map((w) => elaboracionStart(w).at)), envasado: entryAt, listo: listoAt, entregado: entregadoAt };
+}
 
 /**
  * Etapa de un producto a partir de sus trabajos VIVOS (sin cancelados ni borrados). null si no hay trabajos.
+ * Sin reloj: ninguna regla depende del tiempo transcurrido.
  */
-// Sin reloj: ninguna regla depende del tiempo transcurrido (la disponibilidad es una confirmación explícita).
-export function deriveProductStage(works: readonly WorkFact[]): ProductStage | null {
+export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext = {}): ProductStage | null {
   if (works.length === 0) return null;
   const elab = works.filter((w) => w.sector === "ELABORACION");
   const down = works.filter((w) => w.sector !== "ELABORACION");
 
-  const units = new Set(
-    (down.length ? down : elab).map((w) => (w.unit ?? "").trim().toLowerCase()).filter(Boolean)
-  );
+  const units = new Set((down.length ? down : elab).map((w) => (w.unit ?? "").trim().toLowerCase().replace(/\.$/, "")).filter(Boolean));
   const mixedUnits = units.size > 1;
   const unit = units.size === 1 ? ((down.length ? down : elab).find((w) => w.unit)?.unit ?? null) : null;
 
-  // ── Solo Elaboración (todavía no pasó a Envasado) ────────────────────────────────────────────────────────────────
-  if (down.length === 0) {
-    const active = elab.filter((w) => !FINISHED.has(w.status));
-    const base = active.length ? active : elab;
+  // ── Todavía en Elaboración: ninguna entrega real a Envasado (aunque ya haya trabajos asignados a Envasado/Codificado) ──
+  if (down.length === 0 || !elaboracionHandedOff(elab, down)) {
+    const base = elab.length ? elab : down;
+    const active = elab.filter((w) => !FINISHED.has(w.status) || w.reworkOpen);
     const starts = base.map(elaboracionStart).filter((s) => s.at);
     const start = starts.sort((a, b) => (a.at! < b.at! ? -1 : 1))[0] ?? { at: null, source: null };
-    const requested = sumKnown(elab.map((w) => num(w.plannedQuantity)));
+    const requested = sumKnown(base.map((w) => num(w.plannedQuantity)));
     return {
       stage: "ELABORACION",
-      substage: active.length === 0 ? "TERMINADA_EN_TRASPASO" : null,
+      // Elaboración terminó pero todavía no registró la entrega a Envasado.
+      substage: elab.length > 0 && active.length === 0 ? "TERMINADA_EN_TRASPASO" : null,
+      internalStage: "ELABORACION",
+      circuit: null,
       stageStartedAt: start.at,
       stageStartSource: start.source,
       quantities: { unit, requested: mixedUnits ? null : requested, delivered: 0, pending: mixedUnits ? null : requested, available: 0, mixedUnits },
       partialDelivery: false,
       lastDeliveryAt: null,
-      milestones: milestonesOf(elab, [], null),
+      milestones: milestonesOf(elab, null, null, null),
       readyWorks: [],
       availableSince: null,
     };
   }
 
-  // ── Envasado / Codificado: mandan sus trabajos ───────────────────────────────────────────────────────────────────
+  // ── Envasado / Codificado: ya entró por una entrega real. Manda el ÚLTIMO sector del circuito real ───────────────────
+  const circuit = circuitOf(down);
+  const entry = envasadoEntry(elab, down);
+  const final = down.filter((w) => !isTransit(w) && !isPlanningStub(w, down));
   const delivered = down.reduce((s, w) => s + sumDelivered(w), 0);
-  const allDelivered = down.every(isDeliveredComplete);
-  const allDeliveries = down.flatMap((w) => w.deliveries).map((d) => d.at).sort();
-  const lastDeliveryAt = allDeliveries.at(-1) ?? null;
-  const requestedRaw = sumKnown(down.map((w) => num(w.plannedQuantity)));
-  const targetSum = sumKnown(down.map((w) => workTarget(w)));
+  const lastDeliveryAt = latest(down.flatMap((w) => w.deliveries.map((d) => d.at)));
+  const requestedRaw = sumKnown(final.map((w) => num(w.plannedQuantity)));
+  const targetSum = sumKnown(final.map((w) => workTarget(w)));
   const requested = mixedUnits ? null : (targetSum ?? requestedRaw);
+  const allFinalDelivered = final.length > 0 && final.every(isDeliveredComplete);
+  const reworkDown = down.some((w) => w.reworkOpen);
 
-  if (allDelivered) {
-    return {
-      stage: "ENTREGADO",
-      substage: null,
-      stageStartedAt: null,
-      stageStartSource: null,
-      quantities: { unit, requested, delivered, pending: 0, available: 0, mixedUnits },
-      partialDelivery: false,
-      lastDeliveryAt,
-      milestones: milestonesOf(elab, down, lastDeliveryAt),
-      readyWorks: [],
-      availableSince: null,
-    };
-  }
-
-  const open = down.filter((w) => !isDeliveredComplete(w));
-  type Base = "envasado" | "codificado" | "finalizing";
-  type Cls = { w: WorkFact; kind: "ready" | "partial" | Base; base: Base; available: number };
-  const classified: Cls[] = open.map((w) => {
-    const target = workTarget(w);
-    const deliveredHere = sumDelivered(w);
-    const marked = w.marks.reduce((s, m) => s + m.quantity, 0);
-    // Disponible = marcado − entregado desde la confirmación, sin pasar de lo que falta entregar. Sin marca explícita NO hay disponibilidad.
-    const figs = availabilityFigures({ marked, delivered: deliveredHere, markBase: w.markBase ?? null });
-    let available = figs.available;
-    if (target != null) available = Math.min(available, Math.max(0, target - deliveredHere));
-    const pendingUnits = target == null ? 0 : Math.max(0, target - figs.covered);
-    // Un trabajo terminado pero sin confirmar sigue «en finalización»; el que no terminó, en su sector.
-    const base: Base = FINISHED.has(w.status) ? "finalizing" : w.sector === "CODIFICADO" ? "codificado" : "envasado";
-    if (available > EPS) return { w, kind: pendingUnits <= EPS ? "ready" : "partial", base, available };
-    return { w, kind: base, base, available: 0 };
-  });
-
-  const withStock = classified.filter((c) => c.available > EPS);
-  const available = withStock.reduce((s, c) => s + c.available, 0);
-  const allReady = classified.every((c) => c.kind === "ready");
-  const partialDelivery = delivered > EPS;
-  const pending = requested == null ? null : Math.max(0, requested - delivered - available);
-  // Marcas con unidades aún sin entregar: lo entregado se descuenta de las marcas más antiguas.
-  const readyWorks: ProductStage["readyWorks"] = [];
-  for (const c of withStock) {
-    let toDeduct = availabilityFigures({ marked: c.w.marks.reduce((s2, m) => s2 + m.quantity, 0), delivered: sumDelivered(c.w), markBase: c.w.markBase ?? null }).deliveredSince;
-    for (const m of [...c.w.marks].sort((a, b) => (a.at < b.at ? -1 : 1))) {
-      const used = Math.min(toDeduct, m.quantity);
-      toDeduct -= used;
-      const left = m.quantity - used;
-      if (left > EPS) readyWorks.push({ workItemId: c.w.id, markId: m.id, available: left, readySince: m.at });
+  if (allFinalDelivered && !reworkDown) {
+    const listoAt = lastDeliveryAt;
+    if (ctx.clientDelivered) {
+      return {
+        stage: "ENTREGADO",
+        substage: null,
+        internalStage: "ENTREGADO",
+        circuit,
+        stageStartedAt: null,
+        stageStartSource: null,
+        quantities: { unit, requested, delivered, pending: 0, available: 0, mixedUnits },
+        partialDelivery: false,
+        lastDeliveryAt,
+        milestones: milestonesOf(elab, entry.at, listoAt, ctx.clientDeliveredAt ?? lastDeliveryAt),
+        readyWorks: [],
+        availableSince: null,
+      };
     }
-  }
-  const availableSince = readyWorks.map((r) => r.readySince).sort()[0] ?? null;
-
-  if (allReady) {
+    const readyWorks = readyOf(down);
     return {
       stage: "LISTO",
       substage: null,
+      internalStage: "LISTO",
+      circuit,
       stageStartedAt: null,
       stageStartSource: null,
-      quantities: { unit, requested, delivered, pending, available, mixedUnits },
-      partialDelivery,
+      quantities: { unit, requested, delivered: 0, pending: 0, available: delivered, mixedUnits },
+      partialDelivery: false,
       lastDeliveryAt,
-      milestones: milestonesOf(elab, down, null),
+      milestones: milestonesOf(elab, entry.at, listoAt, null),
       readyWorks,
-      availableSince,
+      availableSince: readyWorks.map((r) => r.readySince).sort()[0] ?? null,
     };
   }
 
-  // Todavía hay algo sin confirmar o en proceso: etapa 2 (Envasado). «Finalización» si lo que falta está en Codificado o
-  // terminó y espera la confirmación de disponibilidad.
-  const notReady = classified.filter((c) => c.kind !== "ready");
-  const finalizing = notReady.every((c) => c.base === "codificado" || c.base === "finalizing");
-  const starts = notReady
-    .map((c) => envasadoStart(c.w))
-    .filter((s) => s.at)
-    .sort((a, b) => (a.at! < b.at! ? -1 : 1));
-  const start = starts[0] ?? { at: null, source: null };
+  // Todavía hay algo por producir, traspasar o entregar por el último sector. Con Codificado, mientras lo que falta está en
+  // Codificado (o ya traspasado a él) la etapa INTERNA es «En Codificado»; para el cliente sigue «En envasado».
+  const open = final.filter((w) => !isDeliveredComplete(w));
+  const inCodificado = circuit === "B" && open.length > 0 && open.every((w) => w.sector === "CODIFICADO" || w.viaCodificado || w.sentToCodificadoAt != null);
+  const pending = requested == null ? null : Math.max(0, requested - delivered);
+  const readyWorks = readyOf(down);
   return {
     stage: "ENVASADO",
-    substage: finalizing ? "FINALIZACION" : null,
-    stageStartedAt: start.at,
-    stageStartSource: start.source,
-    quantities: { unit, requested, delivered, pending, available, mixedUnits },
-    partialDelivery,
+    substage: inCodificado ? "FINALIZACION" : null,
+    internalStage: inCodificado ? "CODIFICADO" : "ENVASADO",
+    circuit,
+    stageStartedAt: entry.at,
+    stageStartSource: entry.source,
+    quantities: { unit, requested, delivered: 0, pending, available: delivered, mixedUnits },
+    partialDelivery: delivered > EPS,
     lastDeliveryAt,
-    milestones: milestonesOf(elab, down, null),
+    milestones: milestonesOf(elab, entry.at, null, null),
     readyWorks,
-    availableSince,
+    availableSince: readyWorks.map((r) => r.readySince).sort()[0] ?? null,
   };
+}
+
+/** Entregas finales registradas (una por línea de entrega) = lo que el último sector ya entregó y el cliente aún no recibió. */
+function readyOf(down: readonly WorkFact[]): ProductStage["readyWorks"] {
+  return down.flatMap((w) =>
+    w.deliveries.filter((d) => (d.quantity ?? 0) > EPS).map((d) => ({ workItemId: w.id, markId: d.key, available: d.quantity as number, readySince: d.at }))
+  );
 }
 
 function sumKnown(values: Array<number | null>): number | null {

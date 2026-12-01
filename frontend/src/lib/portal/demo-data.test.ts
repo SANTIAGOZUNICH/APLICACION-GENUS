@@ -24,7 +24,7 @@ describe("modo demostración — datos ficticios", () => {
     expect(byName(p, "Sérum antiedad").quantities.available).toBe(1500);
     const parcial = byName(p, "Acondicionador nutritivo");
     expect(parcial.partialDelivery).toBe(true);
-    expect(parcial.quantities).toMatchObject({ requested: 5000, delivered: 2000, available: 1500, pending: 1500 });
+    expect(parcial.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
     expect(parcial.stage).toBe("ENVASADO");
     const pendiente = byName(p, "Tónico capilar");
     expect(pendiente.stage).toBe("ENTREGADO");
@@ -47,7 +47,7 @@ describe("modo demostración — datos ficticios", () => {
     expect(byName(after, "Tónico capilar").deliveries[0]!.canConfirm).toBe(false);
     expect(byName(after, "Tónico capilar").deliveries[0]!.confirmation).not.toBeNull();
     // el resto queda igual
-    expect(byName(after, "Acondicionador nutritivo").deliveries[0]!.canConfirm).toBe(true);
+    expect(byName(after, "Mascarilla nutritiva").deliveries[0]!.confirmation).not.toBeNull();
     expect(after.products.map((p) => p.stage)).toEqual(before.products.map((p) => p.stage));
   });
 

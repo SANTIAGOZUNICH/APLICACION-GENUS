@@ -85,8 +85,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entrega sincronizada del mismo trabajo en Pos
     expect(ls[0]!.work_item_id).toBe(wed);
     expect(ds.filter((d) => String(d.observations).includes(`[sync-from:${wed}]`))).toHaveLength(2);
     // Pedido cerrado UNA sola vez; sin remitos, movimientos de stock ni órdenes nuevos.
-    expect((await q("select estado from production_pedidos where id = $1", [pedido]))[0]!.estado).toBe("ENTREGADO");
-    expect(await q("select 1 from production_pedido_status_events where pedido_id = $1 and to_estado = 'ENTREGADO'", [pedido])).toHaveLength(1);
+    expect((await q("select estado from production_pedidos where id = $1", [pedido]))[0]!.estado).toBe("LISTO_PARA_ENTREGAR");
+    expect(await q("select 1 from production_pedido_status_events where pedido_id = $1 and to_estado = 'LISTO_PARA_ENTREGAR'", [pedido])).toHaveLength(1);
     expect(Number((await q("select count(*)::int n from remitos"))[0]!.n)).toBe(before.remitos);
     expect(Number((await q("select count(*)::int n from mp_stock_movements"))[0]!.n)).toBe(before.movs);
     expect(Number((await q("select count(*)::int n from operational_orders"))[0]!.n)).toBeGreaterThanOrEqual(before.orders);

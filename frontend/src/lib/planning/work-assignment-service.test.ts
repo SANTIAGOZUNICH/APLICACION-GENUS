@@ -360,7 +360,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
     ({ assignWorkItemDurable } = await import("./work-assignment-service"));
   });
 
-  it("1) Envasado Masivo con Pedido → crea trabajo y pedido pasa a EN_ENVASADO", async () => {
+  it("1) ASIGNAR NO ES ENTREGAR: Envasado Masivo con Pedido → crea el trabajo y el pedido CONSERVA su estado", async () => {
     seedPedido("INGRESO");
     const result = await assignWorkItemDurable(
       {
@@ -376,16 +376,11 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
       actor
     );
     expect(result.item.productionPedidoId).toBe("pedido-1");
-    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_ENVASADO");
-    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(1);
-    expect(fakeDbHandle.productionPedidoStatusEvents[0]).toMatchObject({
-      fromEstado: "INGRESO",
-      toEstado: "EN_ENVASADO",
-      event: "WORK_ITEM_ASSIGNED",
-    });
+    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("INGRESO");
+    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(0);
   });
 
-  it("2) Envasado Premium con Pedido → pedido pasa a EN_ENVASADO", async () => {
+  it("2) Envasado Premium con Pedido → el pedido conserva su estado (solo la entrega de Elaboración lo pasa a EN_ENVASADO)", async () => {
     seedPedido("INGRESO");
     await assignWorkItemDurable(
       {
@@ -400,10 +395,10 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
       },
       actor
     );
-    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_ENVASADO");
+    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("INGRESO");
   });
 
-  it("3) Codificado con Pedido → pedido pasa a EN_CODIFICADO (estado real y distinto, migración 0029)", async () => {
+  it("3) Codificado con Pedido → asignar a Codificado no avanza el estado (EN_CODIFICADO lo escribe la entrega real de Envasado)", async () => {
     seedPedido("INGRESO");
     await assignWorkItemDurable(
       {
@@ -417,10 +412,10 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
       },
       actor
     );
-    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_CODIFICADO");
+    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("INGRESO");
   });
 
-  it("3b) Codificado sobre un pedido ya EN_ENVASADO avanza a EN_CODIFICADO (no retrocede, no se queda igual)", async () => {
+  it("3b) Codificado sobre un pedido ya EN_ENVASADO se queda en EN_ENVASADO (asignar no es entregar)", async () => {
     seedPedido("EN_ENVASADO");
     await assignWorkItemDurable(
       {
@@ -434,7 +429,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
       },
       actor
     );
-    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_CODIFICADO");
+    expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_ENVASADO");
   });
 
   it("3c) Envasado sobre un pedido ya EN_CODIFICADO NO retrocede a EN_ENVASADO", async () => {
@@ -476,7 +471,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
   });
 
   it("5) Nunca retrocede: un segundo trabajo en Elaboración no baja un pedido ya EN_ENVASADO", async () => {
-    seedPedido("INGRESO");
+    seedPedido("EN_ENVASADO");
     await assignWorkItemDurable(
       {
         sector: "ENVASADO_PREMIUM",
@@ -491,6 +486,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
       actor
     );
     expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_ENVASADO");
+    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(0);
 
     await assignWorkItemDurable(
       {
@@ -510,7 +506,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
     // no puede "retroceder" a EN_ELABORACION porque el segundo trabajo es
     // de un sector anterior en el flujo.
     expect(fakeDbHandle.productionPedidos.get("pedido-1")!.estado).toBe("EN_ENVASADO");
-    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(1);
+    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(0);
   });
 
   it("6) Pedido inexistente → PlanningValidationError 'Pedido no encontrado.', sin crear nada", async () => {
@@ -550,7 +546,7 @@ describe("assignWorkItemDurable — origen Pedido (fake tx)", () => {
     expect(second.replayed).toBe(true);
     expect(second.item.id).toBe(first.item.id);
     expect(fakeDbHandle.workItems.size).toBe(1);
-    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(1);
+    expect(fakeDbHandle.productionPedidoStatusEvents).toHaveLength(0);
   });
 
   it("8) Trabajo sin Pedido (productionPedidoId ausente) no toca production_pedidos", async () => {
