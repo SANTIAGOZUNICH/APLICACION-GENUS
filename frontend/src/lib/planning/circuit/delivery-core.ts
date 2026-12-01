@@ -28,6 +28,7 @@ import {
   planPartialDelivery,
   resolveDeliveryTarget,
 } from "./delivery-math";
+import { closureState, parseQuantity as parseLoose, type RuleWork } from "@/lib/circuito/rules";
 import { groupSiblings, syncObsMark, type DeliveryGroupCandidate } from "./delivery-group";
 import type { CircuitMovement, CircuitMovementType } from "./movements";
 
@@ -713,6 +714,100 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
 }
 
 /**
+ * Hechos de los trabajos del último sector de un pedido, con la MISMA forma y el MISMO origen que el derivado del Portal
+ * (`loadFacts`): trabajos vivos de Envasado/Codificado, entregas finales ACTIVAS (líneas + registros históricos sin líneas) y
+ * regularizaciones de producción vigentes. Así `closePedidoIfAllDelivered` y `deriveProductStage` deciden con la misma regla.
+ */
+async function loadClosureWorks(tx: Tx, pedidoId: string): Promise<{ works: RuleWork[]; adjusted: boolean }> {
+  const siblings: Array<{
+    id: string; operationalStatus: string; sector: string; parentWorkItemId: string | null; via: boolean | null; progressAt: Date | null; sentToCodificadoAt: Date | null;
+    plannedQuantity: string | null; unit: string | null; finishedQty: string | null; deliverableUnits: number | null; packagingTotalUnits: number | null;
+  }> = await tx
+    .select({
+      id: workItems.id,
+      operationalStatus: workItems.operationalStatus,
+      sector: workItems.sector,
+      parentWorkItemId: workItems.parentWorkItemId,
+      via: workItems.viaCodificado,
+      progressAt: workItems.progressUpdatedAt,
+      sentToCodificadoAt: workItems.sentToCodificadoAt,
+      plannedQuantity: workItems.plannedQuantity,
+      unit: workItems.unit,
+      finishedQty: workItems.finishedQty,
+      deliverableUnits: workItems.deliverableUnits,
+      packagingTotalUnits: workItems.packagingTotalUnits,
+    })
+    .from(workItems)
+    .where(
+      and(
+        eq(workItems.productionPedidoId, pedidoId),
+        sql`${workItems.deletedAt} IS NULL`,
+        sql`${workItems.sector} IN ('ENVASADO_MASIVO', 'ENVASADO_PREMIUM', 'CODIFICADO')`,
+        sql`${workItems.operationalStatus} <> 'cancelado'`,
+        sql`${workItems.status} <> 'CANCELADO'`
+      )
+    );
+  if (siblings.length === 0) return { works: [], adjusted: false };
+  const ids = siblings.map((s) => s.id);
+  const idList = sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `);
+  const lines: Array<{ id: string; work_item_id: string; at: Date | string; quantity: number | null }> = (
+    await tx.execute(sql`
+      select l.id::text as id, l.work_item_id::text as work_item_id, l.actual_delivered_at as at, l.quantity::float8 as quantity
+        from work_item_delivery_lines l
+        left join work_item_deliveries d on d.id = l.delivery_id
+       where l.work_item_id in (${idList}) and l.status = 'ACTIVA' and (d.id is null or (d.status::text = 'ENTREGADO' and d.deleted_at is null))`)
+  ).rows;
+  const legacy: Array<{ id: string; work_item_id: string; at: Date | string; quantity: string | null; synced: boolean }> = (
+    await tx.execute(sql`
+      select d.id::text as id, d.work_item_id::text as work_item_id, d.actual_delivered_at as at, d.quantity,
+             (coalesce(d.observations, '') like '%[sync-from:%') as synced
+        from work_item_deliveries d
+       where d.work_item_id in (${idList}) and d.status::text = 'ENTREGADO' and d.deleted_at is null
+         and not exists (select 1 from work_item_delivery_lines l2 where l2.delivery_id = d.id and l2.status = 'ACTIVA')`)
+  ).rows;
+  const iso = (v: Date | string) => (v instanceof Date ? v.toISOString() : new Date(v).toISOString());
+  const byWork = new Map<string, Array<{ key: string; at: string; quantity: number | null }>>();
+  const push = (workId: string, d: { key: string; at: string; quantity: number | null }) => {
+    const list = byWork.get(workId);
+    if (list) list.push(d);
+    else byWork.set(workId, [d]);
+  };
+  for (const l of lines) push(l.work_item_id, { key: `line:${l.id}`, at: iso(l.at), quantity: l.quantity == null ? null : Number(l.quantity) });
+  for (const l of legacy) {
+    // Entrega SINCRONIZADA (otra aparición del mismo trabajo, sin entrega física propia): su «cantidad» es solo la planificada del día,
+    // no una entrega: sin cantidad propia queda completa si el trabajo está `entregado` (mismo comportamiento de siempre del cierre).
+    const q = l.synced ? null : parseLoose(l.quantity);
+    push(l.work_item_id, { key: `delivery:${l.id}`, at: iso(l.at), quantity: typeof q === "number" ? q : null });
+  }
+  // Regularización de producción terminada (0103): si la tabla todavía no existe (migración pendiente) no hay regularizaciones.
+  let adjusted = false;
+  const reg = (await tx.execute(sql`select to_regclass('production_pedido_production_adjustments') as t`)).rows[0] as { t: string | null } | undefined;
+  if (reg?.t) {
+    const adj = (await tx.execute(sql`
+      select coalesce(sum(quantity), 0)::float8 as total from production_pedido_production_adjustments where production_pedido_id = ${pedidoId}::uuid and voided_at is null`)).rows[0] as { total: number } | undefined;
+    adjusted = Number(adj?.total ?? 0) > 1e-6;
+  }
+  // Trabajos de Envasado con un trabajo vivo de Codificado vinculado (traspasos parciales): `hasCodificadoChild`.
+  const withChild = new Set(siblings.filter((s) => s.sector === "CODIFICADO" && s.parentWorkItemId).map((s) => s.parentWorkItemId as string));
+  const works: RuleWork[] = siblings.map((s) => ({
+    id: s.id,
+    sector: s.sector,
+    status: s.operationalStatus,
+    viaCodificado: Boolean(s.via),
+    sentToCodificadoAt: s.sentToCodificadoAt ? s.sentToCodificadoAt.toISOString() : null,
+    progressUpdatedAt: s.progressAt ? s.progressAt.toISOString() : null,
+    hasCodificadoChild: withChild.has(s.id),
+    plannedQuantity: s.plannedQuantity,
+    unit: s.unit,
+    finishedQty: s.finishedQty,
+    deliverableUnits: s.deliverableUnits == null ? null : Number(s.deliverableUnits),
+    packagingTotalUnits: s.packagingTotalUnits == null ? null : Number(s.packagingTotalUnits),
+    deliveries: byWork.get(s.id) ?? [],
+  }));
+  return { works, adjusted };
+}
+
+/**
  * Cuando TODOS los trabajos del ÚLTIMO sector (Envasado/Codificado, no cancelados ni borrados) de un pedido registraron su entrega
  * final, el pedido pasa a LISTO_PARA_ENTREGAR. NO a ENTREGADO: la entrega final del último sector deja la mercadería lista; el
  * ENTREGADO es la entrega efectiva al cliente (la registra Producción). Monótono: nunca retrocede ni repite (si ya está LISTO o
@@ -736,29 +831,10 @@ export async function closePedidoIfAllDelivered(
     .limit(1);
   if (!pedido || pedido.estado === "ENTREGADO" || pedido.estado === "LISTO_PARA_ENTREGAR") return false;
 
-  const siblings = await tx
-    .select({ id: workItems.id, operationalStatus: workItems.operationalStatus, sector: workItems.sector, parentWorkItemId: workItems.parentWorkItemId, sector2: workItems.sector, via: workItems.viaCodificado, progressAt: workItems.progressUpdatedAt })
-    .from(workItems)
-    .where(
-      and(
-        eq(workItems.productionPedidoId, pedidoId),
-        sql`${workItems.deletedAt} IS NULL`,
-        sql`${workItems.sector} IN ('ENVASADO_MASIVO', 'ENVASADO_PREMIUM', 'CODIFICADO')`,
-        sql`${workItems.operationalStatus} <> 'cancelado'`,
-        sql`${workItems.status} <> 'CANCELADO'`
-      )
-    );
-  if (siblings.length === 0) return false;
-  // Un trabajo de Envasado cuyo total pasó a Codificado por traspasos (tiene un trabajo hijo de Codificado y ya terminó) es de TRÁNSITO:
-  // no entrega por sí mismo, la entrega final la hace Codificado.
-  const parents = new Set(siblings.map((s: { parentWorkItemId: string | null }) => s.parentWorkItemId).filter(Boolean));
-  const isTransit = (s: { id: string; operationalStatus: string }) => parents.has(s.id) && s.operationalStatus === "completo";
-  // Un trabajo de Codificado que es solo planificación (asignado, sin avance ni traspaso) mientras otro ya recibió el traspaso real no bloquea.
-  type Sib = { id: string; operationalStatus: string; sector: string; via: boolean; progressAt: Date | null; parentWorkItemId: string | null };
-  const hasReceiver = siblings.some((o: Sib) => o.sector === "CODIFICADO" && (o.via || o.parentWorkItemId));
-  const isStub = (s: Sib) => s.sector === "CODIFICADO" && !s.via && !s.parentWorkItemId && s.operationalStatus === "pendiente" && !s.progressAt && hasReceiver;
-  const final = siblings.filter((s: Sib) => !isTransit(s) && !isStub(s));
-  if (final.length === 0 || !final.every((s: { operationalStatus: string }) => s.operationalStatus === "entregado")) return false;
+  const { works, adjusted } = await loadClosureWorks(tx, pedidoId);
+  if (works.length === 0) return false;
+  // MISMA regla que el derivado del Portal (`deriveProductStage`): lo final (sin tránsitos ni stubs) entregó su cantidad objetivo.
+  if (!closureState(works, { adjusted }).allFinalDelivered) return false;
 
   const now = new Date();
   await tx
