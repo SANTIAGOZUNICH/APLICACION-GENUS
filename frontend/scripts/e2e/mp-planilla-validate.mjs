@@ -124,16 +124,18 @@ try {
   await waitRow(pp, "E2E-R-1");
   await typeInto(pp, "E2E-R-1", "Cantidad", "24", "mp-ingresos-grid", "Remito corregido por el proveedor");
   check("corregir la cantidad de un ingreso CONFIRMADO pide motivo y ajusta por diferencia (100 → 96)", await waitDb(async () => (await balance("E2E-MP-GLI")) === 96 && (await lotKg("E2E-MP-GLI"))[0] === 96));
-  check("la corrección queda auditada con el motivo", (await q("select 1 from inv_audit where payload->>'entityId' = $1 and payload->>'reason' = 'Remito corregido por el proveedor'", [(await ingreso("E2E-R-1")).id])).length === 1);
+  // Política vigente (hotfix #192): la planilla no pide ni envía motivo; queda el automático (usuario, fecha, valor anterior y nuevo).
+  check("la corrección queda auditada (motivo automático de la planilla, valor anterior y nuevo)", (await q("select 1 from inv_audit where payload->>'entityId' = $1 and payload->>'action' in ('update','cell_edit') and payload->>'reason' like 'Corrección directa en la planilla%'", [(await ingreso("E2E-R-1")).id])).length >= 1);
   await pp.reload();
   await nav(pp, "Ingresos MP");
   await waitRow(pp, "E2E-R-1");
   check("tras recargar, la grilla muestra el valor guardado (24)", (await (await cell(pp, "E2E-R-1", "Cantidad")).locator("input").inputValue()) === "24");
   await pp.screenshot({ path: `${OUT}/2-ingresos-corregido-recargado.png` });
 
-  // concurrencia: versión vieja → 409
+  // Política vigente (hotfix #192): Ingresos MP se edita como planilla, gana el último guardado (versión vieja NO bloquea). El conflicto
+  // por celda lo detecta el cliente con el valor esperado (ver grilla-sheets-pr3); Compras MP sí exige versión (más abajo).
   const stale = await pp.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_ingresos", changes: [{ id: (await ingreso("E2E-R-1")).id, field: "proveedor", value: "X", expectedVersion: "2020-01-01T00:00:00.000Z" }] } });
-  check("edición con versión vieja → 409 y no se pisa", stale.status() === 409 && (await ingreso("E2E-R-1")).proveedor === "PROV E2E", String(stale.status()));
+  check("edición con versión vieja en Ingresos MP: se acepta (planilla, gana el último; #192)", stale.status() === 200 && (await ingreso("E2E-R-1")).proveedor === "X", String(stale.status()));
 
   // ===== Stock MP: stock del código según el libro mayor =====
   await nav(pp, "Stock");
@@ -178,9 +180,9 @@ try {
   const prod = await openAs(E2E_USERS.produccion);
   const pr = prod.page;
   const denyCell = await pr.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_ingresos", changes: [{ id: (await ingreso("E2E-R-1")).id, field: "proveedor", value: "X", expectedVersion: (await ingreso("E2E-R-1")).updatedAt }] } });
-  check("Producción no edita ingresos MP (403)", denyCell.status() === 403, String(denyCell.status()));
+  check("Producción edita ingresos MP (permitido desde #192; Envasado/otros siguen en 403)", denyCell.status() === 200, String(denyCell.status()));
   const denySeed = await pr.request.post("/api/v1/mp-stock/ledger", { data: { action: "seed", codigo: "E2E-MP-NEW", seedQuantity: 10 } });
-  check("Producción no registra saldos iniciales del libro mayor (403)", denySeed.status() === 403, String(denySeed.status()));
+  check("Producción registra saldos iniciales del libro mayor (permitido desde #192)", denySeed.status() === 200, String(denySeed.status()));
   const canRead = await pr.request.get("/api/v1/mp-stock/ledger?codigo=E2E-MP-GLI");
   check("Producción sí lee el libro mayor", canRead.ok() && (await canRead.json()).balance?.stockActual === 90);
   await prod.ctx.close();
