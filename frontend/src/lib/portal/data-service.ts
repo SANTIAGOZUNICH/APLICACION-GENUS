@@ -33,12 +33,24 @@ import {
 import type { PortalSession } from "./auth-service";
 import { audit, isoOrNull, requireDb, str, PortalError, type Row, type SqlExec } from "./store";
 import { hmac } from "./security";
-import { loadNameIndex } from "./client-link";
-import { belongsToClient, manualStageOf, workOwner } from "./client-link-rules";
+import { buildNameIndex } from "./client-link-rules";
+import { belongsToClient, manualStageOf, type NameIndex } from "./client-link-rules";
 import type { PortalWorkSector } from "./stage-rules";
 
 const LIVE = sql`w.deleted_at is null and w.operational_cancelled_at is null and w.operational_status <> 'cancelado' and w.status::text <> 'CANCELADO'`;
 const inList = (ids: string[]) => sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `);
+
+/** Índice de nombres (nombre comercial + alias vigentes) en UNA sola consulta: mismo resultado que `client-link.loadNameIndex` (2 consultas). */
+export async function loadNameIndexOnce(db: SqlExec): Promise<NameIndex> {
+  const rows = (await db.execute(sql`
+    select 'C' as k, id::text as id, display_name as v from portal_clients
+    union all
+    select 'A' as k, client_id::text as id, name_key as v from portal_client_aliases where removed_at is null`)).rows as Row[];
+  return buildNameIndex(
+    rows.filter((r) => r.k === "C").map((c) => ({ id: String(c.id), displayName: String(c.v) })),
+    rows.filter((r) => r.k === "A").map((a) => ({ clientId: String(a.id), nameKey: String(a.v) }))
+  );
+}
 
 /** Excepciones por decreto cargadas por Producción (feriado extra o quitado). */
 export async function loadCalendarOptions(db: SqlExec = requireDb()): Promise<BusinessCalendarOptions> {
@@ -57,17 +69,31 @@ export async function loadCalendarOptions(db: SqlExec = requireDb()): Promise<Bu
  * trabajos SIN ningún ID (históricos) se vinculan por nombre, y únicamente si el nombre apunta a UN solo cliente (inequívoco).
  * Un trabajo cuyo ID y el de su pedido difieren (conflicto) no se muestra a nadie.
  */
-export async function findClientWorkIds(db: SqlExec, clientId: string): Promise<string[]> {
-  const index = await loadNameIndex(db);
-  const rows = (await db.execute(sql`
-    select w.id::text as id, w.client, w.portal_client_id::text as wid, p.portal_client_id::text as pid
-      from work_items w
-      left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
-     where ${LIVE}
-       and (w.portal_client_id = ${clientId}::uuid or p.portal_client_id = ${clientId}::uuid or (w.portal_client_id is null and p.portal_client_id is null))`)).rows as Row[];
-  return rows
-    .filter((r) => belongsToClient(workOwner(r.wid ? String(r.wid) : null, r.pid ? String(r.pid) : null), r.client, clientId, index))
-    .map((r) => String(r.id));
+export async function findClientWorkIds(db: SqlExec, clientId: string, nameIndex?: NameIndex): Promise<string[]> {
+  const index = nameIndex ?? (await loadNameIndexOnce(db));
+  // Dos consultas acotadas (ambas en paralelo) en lugar de traer cada trabajo candidato con su nombre:
+  //  1) vínculo por ID: solo los ids (índices por portal_client_id).
+  //  2) históricos SIN ningún ID: se agrupan por nombre y se resuelve UNA vez por nombre distinto (la pertenencia depende solo del nombre).
+  const [byId, byName] = await Promise.all([
+    db.execute(sql`
+      select w.id::text as id
+        from work_items w
+        left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
+       where ${LIVE} and (p.portal_client_id = ${clientId}::uuid or (p.portal_client_id is null and w.portal_client_id = ${clientId}::uuid))`),
+    db.execute(sql`
+      select w.client as client, array_agg(w.id::text) as ids
+        from work_items w
+        left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
+       where ${LIVE} and w.portal_client_id is null and p.portal_client_id is null
+       group by w.client`),
+  ]);
+  const ids = (byId.rows as Row[]).map((r) => String(r.id));
+  for (const r of byName.rows as Row[]) {
+    if (!belongsToClient({ kind: "name" }, r.client, clientId, index)) continue;
+    const list = Array.isArray(r.ids) ? (r.ids as unknown[]) : String(r.ids ?? "").replace(/^\{|\}$/g, "").split(",").filter(Boolean);
+    for (const id of list) ids.push(String(id));
+  }
+  return ids;
 }
 
 /** Ids de trabajos vivos de esos pedidos (+ los trabajos de Codificado vinculados por traspaso). Para el estado real de GENUS OS. */
@@ -89,8 +115,8 @@ const CANCELLED_WORK = sql`(w2.operational_cancelled_at is not null or w2.operat
  * manual de Producción). Vínculo principal = `production_pedidos.portal_client_id`; solo los pedidos sin ID (históricos) se
  * vinculan por nombre inequívoco. Nunca por parecido ni por parámetro del request.
  */
-export async function loadClientPedidos(db: SqlExec, clientId: string): Promise<RawPedidoRow[]> {
-  const index = await loadNameIndex(db);
+export async function loadClientPedidos(db: SqlExec, clientId: string, nameIndex?: NameIndex): Promise<RawPedidoRow[]> {
+  const index = nameIndex ?? (await loadNameIndexOnce(db));
   const rows = (await db.execute(sql`
     select p.id::text as id, p.op, p.producto, p.estado, p.cliente, p.portal_client_id::text as pid, to_char(p.fecha, 'YYYY-MM-DD') as fecha, p.q, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as estado_at,
            (select count(*)::int from work_items w2 where w2.production_pedido_id = p.id and w2.deleted_at is null and ${CANCELLED_WORK}) as cancelled_works
@@ -222,8 +248,10 @@ async function loadConfirmations(db: SqlExec, clientId: string): Promise<Map<str
 export type LoadedOverview = { overview: PortalOverviewData; facts: ClientFacts };
 
 export async function loadPortalOverview(clientId: string, now: Date = new Date(), db: SqlExec = requireDb()): Promise<LoadedOverview> {
-  const ids = await findClientWorkIds(db, clientId);
-  const [facts, confirmations, calendar, pedidos] = await Promise.all([loadFacts(db, ids), loadConfirmations(db, clientId), loadCalendarOptions(db), loadClientPedidos(db, clientId)]);
+  // Un ÚNICO índice de nombres por request (antes se cargaba dos veces: 2 consultas cada vez).
+  const index = await loadNameIndexOnce(db);
+  const ids = await findClientWorkIds(db, clientId, index);
+  const [facts, confirmations, calendar, pedidos] = await Promise.all([loadFacts(db, ids), loadConfirmations(db, clientId), loadCalendarOptions(db), loadClientPedidos(db, clientId, index)]);
   facts.pedidos = pedidos;
   const overview = buildOverview({ clientId, works: facts.works, deliveries: facts.deliveries, events: facts.events, marks: facts.marks, pedidos, clientDeliveries: facts.clientDeliveries, productionAdjustments: facts.productionAdjustments, confirmations, now, calendar });
   return { overview, facts };
@@ -314,3 +342,51 @@ export async function confirmReceipt(session: PortalSession, opaqueId: string, i
 }
 
 export { PortalError };
+
+// ───────────────────────── Firma barata de versión (atajo del 304) ─────────────────────────
+
+/** Una sola consulta que resume TODO lo que alimenta el overview (conteos + últimas marcas de tiempo). Cualquier alta/baja/edición la cambia. */
+async function computeDataSignature(db: SqlExec): Promise<string | null> {
+  try {
+    const r = (await db.execute(sql`
+      select concat_ws('|',
+        (select count(*) || ':' || coalesce(max(updated_at)::text, '') || ':' || coalesce(max(progress_updated_at)::text, '') || ':' || coalesce(sum(hashtext(concat_ws('~', id, client, product, sector, operational_status, status, completed_at, finished_qty, deliverable_units, packaging_total_units, planned_quantity, planned_date, production_pedido_id, portal_client_id, parent_work_item_id, deleted_at, operational_cancelled_at, quality_status, rework_requested_at))), 0) from work_items),
+        (select count(*) || ':' || coalesce(max(updated_at)::text, '') || ':' || coalesce(sum(hashtext(concat_ws('~', id, op, producto, cliente, estado, q, fecha, portal_client_id, deleted_at))), 0) from production_pedidos),
+        (select count(*) || ':' || coalesce(max(coalesce(annulled_at, created_at))::text, '') || ':' || coalesce(sum(hashtext(concat_ws('~', id, status, quantity, kind, actual_delivered_at, delivery_id))), 0) from work_item_delivery_lines),
+        (select count(*) || ':' || coalesce(max(updated_at)::text, '') || ':' || coalesce(sum(hashtext(concat_ws('~', id, status, quantity, actual_delivered_at, deleted_at))), 0) from work_item_deliveries),
+        (select count(*) || ':' || coalesce(max(created_at)::text, '') from operational_events),
+        (select count(*) || ':' || coalesce(max(coalesce(retracted_at, marked_at))::text, '') from portal_availability_marks),
+        (select count(*) || ':' || count(*) filter (where voided_at is null) || ':' || coalesce(max(coalesce(voided_at, created_at))::text, '') from production_pedido_client_deliveries),
+        (select count(*) || ':' || count(*) filter (where voided_at is null) || ':' || coalesce(max(coalesce(voided_at, created_at))::text, '') from production_pedido_production_adjustments),
+        (select count(*) || ':' || coalesce(max(created_at)::text, '') from production_pedido_status_events),
+        (select count(*) || ':' || coalesce(max(confirmed_at)::text, '') from portal_receipt_confirmations),
+        (select count(*) || ':' || count(*) filter (where read_at is null) || ':' || coalesce(max(created_at)::text, '') from portal_notifications),
+        (select count(*) || ':' || coalesce(max(coalesce(removed_at, created_at))::text, '') from portal_holiday_overrides),
+        (select count(*) || ':' || coalesce(max(modified_at)::text, '') from portal_clients),
+        (select count(*) || ':' || count(*) filter (where removed_at is null) || ':' || coalesce(max(coalesce(removed_at, created_at))::text, '') from portal_client_aliases)
+      ) as sig`)).rows as Row[];
+    return r[0]?.sig == null ? null : String(r[0].sig);
+  } catch (err) {
+    if (!isMissingSchemaError(err)) console.error("[portal] no se pudo calcular la firma de datos (se calcula todo)", err instanceof Error ? err.message : err);
+    return null; // sin firma ⇒ sin atajo: se calcula todo como siempre
+  }
+}
+
+const SIGNATURE_TTL_MS = 2_000;
+let sigCache: { at: number; value: Promise<string | null> } | null = null;
+
+/** Firma compartida por instancia: N clientes consultando cada 5 s cuestan UNA consulta cada 2 s (no una por cliente). */
+export function portalDataSignature(now: number = Date.now(), db: SqlExec = requireDb()): Promise<string | null> {
+  if (sigCache && now - sigCache.at < SIGNATURE_TTL_MS) return sigCache.value;
+  const value = computeDataSignature(db);
+  sigCache = { at: now, value };
+  void value.then((v) => {
+    if (v === null && sigCache?.value === value) sigCache = null;
+  });
+  return value;
+}
+
+/** Solo para pruebas. */
+export function resetPortalDataSignatureCache(): void {
+  sigCache = null;
+}

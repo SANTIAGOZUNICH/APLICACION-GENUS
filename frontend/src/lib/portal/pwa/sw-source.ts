@@ -6,7 +6,9 @@
  *  - NUNCA se cachea ni se intercepta /entregas/api/* (network-only), ni el HTML de las páginas (navegación network-only; si no hay
  *    red se muestra la página offline genérica, sin datos de ningún cliente), ni respuestas con `no-store`/`private`.
  *  - Al cerrar sesión / cambiar de usuario la página pide CLEAR_CACHES: se borran todas las caches del portal.
- * ACTUALIZACIÓN: la versión nueva queda «en espera» y avisa a la página; se activa solo cuando el usuario acepta (SKIP_WAITING).
+ * ACTUALIZACIÓN: la versión nueva queda «en espera» (sin skipWaiting por su cuenta); la PÁGINA decide cuándo activarla (SKIP_WAITING): sola si
+ *   no hay nada en curso, o cuando el usuario acepta el aviso. Al activarse hace `clients.claim()` y la página recarga una vez (controllerchange).
+ *   La versión del build viaja en el nombre de la caché y se informa a la página con GET_VERSION. Sesión y suscripción push NO se tocan.
  * PUSH: muestra siempre una notificación (requisito de iOS/Safari), dentro de waitUntil, con payload parseado con fallback y assets existentes;
  *       después manda el ACUSE de recepción a /entregas/api/push/ack. Al tocarla abre /entregas#pedido-… (solo rutas del portal).
  */
@@ -46,13 +48,17 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== STATIC_CACHE).map((k) => caches.delete(k))))
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== STATIC_CACHE).map((k) => caches.delete(k))))
+      .then(() => (self.clients && typeof self.clients.claim === "function" ? self.clients.claim() : undefined))
+      .catch(() => undefined)
   );
 });
 
 self.addEventListener("message", (event) => {
   const type = event.data && event.data.type;
   if (type === "SKIP_WAITING") self.skipWaiting();
+  if (type === "GET_VERSION" && event.source && typeof event.source.postMessage === "function") event.source.postMessage({ type: "VERSION", version: VERSION });
   if (type === "CLEAR_CACHES") {
     // Borra TODAS las caches del portal y vuelve a dejar solo los assets públicos básicos (página offline, íconos).
     event.waitUntil(
