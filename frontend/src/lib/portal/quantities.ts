@@ -1,4 +1,5 @@
-import { isPlanningStub, isTransit, type DeliveryFact, type WorkFact } from "./stage-rules";
+import { availableToPickUp as availableRule, finalDeliveries, remaining } from "@/lib/circuito/rules";
+import type { DeliveryFact, WorkFact } from "./stage-rules";
 
 /**
  * UNA única fuente de cantidades (solicitado / entregado / disponible para retirar / pendiente de fabricación) de un pedido-producto.
@@ -36,25 +37,7 @@ export function pedidoQuantity(q: number | null | undefined): number | null {
  * cantidad cuando el trabajo ya tiene entregas con cantidad (registro histórico/cierre sin renglón). Solo lectura.
  */
 export function finalDeliveriesOf(facts: readonly WorkFact[]): DeliveryFact[] {
-  const down = facts.filter((w) => w.sector !== "ELABORACION");
-  const final = down.filter((w) => !isTransit(w) && !isPlanningStub(w, down));
-  const out: DeliveryFact[] = [];
-  const keys = new Set<string>();
-  for (const w of final) {
-    const withQty = w.deliveries.some((d) => (d.quantity ?? 0) > 0);
-    const seen = new Set<string>();
-    for (const d of w.deliveries) {
-      if (keys.has(d.key)) continue;
-      const empty = !((d.quantity ?? 0) > 0);
-      if (empty && withQty) continue; // entrada sin cantidad duplicada
-      const sig = `${d.at}|${d.quantity ?? ""}`;
-      if (empty && seen.has(sig)) continue;
-      seen.add(sig);
-      keys.add(d.key);
-      out.push(d);
-    }
-  }
-  return out;
+  return finalDeliveries<WorkFact, DeliveryFact>(facts);
 }
 
 export const sumDeliveries = (ds: readonly DeliveryFact[]): number => ds.reduce((s, d) => s + (d.quantity ?? 0), 0);
@@ -63,7 +46,7 @@ export type ClientDeliveryFact = { id: string; quantity: number; at: string };
 export const sumClientDeliveries = (ds: readonly ClientDeliveryFact[]): number => ds.reduce((a, d) => a + (d.quantity > 0 ? d.quantity : 0), 0);
 
 /** Disponible para retirar = finalizado productivo − entregado al cliente (nunca negativo). */
-export const availableToPickUp = (produced: number, delivered: number): number => Math.max(0, produced - delivered);
+export const availableToPickUp = availableRule;
 
 export function resolvePortalQuantities(input: {
   pedidoQ: number | null | undefined;
@@ -84,10 +67,10 @@ export function resolvePortalQuantities(input: {
     unit: PEDIDO_UNIT,
     requested,
     delivered,
-    pending: input.closed ? 0 : Math.max(0, requested - produced),
+    pending: input.closed ? 0 : remaining(requested, produced),
     available: input.closed ? 0 : availableToPickUp(produced, rec),
     mixedUnits: false,
-    productionGap: input.closed ? Math.max(0, requested - delivered) : 0,
+    productionGap: input.closed ? remaining(requested, delivered) : 0,
   };
 }
 
