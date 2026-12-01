@@ -24,11 +24,11 @@ export function ProductCard({ product: p, detailHref, compact = false }: { produ
       {cancelled || (c.id < 2 && q.requested == null) ? null : (
       <div className="gp-facts" data-testid="facts">
         <div className="gp-fact"><span>Solicitado</span><b>{q.mixedUnits ? "Varias unidades" : fmtQty(q.requested, q.unit)}</b></div>
-        {!compact && hasFigures && p.stage !== "ELABORACION" ? <div className="gp-fact" data-testid="fact-available"><span>Disponible</span><b>{q.mixedUnits ? "—" : fmtQty(q.available, q.unit)}</b></div> : null}
+        {!compact && hasFigures && p.stage !== "ELABORACION" ? <div className="gp-fact" data-testid="fact-available"><span>Disponible para retirar</span><b>{q.mixedUnits ? "—" : fmtQty(q.available, q.unit)}</b></div> : null}
         {!compact && c.id >= 2 ? (
           <>
             <div className="gp-fact" data-testid="fact-delivered"><span>Entregado</span><b>{q.mixedUnits ? "—" : fmtQty(q.delivered, q.unit)}</b></div>
-            <div className="gp-fact" data-testid="fact-pending"><span>Pendiente</span><b>{q.mixedUnits ? "—" : fmtQty(q.pending, q.unit)}</b></div>
+            <div className="gp-fact" data-testid="fact-pending"><span>Pendiente de fabricación</span><b>{q.mixedUnits ? "—" : fmtQty(q.pending, q.unit)}</b></div>
           </>
         ) : null}
       </div>
@@ -36,9 +36,9 @@ export function ProductCard({ product: p, detailHref, compact = false }: { produ
       {p.availableSince && q.available > 0 ? (
         <p className="gp-note" data-testid="available-since" style={{ margin: "2px 0 0" }}>Disponible desde el {fmtDateTime(p.availableSince)}</p>
       ) : null}
-      {(p.partialDelivery || (q.available > 0 && p.stage !== "LISTO")) && p.stage !== "ENTREGADO" ? (
+      {(p.partialDelivery || (q.available > 0 && p.stage !== "LISTO") || (q.delivered > 0 && q.available > 0)) && p.stage !== "ENTREGADO" ? (
         <div className="gp-partial" data-testid="partial-note">
-          {p.partialDelivery ? "Entrega parcial" : "Disponibilidad parcial"}: solicitado {fmtQty(q.requested, q.unit)} · disponible {fmtQty(q.available, q.unit)} · entregado {fmtQty(q.delivered, q.unit)} · pendiente {fmtQty(q.pending, q.unit)}
+          {p.partialDelivery ? "Entrega parcial" : "Disponibilidad parcial"}: solicitado {fmtQty(q.requested, q.unit)} · entregado {fmtQty(q.delivered, q.unit)} · disponible para retirar {fmtQty(q.available, q.unit)} · pendiente de fabricación {fmtQty(q.pending, q.unit)}
         </div>
       ) : null}
       {showEta && p.countdown ? (

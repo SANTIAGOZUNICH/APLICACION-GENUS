@@ -14,10 +14,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { parseQuantity } from "@/lib/entregas/rules";
 import { getDb } from "@/lib/db/client";
+import { isMissingSchemaError } from "@/lib/db/missing-schema";
 import { osNotifications } from "@/lib/db/schema";
 import type { BusinessCalendarOptions } from "./business-days";
 import {
   buildOverview,
+  type RawClientDeliveryRow,
   type ConfirmationInfo,
   type PortalDeliveryView,
   type PortalOverviewData,
@@ -77,7 +79,7 @@ export async function findPedidoWorkIds(db: SqlExec, pedidoIds: string[]): Promi
   return rows.map((r) => String(r.id));
 }
 
-export type ClientFacts = { works: RawWorkRow[]; deliveries: RawDeliveryRow[]; events: RawEventRow[]; marks: RawMarkRow[]; pedidos: RawPedidoRow[] };
+export type ClientFacts = { works: RawWorkRow[]; deliveries: RawDeliveryRow[]; events: RawEventRow[]; marks: RawMarkRow[]; pedidos: RawPedidoRow[]; clientDeliveries: RawClientDeliveryRow[] };
 
 const CANCELLED_WORK = sql`(w2.operational_cancelled_at is not null or w2.operational_status = 'cancelado' or w2.status::text = 'CANCELADO')`;
 
@@ -110,7 +112,7 @@ export async function loadClientPedidos(db: SqlExec, clientId: string): Promise<
 
 /** Trae las filas operativas de esos trabajos. Lista blanca de columnas: nada confidencial se selecciona. */
 export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientFacts> {
-  if (!workIds.length) return { works: [], deliveries: [], events: [], marks: [], pedidos: [] };
+  if (!workIds.length) return { works: [], deliveries: [], events: [], marks: [], pedidos: [], clientDeliveries: [] };
   const list = inList(workIds);
   const works = (await db.execute(sql`
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
@@ -140,8 +142,22 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     select id::text as id, work_item_id::text as work_item_id, quantity, marked_at, delivered_before, retracted_at from portal_availability_marks
      where work_item_id in (${list})`)).rows as Row[];
 
+  // Entregas EFECTIVAS al cliente (no anuladas) de los pedidos de esos trabajos: vínculo por ID de pedido.
+  const pedidoIds = Array.from(new Set(works.map((r) => (r.pedido_id ? String(r.pedido_id) : "")).filter(Boolean)));
+  let cds: Row[] = [];
+  if (pedidoIds.length) {
+    try {
+      cds = (await db.execute(sql`
+        select id::text as id, production_pedido_id::text as pedido_id, quantity::float8 as quantity, delivered_at from production_pedido_client_deliveries
+         where production_pedido_id in (${inList(pedidoIds)}) and voided_at is null`)).rows as Row[];
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err; // migración 0102 pendiente: sin entregas al cliente registradas
+    }
+  }
+
   return {
     pedidos: [],
+    clientDeliveries: cds.map((r): RawClientDeliveryRow => ({ id: String(r.id), pedidoId: String(r.pedido_id), quantity: Number(r.quantity), at: isoOrNull(r.delivered_at)! })),
     marks: marks.map((r): RawMarkRow => ({ id: String(r.id), workItemId: String(r.work_item_id), quantity: Number(r.quantity), at: isoOrNull(r.marked_at)!, deliveredBefore: Number(r.delivered_before ?? 0), retracted: r.retracted_at != null })),
     works: works.map(
       (r): RawWorkRow => ({
@@ -196,7 +212,7 @@ export async function loadPortalOverview(clientId: string, now: Date = new Date(
   const ids = await findClientWorkIds(db, clientId);
   const [facts, confirmations, calendar, pedidos] = await Promise.all([loadFacts(db, ids), loadConfirmations(db, clientId), loadCalendarOptions(db), loadClientPedidos(db, clientId)]);
   facts.pedidos = pedidos;
-  const overview = buildOverview({ clientId, works: facts.works, deliveries: facts.deliveries, events: facts.events, marks: facts.marks, pedidos, confirmations, now, calendar });
+  const overview = buildOverview({ clientId, works: facts.works, deliveries: facts.deliveries, events: facts.events, marks: facts.marks, pedidos, clientDeliveries: facts.clientDeliveries, confirmations, now, calendar });
   return { overview, facts };
 }
 
@@ -230,7 +246,9 @@ async function findDelivery(db: SqlExec, clientId: string, opaqueId: string): Pr
   const { overview, facts } = await loadPortalOverview(clientId, new Date(), db);
   const view = overview.deliveries.find((d) => d.id === opaqueId);
   if (!view) return null;
-  const raw = facts.deliveries.find((d) => hmac("delivery", `${clientId}:${d.key}`).slice(0, 24) === opaqueId);
+  const asRaw = (d: { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null }): RawDeliveryRow => d;
+  const all: RawDeliveryRow[] = [...facts.deliveries, ...facts.clientDeliveries.map((c) => asRaw({ key: `cd:${c.id}`, workItemId: c.pedidoId, at: c.at, quantity: c.quantity, unit: null }))];
+  const raw = all.find((d) => hmac("delivery", `${clientId}:${d.key}`).slice(0, 24) === opaqueId);
   return raw ? { raw, view } : null;
 }
 

@@ -35,7 +35,7 @@ import {
   type ProductStage,
   type WorkFact,
 } from "./stage-rules";
-import { clientDeliveriesOf, resolvePortalQuantities, sumDeliveries } from "./quantities";
+import { finalDeliveriesOf, pedidoQuantity, resolvePortalQuantities, sumClientDeliveries, sumDeliveries, type ClientDeliveryFact } from "./quantities";
 
 export type RawWorkRow = {
   id: string;
@@ -93,6 +93,8 @@ export type RawPedidoRow = {
 };
 export type RawMarkRow = { id: string; workItemId: string; quantity: number; at: string; /** Entregado al confirmar (base). */ deliveredBefore?: number; retracted?: boolean };
 export type RawDeliveryRow = { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null };
+/** Entrega efectiva al cliente registrada (`production_pedido_client_deliveries`, no anulada). */
+export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null };
 export type RawEventRow = { workItemId: string; type: string; at: string };
 export type ConfirmationInfo = { at: string; by: string };
 
@@ -275,12 +277,16 @@ export function toWorkFact(
  * (`buildOverview`) y GENUS OS (`resolvePedidoEstados`): ASIGNAR NO ES ENTREGAR y el estado persistido adelantado se ignora; solo
  * «ENTREGADO» (entrega efectiva registrada por Producción) y «EN ELABORACIÓN» (pedido enviado a Elaboración) cuentan como declaración.
  */
-export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string) {
+export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string, clientDeliveries: readonly ClientDeliveryFact[] = []) {
   const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
   // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
   const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
   const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
-  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today });
+  const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
+  const produced = sumDeliveries(finalDeliveriesOf(facts));
+  const clientQty = sumClientDeliveries(clientDeliveries);
+  const lastClientAt = clientDeliveries.map((d) => d.at).sort().at(-1) ?? null;
+  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today, producedQty: produced, clientDeliveredQty: clientQty, lastClientDeliveryAt: lastClientAt, pedidoQ: pedidoQuantity(pedidoQ) });
   if (!derived) return null;
   // «En elaboración»: con fecha programada de Elaboración manda la FECHA (hoy >= fecha) o un avance real; asignar/enviar el pedido ya no alcanza.
   // Sin fecha programada se conserva la regla anterior (el pedido enviado a Elaboración cuenta desde que se asigna).
@@ -303,8 +309,7 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
     : derived;
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
   // Solicitado/entregado/pendiente: SIEMPRE desde el pedido original de Producción (no desde trabajos, asignaciones ni lotes).
-  const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
-  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, clientDelivered: stage.stage === "ENTREGADO" && clientDelivered, deliveredQty: sumDeliveries(clientDeliveriesOf(facts)), fallback: stage.quantities }) };
+  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, closed: stage.stage === "ENTREGADO" && clientDelivered, produced, clientDelivered: clientQty, fallback: stage.quantities }) };
   return { stage: shown, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
 }
 
@@ -317,6 +322,8 @@ export function buildOverview(input: {
   marks?: RawMarkRow[];
   /** Renglones de pedido sin trabajos vivos (recibidos o cancelados). */
   pedidos?: RawPedidoRow[];
+  /** Entregas efectivas al cliente (vigentes), vinculadas al pedido por ID. */
+  clientDeliveries?: RawClientDeliveryRow[];
   confirmations: ReadonlyMap<string, ConfirmationInfo>;
   now: Date;
   calendar?: BusinessCalendarOptions;
@@ -350,7 +357,9 @@ export function buildOverview(input: {
   const ready: PortalOverviewData["ready"] = [];
 
   for (const g of groups.values()) {
-    const resolved = resolveProductGroup(g.rows, g.facts, today);
+    const pedidoId = g.rows.find((r) => r.productionPedidoId)?.productionPedidoId ?? null;
+    const myClientDels = pedidoId ? (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId) : [];
+    const resolved = resolveProductGroup(g.rows, g.facts, today, myClientDels);
     if (!resolved) continue;
     const { stage, commercial, cs, estadoAt } = resolved;
     const down = g.rows.filter((r) => r.sector !== "ELABORACION");
@@ -370,7 +379,12 @@ export function buildOverview(input: {
 
     // Las entregas finales registradas por el último sector son un movimiento interno (el producto queda LISTO): al cliente se le
     // muestran como «entregas» (y puede confirmar recepción) recién cuando la entrega efectiva está registrada (ENTREGADO).
-    const dels: PortalDeliveryView[] = (cs.id === 6 ? clientDeliveriesOf(g.facts) : [])
+    // Historial: TODAS las entregas efectivas al cliente (fecha y cantidad). Un pedido cerrado SIN registros (histórico) conserva lo que
+    // mostraba: las entregas finales del último sector.
+    const histRows: Array<{ key: string; at: string; quantity: number | null; unit: string | null }> = myClientDels.length
+      ? myClientDels.map((c) => ({ key: `cd:${c.id}`, at: c.at, quantity: c.quantity, unit: c.unit ?? stage.quantities.unit }))
+      : cs.id === 6 ? finalDeliveriesOf(g.facts).map((d) => ({ key: d.key, at: d.at, quantity: d.quantity, unit: d.unit })) : [];
+    const dels: PortalDeliveryView[] = histRows
       .sort((a, b) => (a.at < b.at ? 1 : -1))
       .map((d) => {
         const conf = input.confirmations.get(d.key) ?? null;
@@ -438,7 +452,7 @@ export function buildOverview(input: {
       substage: null,
       stageIndex: stageIndex(manual ?? "ELABORACION"),
       message: !cs ? "Este producto fue cancelado." : manual ? messageFor(manual, null, 0) : "Recibimos tu pedido. Pronto lo vamos a programar.",
-      quantities: { ...resolvePortalQuantities({ pedidoQ: ped.q, clientDelivered: manual === "ENTREGADO", fallback: { unit: null, requested: null, delivered: 0, pending: null, available: 0, mixedUnits: false } }), available: manual === "LISTO" ? (ped.q ?? 0) : 0 },
+      quantities: { ...resolvePortalQuantities({ pedidoQ: ped.q, closed: manual === "ENTREGADO", produced: 0, clientDelivered: 0, fallback: { unit: null, requested: null, delivered: 0, pending: null, available: 0, mixedUnits: false } }), available: manual === "LISTO" ? (ped.q ?? 0) : 0 },
       partialDelivery: false,
       countdown: null,
       progressPct: manual ? visualProgress(manual, null, null) : 0,

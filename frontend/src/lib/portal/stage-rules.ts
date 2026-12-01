@@ -159,6 +159,13 @@ export type StageContext = {
   /** Entrega efectiva al cliente registrada (estado del pedido ENTREGADO, sin reproceso abierto). */
   clientDelivered?: boolean;
   clientDeliveredAt?: string | null;
+  /** Finalización productiva real (entregas finales del último sector, sin tránsitos ni Elaboración). Default: suma de entregas aguas abajo. */
+  producedQty?: number;
+  /** Entregas EFECTIVAS al cliente registradas (suma de las vigentes) y fecha de la última. */
+  clientDeliveredQty?: number;
+  lastClientDeliveryAt?: string | null;
+  /** Cantidad solicitada del pedido original (para saber si queda fabricación pendiente). */
+  pedidoQ?: number | null;
 };
 
 const FINISHED = new Set(["completo", "revision", "entregado"]);
@@ -309,7 +316,10 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   const circuit = circuitOf(down);
   const entry = envasadoEntry(elab, down);
   const final = down.filter((w) => !isTransit(w) && !isPlanningStub(w, down));
-  const delivered = down.reduce((s, w) => s + sumDelivered(w), 0);
+  const produced = ctx.producedQty ?? down.reduce((s, w) => s + sumDelivered(w), 0);
+  const clientQty = Math.max(0, ctx.clientDeliveredQty ?? 0);
+  /** DISPONIBLE PARA RETIRAR = finalización productiva − entregas efectivas al cliente (nunca negativa). */
+  const availableQty = Math.max(0, produced - clientQty);
   const lastDeliveryAt = latest(down.flatMap((w) => w.deliveries.map((d) => d.at)));
   const requestedRaw = sumKnown(final.map((w) => num(w.plannedQuantity)));
   const targetSum = sumKnown(final.map((w) => workTarget(w)));
@@ -317,9 +327,12 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   const allFinalDelivered = final.length > 0 && final.every(isDeliveredComplete);
   const reworkDown = down.some((w) => w.reworkOpen);
 
-  if (allFinalDelivered && !reworkDown) {
+  // ENTREGADO derivado: el cliente retiró todo lo producido y no hay fabricación pendiente (sin cierre manual de Producción).
+  const manufacturingPending = ctx.pedidoQ != null && ctx.pedidoQ - produced > EPS;
+  const allTaken = clientQty > EPS && availableQty <= EPS && !manufacturingPending;
+  if (allFinalDelivered && !reworkDown && (ctx.clientDelivered || allTaken || availableQty > EPS || clientQty <= EPS)) {
     const listoAt = lastDeliveryAt;
-    if (ctx.clientDelivered) {
+    if (ctx.clientDelivered || allTaken) {
       return {
         stage: "ENTREGADO",
         substage: null,
@@ -327,10 +340,10 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
         circuit,
         stageStartedAt: null,
         stageStartSource: null,
-        quantities: { unit, requested, delivered, pending: 0, available: 0, mixedUnits },
+        quantities: { unit, requested, delivered: ctx.clientDelivered ? Math.max(clientQty, produced) : clientQty, pending: 0, available: 0, mixedUnits },
         partialDelivery: false,
         lastDeliveryAt,
-        milestones: milestonesOf(elab, entry.at, listoAt, ctx.clientDeliveredAt ?? lastDeliveryAt),
+        milestones: milestonesOf(elab, entry.at, listoAt, (ctx.clientDelivered ? ctx.clientDeliveredAt : null) ?? ctx.lastClientDeliveryAt ?? ctx.clientDeliveredAt ?? lastDeliveryAt),
         readyWorks: [],
         availableSince: null,
         scheduleReached: null,
@@ -344,7 +357,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
       circuit,
       stageStartedAt: null,
       stageStartSource: null,
-      quantities: { unit, requested, delivered: 0, pending: 0, available: delivered, mixedUnits },
+      quantities: { unit, requested, delivered: clientQty, pending: 0, available: availableQty, mixedUnits },
       partialDelivery: false,
       lastDeliveryAt,
       milestones: milestonesOf(elab, entry.at, listoAt, null),
@@ -358,8 +371,8 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   // Codificado (o ya traspasado a él) la etapa INTERNA es «En Codificado»; para el cliente sigue «En envasado».
   const open = final.filter((w) => !isDeliveredComplete(w));
   const inCodificado = circuit === "B" && open.length > 0 && open.every((w) => w.sector === "CODIFICADO" || w.viaCodificado || w.sentToCodificadoAt != null);
-  const pending = requested == null ? null : Math.max(0, requested - delivered);
-  const readyWorks = readyOf(down);
+  const pending = requested == null ? null : Math.max(0, requested - produced);
+  const readyWorks = availableQty > EPS ? readyOf(down) : [];
   return {
     stage: "ENVASADO",
     substage: inCodificado ? "FINALIZACION" : null,
@@ -367,8 +380,8 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
     circuit,
     stageStartedAt: entry.at,
     stageStartSource: entry.source,
-    quantities: { unit, requested, delivered: 0, pending, available: delivered, mixedUnits },
-    partialDelivery: delivered > EPS,
+    quantities: { unit, requested, delivered: clientQty, pending, available: availableQty, mixedUnits },
+    partialDelivery: produced > EPS,
     lastDeliveryAt,
     milestones: milestonesOf(elab, entry.at, null, null),
     readyWorks,

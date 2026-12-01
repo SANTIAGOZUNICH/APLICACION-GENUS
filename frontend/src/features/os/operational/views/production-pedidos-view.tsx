@@ -46,6 +46,7 @@ import {
   buildExcelTsv,
   copyTextToClipboard,
 } from "@/features/os/operational/lib/excel-import-preview-utils";
+import { ClientDeliveryDialog } from "@/features/os/operational/components/client-delivery-dialog";
 import { LifecycleConfirmDialog } from "@/features/os/operational/components/lifecycle-confirm-dialog";
 import { syntheticLifecycleItem } from "@/features/os/operational/components/lifecycle-synthetic";
 import {
@@ -212,6 +213,7 @@ export function ProductionPedidosView() {
   const [fechaFrom, setFechaFrom] = useState("");
   const [fechaTo, setFechaTo] = useState("");
 
+  const [clientDeliveryFor, setClientDeliveryFor] = useState<ProductionPedidoRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft());
@@ -711,6 +713,7 @@ export function ProductionPedidosView() {
               renderRowActions={(r) => (
                 <div className="flex gap-2 text-xs">
                   <button type="button" className="underline" onClick={() => openEdit(r)}>Editar</button>
+                  <button type="button" className="underline" data-testid="pedido-entrega-cliente" onClick={() => setClientDeliveryFor(r)}>Entrega al cliente</button>
                   <button type="button" className="underline text-amber-300" onClick={() => { setDeleteId(r.id); setDeleteReason(""); }}>Eliminar</button>
                 </div>
               )}
@@ -857,6 +860,9 @@ export function ProductionPedidosView() {
                 <button type="button" className="underline" onClick={() => openEdit(r)}>
                   Editar
                 </button>
+                <button type="button" className="underline" data-testid="pedido-entrega-cliente" onClick={() => setClientDeliveryFor(r)}>
+                  Entrega al cliente
+                </button>
                 <button
                   type="button"
                   className="underline text-amber-300"
@@ -903,6 +909,9 @@ export function ProductionPedidosView() {
               <div className="mt-2 flex gap-3 text-xs">
                 <button type="button" className="underline" onClick={() => openEdit(r)}>
                   Editar
+                </button>
+                <button type="button" className="underline" data-testid="pedido-entrega-cliente" onClick={() => setClientDeliveryFor(r)}>
+                  Entrega al cliente
                 </button>
                 <button
                   type="button"
@@ -998,6 +1007,10 @@ export function ProductionPedidosView() {
             </div>
           </div>
         )}
+
+        {clientDeliveryFor && session ? (
+          <ClientDeliveryDialog session={session} pedidoId={clientDeliveryFor.id} title={`${clientDeliveryFor.op ?? ""} · ${clientDeliveryFor.cliente ?? ""} · ${clientDeliveryFor.producto ?? ""}`} onClose={() => setClientDeliveryFor(null)} onChanged={() => void reload()} />
+        ) : null}
 
         {pasteOpen && (
           <div className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--os-navy)]/50 p-2 sm:items-center sm:p-4">
