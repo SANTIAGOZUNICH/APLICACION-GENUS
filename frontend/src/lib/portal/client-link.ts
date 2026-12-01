@@ -280,3 +280,77 @@ export async function executeIdBackfill(staff: { email: string; sector: string }
   if (!canManagePortal(staff.sector)) throw new PortalError(PORTAL_FORBIDDEN_MESSAGE, 403, "FORBIDDEN");
   return runIdBackfill({ execute: true, actor: staff.email }, db);
 }
+
+// ───────────────────────── Resolución segura del cliente de UN pedido (Bloque D) ─────────────────────────
+
+export type PedidoClientVia = "id" | "name" | "ambiguous" | "none" | "missing";
+export type PedidoClientResolution = {
+  pedidoId: string;
+  via: PedidoClientVia;
+  /** Solo con `via` = «id» o «name» (nombre ÚNICO: la misma regla con la que el Portal ya le muestra el pedido al cliente). */
+  clientId: string | null;
+  cliente: string | null;
+  op: string | null;
+  /** Candidatos cuando el nombre es ambiguo. */
+  clientIds: string[];
+};
+
+/**
+ * Resuelve (SIN escribir) a qué cliente del Portal pertenece un pedido: su ID guardado; si es NULL, el nombre ÚNICO
+ * (`resolveName`, sin heurísticas nuevas). Ambiguo o sin coincidencia ⇒ `clientId` nulo: nunca se adivina.
+ */
+export async function resolvePedidoClient(db: SqlExec, pedidoId: string, index?: NameIndex): Promise<PedidoClientResolution> {
+  const p = ((await db.execute(sql`select portal_client_id::text as id, cliente, op from production_pedidos where id = ${pedidoId}::uuid`)).rows as Row[])[0];
+  const base = { pedidoId, cliente: p?.cliente == null ? null : String(p.cliente), op: p?.op == null ? null : String(p.op).trim() || null };
+  if (!p) return { ...base, via: "missing", clientId: null, clientIds: [] };
+  if (p.id) return { ...base, via: "id", clientId: String(p.id), clientIds: [] };
+  const r = resolveName(p.cliente, index ?? (await loadNameIndex(db)));
+  if (r.status === "unique") return { ...base, via: "name", clientId: r.clientId, clientIds: [r.clientId] };
+  if (r.status === "ambiguous") return { ...base, via: "ambiguous", clientId: null, clientIds: r.clientIds };
+  return { ...base, via: "none", clientId: null, clientIds: [] };
+}
+
+/**
+ * Auto-vínculo determinista e idempotente: solo `NULL → id` (nunca pisa un vínculo existente) y solo cuando el nombre es único.
+ * Propaga a los trabajos del pedido que no tienen ID (igual que el backfill). Devuelve true si escribió.
+ */
+export async function autoLinkPedidoByName(db: SqlExec, pedidoId: string, clientId: string, actor: string | null = null): Promise<boolean> {
+  const rows = (await db.execute(sql`update production_pedidos set portal_client_id = ${clientId}::uuid where id = ${pedidoId}::uuid and portal_client_id is null returning id`)).rows;
+  if (!rows.length) return false;
+  await db.execute(sql`update work_items set portal_client_id = ${clientId}::uuid where production_pedido_id = ${pedidoId}::uuid and portal_client_id is null`);
+  await audit(db, { clientId, type: "PEDIDO_VINCULADO", kind: "SISTEMA", actor, detail: { pedidoId, via: "name", before: null, after: clientId, origin: "silencio-push" } });
+  return true;
+}
+
+export const PEDIDO_SIN_VINCULO_EVENT = "PEDIDO_SIN_VINCULO";
+
+/**
+ * Deja un hallazgo AUDITABLE (una sola vez por pedido y motivo) de un pedido que no se pudo vincular: nombre ambiguo o sin cliente.
+ * El Bloque B (detector R09) lo puede leer de `portal_audit_events` (event_type = PEDIDO_SIN_VINCULO) o recalcular con `listUnlinkedPedidos`.
+ */
+export async function recordUnlinkedPedido(db: SqlExec, res: PedidoClientResolution): Promise<boolean> {
+  if (res.via !== "ambiguous" && res.via !== "none") return false;
+  const seen = (await db.execute(sql`
+    select 1 from portal_audit_events where event_type = ${PEDIDO_SIN_VINCULO_EVENT} and detail->>'pedidoId' = ${res.pedidoId} and detail->>'motivo' = ${res.via} limit 1`)).rows;
+  if (seen.length) return false;
+  await audit(db, { type: PEDIDO_SIN_VINCULO_EVENT, kind: "SISTEMA", actor: null, detail: { pedidoId: res.pedidoId, op: res.op, cliente: res.cliente, motivo: res.via, candidatos: res.clientIds } });
+  return true;
+}
+
+export type UnlinkedPedido = { pedidoId: string; op: string | null; cliente: string | null; estado: string; via: "name" | "ambiguous" | "none"; clientId: string | null; clientIds: string[] };
+
+/**
+ * Pedidos vivos con `portal_client_id` NULO y qué haría el vínculo: «name» (único: vinculable por backfill/silencio), «ambiguous» y «none»
+ * (requieren decisión humana). Solo lectura; es el insumo del hallazgo R09 del Bloque B.
+ */
+export async function listUnlinkedPedidos(db: SqlExec = getDb() as unknown as SqlExec): Promise<UnlinkedPedido[]> {
+  const index = await loadNameIndex(db);
+  const rows = (await db.execute(sql`select id::text as id, op, cliente, estado from production_pedidos where deleted_at is null and portal_client_id is null order by op nulls last, id`)).rows as Row[];
+  return rows.map((p): UnlinkedPedido => {
+    const r = resolveName(p.cliente, index);
+    const base = { pedidoId: String(p.id), op: p.op == null ? null : String(p.op), cliente: p.cliente == null ? null : String(p.cliente), estado: String(p.estado ?? "") };
+    if (r.status === "unique") return { ...base, via: "name", clientId: r.clientId, clientIds: [r.clientId] };
+    if (r.status === "ambiguous") return { ...base, via: "ambiguous", clientId: null, clientIds: r.clientIds };
+    return { ...base, via: "none", clientId: null, clientIds: [] };
+  });
+}

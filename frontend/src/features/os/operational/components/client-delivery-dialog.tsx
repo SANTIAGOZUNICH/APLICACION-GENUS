@@ -38,6 +38,10 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
   useEffect(() => void load(), [load]);
 
   const save = async () => {
+    // Validaciones antes del request (el servidor sigue siendo la autoridad).
+    const n = Number(qty.replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0) { setErr("La cantidad entregada debe ser mayor a 0."); return; }
+    if (q && n > q.available + 1e-6) { setErr(`La cantidad (${n}) supera lo disponible para retirar (${q.available}).`); return; }
     setBusy(true);
     setErr(null);
     try {
@@ -54,14 +58,20 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
     }
   };
   const voidIt = async (id: string) => {
+    if (busy) return;
     const reason = window.prompt("Motivo de la anulación");
     if (!reason?.trim()) return;
+    setBusy(true);
+    setErr(null);
     try {
-      await voidClientDeliveryApi(session, pedidoId, id, reason);
+      // Una clave por intento de anulación (doble clic/reintento = un solo efecto).
+      await voidClientDeliveryApi(session, pedidoId, id, reason, typeof crypto !== "undefined" ? crypto.randomUUID() : String(Math.random()));
       await load();
       onChanged?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Error");
+    } finally {
+      setBusy(false);
     }
   };
   const run = async (fn: () => Promise<void>) => {

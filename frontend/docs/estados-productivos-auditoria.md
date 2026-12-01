@@ -240,3 +240,22 @@ select p.id, p.op, p.cliente, p.producto, p.q as solicitado,
 Cada caso: si hubo merma legítima se deja cerrado; si quedan unidades fabricadas listas, reabrir y regularizar. Es una aproximación (no excluye entregas duplicadas ni reproceso): confirmar en el formulario, que usa la misma función que el Portal.
 
 **Pruebas:** `quantities.test.ts` (flujo 26492, históricas sin duplicar, tope, merma), `estados-productivos.db.integration.test.ts` (reabrir idempotente y concurrente, regularización, anulación, historial unificado, sin avisos, sin tocar stock/q).
+
+## 12. Vínculo por nombre y silencio de avisos (Bloque D, cierra el límite del #285)
+
+`silencePushStateForPedido` ya no sale en silencio cuando `production_pedidos.portal_client_id` es NULL. Criterio (`resolvePedidoClient`, `portal/client-link.ts`, mismo `resolveName` que usa el Portal, sin heurísticas nuevas):
+- **ID guardado**: como antes.
+- **Nombre ÚNICO**: se silencia igual y se auto-vincula `NULL→id` (idempotente, solo ese caso; propaga a trabajos sin ID; auditoría `PEDIDO_VINCULADO` con `origin: silencio-push`). `portalClientOfPedido` usa la misma resolución.
+- **Nombre AMBIGUO o sin cliente**: no se vincula ni se silencia. Ningún cliente ve ese pedido (el Portal tampoco lo resuelve), así que el worker no puede emitir su aviso: no hay envío mientras esté sin vincular. Queda un hallazgo `PEDIDO_SIN_VINCULO` en `portal_audit_events` (una vez por pedido y motivo) y `listUnlinkedPedidos()` informa `name`/`ambiguous`/`none` para el detector R09 del Bloque B. Acción humana: elegir el cliente del pedido o quitar el alias duplicado.
+- **D11 (editar el `op`)**: `planOrderRekeys` (`push/push-rekey.ts`) migra el estado notificado a la clave nueva solo si en el cliente desapareció exactamente UNA clave `op:` y apareció exactamente UNA, y el pedido del `op` nuevo existía antes del último movimiento del estado viejo y se editó después; si no, se comporta como antes. Auditoría `PUSH_ORDER_REKEY`. Límite: sin ID de pedido en el estado (requeriría migración) no cubre renombres simultáneos de varios pedidos del mismo cliente.
+
+No cambia cuándo salen los avisos legítimos, ni el piloto/envío general (apagado), ni el cálculo de estados. Pruebas: `portal-vinculo-silencio.db.integration.test.ts`, `push-rekey.test.ts`.
+
+## 13. Invariantes de escritura de cantidades (Circuito · Bloque C)
+
+Cierra las 4 escrituras sin invariante del plan (`circuito-estabilizacion-plan.md` §3.3). Reglas puras en `production-pedidos/invariants.ts` (servidor autoritativo + mensajes previos en el frontend). Sin migración, sin cambiar fórmulas de estado/cantidad.
+- **I1 entregado al cliente ≤ producido (+ regularizado):** anular o reducir una entrega FINAL (`cancelInternalDelivery`/`editInternalDelivery` y `annulDeliveryInTx`) se revisa dentro de la misma transacción (pedido bloqueado `for update`; si falla se revierte todo) y se rechaza con «Anulá primero la entrega al cliente».
+- **Anular entrega al cliente** (`voidClientDelivery`): transacción única, `for update` del pedido (serializa con registrar), auditoría `ENTREGA_CLIENTE_ANULADA`, `silencePushStateForPedido` (0 avisos) y clave de idempotencia obligatoria en la API (también para registrar). Misma clave = mismo resultado; claves distintas sobre la misma entrega = una sola anulación.
+- **Formulario de pedido (`update`):** control optimista por `updatedAt` (409; la API exige `expectedVersion`). `q` no baja por debajo de max(producido, entregado) sin `qOverrideReason` (formulario) / `overrideReason` (celda); queda auditado `PEDIDO_Q_REDUCIDA`.
+- **Cierre manual ENTREGADO** con producción registrada y producido < `q`: rechazo `PEDIDO_CLOSURE_SHORTFALL` salvo `confirmClosureWithShortfall` + `closureReason`; queda `PEDIDO_CERRADO_CON_MERMA` en `production_pedido_status_events` (sin tocar `q`, stock ni entregas). Un pedido sin trabajos vivos no se bloquea.
+- Pruebas: `circuito-invariantes.db.integration.test.ts` (12) + `invariants.test.ts`. Pendiente: `patchCells` evalúa el piso de `q` antes de la transacción de CAS (ventana mínima); «Rehacer» y bajas masivas no consultan entregas al cliente.

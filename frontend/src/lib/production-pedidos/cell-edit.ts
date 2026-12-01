@@ -36,6 +36,8 @@ export interface PedidoCellChange {
   field: PedidoCellField;
   value: string;
   expectedVersion: string;
+  /** Solo para `q`: motivo explícito para bajarla por debajo de lo producido/entregado (auditado). */
+  overrideReason?: string;
 }
 export interface PedidoCellFailure {
   index: number;

@@ -251,6 +251,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [ids.b1]);
     const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
     await markReadyForDelivery(envasado as never, { workItemId: ids.b1, idempotencyKey: `it-pu-${RUN}-b1` });
+    (await import("@/lib/portal/data-service")).resetPortalDataSignatureCache(); // la firma compartida se reutiliza hasta 2 s (así se mide el cambio al instante)
     const changed = await get(tag);
     expect(changed.status).toBe(200);
     expect(changed.headers.get("etag")).not.toBe(tag);

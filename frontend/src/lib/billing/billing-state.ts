@@ -2,6 +2,7 @@
  * Reglas puras del Control de facturación. Sin importes: solo unidades.
  * Pedido ≠ producido ≠ entregado ≠ facturado. Entregar NO es facturar, y facturar NO mueve stock ni cambia lo entregado.
  */
+import { remaining } from "@/lib/circuito/rules";
 
 export const DELIVERY_STATES = ["SIN_ENTREGAS", "ENTREGA_PARCIAL", "ENTREGA_COMPLETA"] as const;
 export type DeliveryState = (typeof DELIVERY_STATES)[number];
@@ -62,8 +63,8 @@ export function computeInvoicingState(q: BillingQuantities): InvoicingState {
 }
 
 export function computeBalances(q: BillingQuantities) {
-  const pendingDelivery = q.requested != null ? Math.max(0, round6(q.requested - q.delivered)) : null;
-  const pendingInvoice = Math.max(0, round6(q.delivered - q.invoiced));
+  const pendingDelivery = q.requested != null ? round6(remaining(q.requested, q.delivered)) : null;
+  const pendingInvoice = round6(remaining(q.delivered, q.invoiced));
   return { pendingDelivery, pendingInvoice };
 }
 
