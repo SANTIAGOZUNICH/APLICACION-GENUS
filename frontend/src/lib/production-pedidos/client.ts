@@ -6,6 +6,7 @@ import type { OrdersClientSession } from "@/lib/orders/orders-client";
 import type {
   ProductionPedidoCreateInput,
   ProductionPedidoInput,
+  ProductionPedidoUpdateInput,
   ProductionPedidoListFilters,
   ProductionPedidoRecord,
 } from "./types";
@@ -96,10 +97,18 @@ export async function fetchNextOpApi(session: OrdersClientSession): Promise<stri
   }
 }
 
+/** El servidor pide una confirmación explícita (cierre con faltante / bajar `q` bajo lo producido): la UI la muestra y reintenta con el motivo. */
+export class PedidoConfirmationRequiredError extends Error {
+  constructor(message: string, readonly code: "PEDIDO_CLOSURE_SHORTFALL" | "PEDIDO_Q_BELOW_PRODUCED") {
+    super(message);
+    this.name = "PedidoConfirmationRequiredError";
+  }
+}
+
 export async function updateProductionPedidoApi(
   session: OrdersClientSession,
   id: string,
-  input: ProductionPedidoInput
+  input: ProductionPedidoUpdateInput
 ): Promise<ProductionPedidoRecord> {
   const res = await fetch(`/api/v1/production-pedidos/${id}`, {
     method: "PATCH",
@@ -107,7 +116,8 @@ export async function updateProductionPedidoApi(
     headers: headers(session),
     body: JSON.stringify(input),
   });
-  const body = (await res.json()) as { item?: ProductionPedidoRecord; error?: string };
+  const body = (await res.json()) as { item?: ProductionPedidoRecord; error?: string; code?: string };
+  if (!res.ok && (body.code === "PEDIDO_CLOSURE_SHORTFALL" || body.code === "PEDIDO_Q_BELOW_PRODUCED")) throw new PedidoConfirmationRequiredError(publicError(body, "Confirmá la operación"), body.code);
   if (!res.ok) throw new Error(publicError(body, "No se pudo actualizar el pedido"));
   return body.item!;
 }
@@ -242,8 +252,8 @@ export async function registerClientDeliveryApi(session: OrdersClientSession, pe
   if (!res.ok) throw new Error(publicError(body, "No se pudo registrar la entrega"));
 }
 
-export async function voidClientDeliveryApi(session: OrdersClientSession, pedidoId: string, deliveryId: string, reason: string): Promise<void> {
-  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "DELETE", credentials: "include", headers: headers(session), body: JSON.stringify({ deliveryId, reason }) });
+export async function voidClientDeliveryApi(session: OrdersClientSession, pedidoId: string, deliveryId: string, reason: string, idempotencyKey: string): Promise<void> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "DELETE", credentials: "include", headers: headers(session), body: JSON.stringify({ deliveryId, reason, idempotencyKey }) });
   const body = (await res.json()) as { error?: string };
   if (!res.ok) throw new Error(publicError(body, "No se pudo anular la entrega"));
 }

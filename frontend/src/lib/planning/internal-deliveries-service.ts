@@ -728,6 +728,12 @@ async function mutateLine(tx: Tx, actor: PlanningActor, input: MutationInput): P
     await tx.update(workItems).set({ finishedQty: finishedAfter }).where(eq(workItems.id, item.id));
   }
 
+  // INVARIANTE entregado al cliente ≤ producido: anular/reducir una entrega final no puede dejar al pedido con más entregado al cliente que producido.
+  // (Si falla se revierte TODA la transacción.)
+  if (cancel || newQty < oldQty - DELIVERY_EPSILON) {
+    const conflict = await (await import("@/lib/production-pedidos/client-deliveries")).findClientDeliveryConflict(tx, [item.id]);
+    if (conflict) throw new PlanningValidationError(conflict);
+  }
   // El trabajo ya no está entregado (se canceló o se bajó una entrega): el pedido no puede seguir figurando ENTREGADO.
   if (nextQuantities.length === 0 || !complete) await reopenPedidoIfNotAllDelivered(tx, item.id, { email: actor.email, sector: actor.sector, displayName: actorName });
   await tx.insert(internalDeliveryChanges).values({

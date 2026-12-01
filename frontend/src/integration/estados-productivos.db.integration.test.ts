@@ -590,7 +590,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await deliverEnv(env, null); // finalizado productivo 2.640 (todo lo que registró el sistema)
     await settle();
     // Cierre incorrecto como ENTREGADO por Producción.
-    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO" } as never);
+    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO", confirmClosureWithShortfall: true, closureReason: "test: cierre incorrecto reproducido" } as never);
     await settle();
     expect((await product(c.product)).quantities).toMatchObject({ requested: 5000, delivered: 2640, available: 0, pending: 0 });
     const finalQty = Number((await q("select coalesce(sum(quantity),0)::float8 as s from work_item_delivery_lines where work_item_id = $1::uuid and status = 'ACTIVA'", [env]))[0]!.s);
@@ -661,7 +661,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await deliverEnv(env, null);
     await settle();
     // Cierre incorrecto SIN que el worker lo procese todavía, y estado ya notificado bajo (envasado).
-    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO" } as never);
+    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO", confirmClosureWithShortfall: true, closureReason: "test: cierre incorrecto reproducido" } as never);
     await q("update portal_push_order_state set last_rank = 4 where client_id = $1::uuid and order_ref = $2", [A.id, c.op]);
     await q("delete from portal_push_outbox where client_id = $1::uuid and order_ref = $2 and event_type in ('LISTO','ENTREGADO')", [A.id, c.op]);
     const snap = async () => ({ types: await types(c.op), n: (await q("select (select count(*) from portal_push_outbox)::int as o, (select count(*) from portal_notifications)::int as p, (select count(*) from os_notifications)::int as s"))[0] });
