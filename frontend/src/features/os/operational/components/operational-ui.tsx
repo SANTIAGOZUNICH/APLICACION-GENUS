@@ -211,6 +211,8 @@ export function useViewportSheetHeight(enabled: boolean, extra: number, deps: Re
   useEffect(() => {
     if (!enabled) return;
     const calc = () => {
+      // El temporizador de 400 ms puede dispararse ya desmontado el entorno (pruebas lentas): no hay ventana, no se calcula.
+      if (typeof window === "undefined") return;
       const top = ref.current?.getBoundingClientRect().top ?? 200;
       // Una hoja que empieza bajo el primer pantallazo (detalle de un día bajo el calendario) se va a ver desplazando la página:
       // se le da casi todo el alto de la ventana (no el poco que le queda a esa altura).
