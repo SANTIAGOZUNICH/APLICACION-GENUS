@@ -214,18 +214,18 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
     expect(t2.deliveries[0]!.canConfirm).toBe(false);
     expect(t2.deliveries[0]!.confirmation).not.toBeNull();
     // la entrega parcial y la ya confirmada no cambian
-    expect(again.products.find((x) => x.product === "Acondicionador nutritivo")!.deliveries[0]!.canConfirm).toBe(true);
+    expect(again.products.find((x) => x.product === "Acondicionador nutritivo")!.deliveries).toHaveLength(0); // entrega parcial del sector: no es entrega al cliente
     // otra sesión no ve la confirmación de esta, y no puede usar ids ajenos
     const pb = await d.demoPayload(b.session);
     expect(pb.products.find((x) => x.product === "Tónico capilar")!.deliveries[0]!.canConfirm).toBe(true);
     expect(await d.demoConfirmReceipt(b.session, tonico.deliveries[0]!.id)).toEqual({ ok: false, reason: "not_found" });
     expect(await d.demoConfirmReceipt(b.session, "f".repeat(24))).toEqual({ ok: false, reason: "not_found" });
-    // el parcial también se puede confirmar; reiniciar deja todo como al principio
-    expect((await d.demoConfirmReceipt(reloaded, parcial.deliveries[0]!.id)).ok).toBe(true);
+    // el parcial no tiene entregas confirmables; reiniciar deja todo como al principio
+    expect(parcial.deliveries).toHaveLength(0);
     await d.demoReset(reloaded);
     const fresh = await d.demoPayload((await d.resolveDemoSession(a.sessionToken))!);
     expect(fresh.products.find((x) => x.product === "Tónico capilar")!.deliveries[0]!.canConfirm).toBe(true);
-    expect(fresh.products.find((x) => x.product === "Acondicionador nutritivo")!.deliveries[0]!.canConfirm).toBe(true);
+    expect(fresh.products.find((x) => x.product === "Acondicionador nutritivo")!.deliveries).toHaveLength(0);
   });
 
   // ───────────────────────── El acceso real no cambia ─────────────────────────

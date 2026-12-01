@@ -9,6 +9,7 @@ import "server-only";
  */
 import { sql } from "drizzle-orm";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
+import { resolvePedidoEstados } from "@/lib/production-pedidos/estado-real";
 import { isFeatureMemoryAllowed } from "@/lib/db/feature-schema";
 import type { DashboardDeliveryRow, DashboardPedidoRow, DashboardRows, DashboardWorkRow } from "./types";
 
@@ -90,6 +91,16 @@ export async function loadDashboardData(): Promise<DashboardLoadedData> {
         q: numOrNull(r.q),
       };
     });
+    // Indicadores con el estado REAL (derivado de entregas reales, igual que el Portal), no el guardado por una asignación.
+    try {
+      const real = await resolvePedidoEstados(db as never, pedidos);
+      for (const p of pedidos) {
+        const st = real.get(p.id);
+        if (st) p.estado = st;
+      }
+    } catch (err) {
+      console.error("[dashboard] no se pudo derivar el estado real de los pedidos; se usa el guardado", err);
+    }
     const works: DashboardWorkRow[] = (workRes.rows as Record<string, unknown>[]).map((r) => {
       track(r.updated_at);
       const sector = String(r.sector);

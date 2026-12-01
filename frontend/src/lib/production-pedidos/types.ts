@@ -47,7 +47,13 @@ export type ProductionPedidoRecord = {
   ml: number | null;
   kg: number | null;
   kgDisplay: string;
+  /**
+   * Estado REAL para mostrar (GENUS OS): derivado de las entregas reales entre sectores con el MISMO cálculo que el Portal
+   * (`resolvePedidoEstados`). Lo guardado en la base queda en `estadoPersistido`.
+   */
   estado: ProductionPedidoStatus | null;
+  /** Valor guardado en `production_pedidos.estado` (solo presente cuando difiere del estado real mostrado). */
+  estadoPersistido?: ProductionPedidoStatus | null;
   createdBy: string | null;
   createdBySector: string | null;
   updatedBy: string | null;

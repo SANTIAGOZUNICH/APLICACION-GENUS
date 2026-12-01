@@ -103,15 +103,15 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const pedA2 = await mkPedido(`OP-A2-${RUN}`, "CREMA A2", NAME_A);
     ids.a1elab = await mkWork(NAME_A, "SHAMPOO A1", "ELABORACION", { status: "en_curso", pedido: pedA1, qty: "300" });
     await event(ids.a1elab, "ITEM_ASSIGNED", "2026-10-05T13:00:00Z");
-    ids.a2env = await mkWork(NAME_A, "CREMA A2", "ENVASADO_MASIVO", { status: "revision", pedido: pedA2, qty: "5000", completedAt: HOURS(5) });
-    // «Listo para entregar» es una confirmación EXPLÍCITA del último sector: sin ella un trabajo terminado NO figura como listo.
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    ids.markCrema = (await markReadyForDelivery({ email: "it-env@laboratoriogenus.com.ar", sector: "ENVASADO_MASIVO", displayName: "IT Envasado" }, { workItemId: ids.a2env, idempotencyKey: `it-portal-${RUN}-crema` })).markId;
+    ids.a2env = await mkWork(NAME_A, "CREMA A2", "ENVASADO_MASIVO", { status: "entregado", pedido: pedA2, qty: "5000", completedAt: HOURS(5) });
+    // «Listo para entregar» = el último sector (Envasado, circuito A) registró su ENTREGA FINAL completa; sin ella un trabajo terminado NO es listo.
+    ids.lineCrema = await deliver(ids.a2env, "CREMA A2", NAME_A, 5000, HOURS(4));
     ids.cancelado = await mkWork(NAME_A, "PRODUCTO CANCELADO A", "ENVASADO_MASIVO", { status: "pendiente" });
     await q("update work_items set operational_status = 'cancelado', operational_cancelled_at = now() where id = $1", [ids.cancelado]);
     // Cliente B: un producto con una entrega final y datos internos que NO deben filtrarse.
     const pedB = await mkPedido(`OP-B-${RUN}`, "GEL B SECRETO", NAME_B);
     ids.benv = await mkWork(NAME_B, "GEL B SECRETO", "ENVASADO_MASIVO", { status: "entregado", pedido: pedB, qty: "1000" });
+    await q("update production_pedidos set estado = 'ENTREGADO' where id = $1::uuid", [pedB]); // entrega EFECTIVA al cliente
     ids.bdelivery = await deliver(ids.benv, "GEL B SECRETO", NAME_B, 1000, "2026-10-14T15:00:00Z");
   }, 180_000);
 
@@ -233,7 +233,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     expect(a.products.some((p) => b.products.some((x) => x.id === p.id))).toBe(false);
   });
 
-  it("etapas reales: Elaboración con su fecha de asignación; Envasado confirmado como disponible = Listo; pedido con varios productos", async () => {
+  it("etapas reales: Elaboración con su fecha de asignación; entrega final de Envasado = Listo; pedido con varios productos", async () => {
     const { loadPortalOverview } = await data();
     const { overview } = await loadPortalOverview(A.id, new Date());
     const shampoo = overview.products.find((p) => p.product === "SHAMPOO A1")!;
@@ -246,9 +246,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     expect(crema.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 5000 });
     expect(overview.summary).toMatchObject({ elaboracion: 1, listos: 1, inProcess: 2 });
     expect(overview.ready).toHaveLength(1);
+    expect(crema.deliveries).toHaveLength(0); // listo ≠ entregado al cliente
   });
 
-  it("pasos: Elaboración→Envasado→Codificado (sigue en finalización, NO entregado)→Listo", async () => {
+  it("pasos: Elaboración→Envasado→Codificado (sigue en finalización, NO entregado)→entrega final de Codificado→Listo→Entregado", async () => {
     const { loadPortalOverview } = await data();
     const ped = await mkPedido(`OP-FLOW-${RUN}`, "LOCION FLUJO", NAME_A);
     const elab = await mkWork(NAME_A, "LOCION FLUJO", "ELABORACION", { status: "completo", pedido: ped, qty: "800" });
@@ -257,6 +258,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const stageOf = async () => (await loadPortalOverview(A.id, now)).overview.products.find((p) => p.product === "LOCION FLUJO")!;
     expect((await stageOf()).stage).toBe("ELABORACION"); // terminada en traspaso: todavía no pasó a Envasado
     const env = await mkWork(NAME_A, "LOCION FLUJO", "ENVASADO_PREMIUM", { status: "pendiente", pedido: ped, qty: "800" });
+    await event(env, "ITEM_ASSIGNED", "2026-10-08T10:00:00Z");
+    // Asignado a Envasado, pero Elaboración todavía NO entregó: sigue en Elaboración.
+    expect((await stageOf()).stage).toBe("ELABORACION");
+    await event(elab, "SENT_TO_ENVASADO", "2026-10-09T10:00:00Z");
     await event(env, "RECEIVED_FROM_ELABORACION", "2026-10-09T10:00:00Z");
     const s1 = await stageOf();
     expect(s1.stage).toBe("ENVASADO");
@@ -269,11 +274,14 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     expect(s2.quantities.delivered).toBe(0);
     // Codificado termina: solo falta entregar → Listo para entregar.
     await q("update work_items set operational_status = 'revision', completed_at = $2::timestamptz where id = $1", [env, HOURS(0.05)]);
-    // Codificado terminó, pero SIN confirmación explícita todavía no es «Listo» (no hay inferencia por cierre de tareas).
+    // Codificado terminó, pero sin su entrega final todavía no es «Listo».
     expect(await stageOf()).toMatchObject({ stage: "ENVASADO", substage: "FINALIZACION" });
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    await markReadyForDelivery({ email: "it-cod@laboratoriogenus.com.ar", sector: "CODIFICADO" }, { workItemId: env, idempotencyKey: `it-portal-${RUN}-flow` });
+    await q("update work_items set operational_status = 'entregado' where id = $1", [env]);
+    await deliver(env, "LOCION FLUJO", NAME_A, 800, HOURS(0.02));
     expect((await stageOf()).stage).toBe("LISTO");
+    // Entrega efectiva al cliente (estado del pedido) → Entregado.
+    await q("update production_pedidos set estado = 'ENTREGADO' where id = $1::uuid", [ped]);
+    expect((await stageOf()).stage).toBe("ENTREGADO");
     ids.flowEnv = env;
   });
 
@@ -285,8 +293,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     const p = (await loadPortalOverview(A.id)).overview.products.find((x) => x.product === "SERUM PARCIAL")!;
     expect(p.stage).not.toBe("ENTREGADO");
     expect(p.partialDelivery).toBe(true);
-    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 2000, pending: 3000 });
-    expect(p.deliveries).toHaveLength(1);
+    expect(p.quantities).toMatchObject({ requested: 5000, delivered: 0, available: 2000, pending: 3000 });
+    expect(p.deliveries).toHaveLength(0);
   });
 
   it("una transferencia interna (traspaso entre sectores) NO es una entrega al cliente", async () => {
@@ -340,7 +348,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
   });
 
   // ───────────────────────── Avisos ─────────────────────────
-  it("aviso «producto listo»: una sola vez por marca, sin duplicar al repetir el escaneo y SIN encolar ningún correo", async () => {
+  it("aviso «producto listo»: una sola vez por entrega final del último sector, sin duplicar al repetir el escaneo y SIN encolar ningún correo", async () => {
     const { scanPortalNotifications } = await notify();
     await q("delete from portal_notifications where client_id = $1::uuid", [A.id]);
     const outbox = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
@@ -360,7 +368,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
 
   it("producto que ya estaba listo hace días (más de 48 h): queda registrado como leído, sin aviso nuevo", async () => {
     const { scanPortalNotifications } = await notify();
-    await q("update portal_availability_marks set marked_at = now() - interval '10 days' where id = $1::uuid", [ids.markCrema]);
+    await q("update work_item_delivery_lines set actual_delivered_at = now() - interval '10 days' where id = $1::uuid", [ids.lineCrema]);
     await q("delete from portal_notifications where client_id = $1::uuid", [A.id]);
     const s = await scanPortalNotifications(new Date());
     expect(s.readySilenced).toBeGreaterThanOrEqual(1);

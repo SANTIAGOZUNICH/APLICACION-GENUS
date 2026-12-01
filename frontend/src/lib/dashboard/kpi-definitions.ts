@@ -102,7 +102,7 @@ export const DASHBOARD_KPI_DEFINITIONS: Record<DashboardKpiKey, DashboardKpiDefi
     criterion:
       "Pedidos del período (por fecha de pedido) cuyo estado actual es INGRESO, EN ELABORACIÓN, EN ENVASADO o EN CODIFICADO. " +
       "No incluye los listos para entregar ni los entregados (los tres grupos suman el total). Pedidos sin estado se informan aparte.",
-    source: "production_pedidos (estado, fecha)",
+    source: "production_pedidos (fecha) + estado REAL derivado de entregas entre sectores (mismo cálculo que el Portal)",
     dateBasis: "pedido",
     accuracy: "exacto",
     pendingValidation:
@@ -112,7 +112,7 @@ export const DASHBOARD_KPI_DEFINITIONS: Record<DashboardKpiKey, DashboardKpiDefi
     key: "pedidos_entregados",
     label: "Pedidos entregados",
     criterion: "Pedidos del período (por fecha de pedido) con estado ENTREGADO.",
-    source: "production_pedidos (estado, fecha)",
+    source: "production_pedidos (fecha) + estado REAL derivado de entregas entre sectores (mismo cálculo que el Portal)",
     dateBasis: "pedido",
     accuracy: "exacto",
     pendingValidation: "Confirmar que «Acumulado año» de la planilla se refiere al año del pedido y no al de la entrega.",
@@ -123,7 +123,7 @@ export const DASHBOARD_KPI_DEFINITIONS: Record<DashboardKpiKey, DashboardKpiDefi
     criterion:
       "Pedidos del período (por fecha de pedido) con estado LISTO PARA ENTREGAR (GENUS OS no tiene un estado «en despacho» " +
       "separado; la planilla lo define igual: «listos para entregar»).",
-    source: "production_pedidos (estado, fecha)",
+    source: "production_pedidos (fecha) + estado REAL derivado de entregas entre sectores (mismo cálculo que el Portal)",
     dateBasis: "pedido",
     accuracy: "adaptado",
     pendingValidation: "Confirmar que «despacho» = «listo para entregar» y que no hay un paso posterior distinto.",

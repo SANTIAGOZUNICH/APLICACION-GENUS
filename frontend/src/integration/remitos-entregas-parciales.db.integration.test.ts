@@ -234,7 +234,7 @@ describe.skipIf(Boolean(PROBLEM))(`Remitos por entrega parcial y auditoría del 
     const pid = String(pedido!.id);
     const id = await newWork("ENVASADO_MASIVO", "1000", "1000", pid);
     await deliver(masivo, id, 1000, [{ cajas: 10, unidadesPorCaja: 100 }]);
-    expect((await q("select estado from production_pedidos where id = $1", [pid]))[0]!.estado).toBe("ENTREGADO");
+    expect((await q("select estado from production_pedidos where id = $1", [pid]))[0]!.estado).toBe("LISTO_PARA_ENTREGAR");
     const r = await rem();
     const svc = await ids();
     const [d] = (await r.listDeliveriesOfWork(id)).deliveries;

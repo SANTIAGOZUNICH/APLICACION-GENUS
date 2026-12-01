@@ -58,24 +58,22 @@ export function belongsToClient(owner: RowOwner, rawName: unknown, clientId: str
 }
 
 /**
- * Estado manual del PEDIDO (production_pedidos.estado, lo que edita Producción o setean los servicios del circuito) → etapa que ve el
- * cliente. Es UNA de las vías reales de «Listo para entregar» y «Entregado» (junto con la marca de disponibilidad y las entregas
- * registradas): LISTO_PARA_ENTREGAR → LISTO y ENTREGADO → ENTREGADO. «TERMINADO» es alias legacy de LISTO_PARA_ENTREGAR.
+ * Estado del PEDIDO (production_pedidos.estado) → etapa que ve el cliente cuando el pedido NO tiene trabajos vivos. ASIGNAR NO ES
+ * ENTREGAR: los estados EN_ENVASADO / EN_CODIFICADO / LISTO_PARA_ENTREGAR no son evidencia por sí solos (los escribían asignaciones
+ * y se pueden editar a mano): el avance a Envasado/Listo lo deciden las entregas REALES entre sectores (ver stage-rules). Solo valen
+ * dos declaraciones explícitas de Producción: EN_ELABORACION (el pedido fue enviado a Elaboración) y ENTREGADO (entrega efectiva).
  */
 export type ManualStage = "ELABORACION" | "ENVASADO" | "LISTO" | "ENTREGADO";
 export function manualStageOf(estado: string | null | undefined): ManualStage | null {
   const e = String(estado ?? "").trim().toUpperCase().replace(/\s+/g, "_");
   if (e === "EN_ELABORACION") return "ELABORACION";
-  if (e === "EN_ENVASADO" || e === "EN_CODIFICADO") return "ENVASADO";
-  if (e === "LISTO_PARA_ENTREGAR" || e === "TERMINADO") return "LISTO";
   if (e === "ENTREGADO") return "ENTREGADO";
   return null;
 }
 
-/** Override del estado de un producto CON trabajos según el estado del pedido: solo «Listo» y «Entregado» (el resto lo deciden los trabajos). */
-export function pedidoEstadoOverride(estado: string | null | undefined): "LISTO" | "ENTREGADO" | null {
-  const m = manualStageOf(estado);
-  return m === "LISTO" || m === "ENTREGADO" ? m : null;
+/** Entrega efectiva al cliente declarada en el pedido (único override: «Entregado»; «Listo» lo decide la entrega final del último sector). */
+export function pedidoEstadoOverride(estado: string | null | undefined): "ENTREGADO" | null {
+  return manualStageOf(estado) === "ENTREGADO" ? "ENTREGADO" : null;
 }
 
 /** Los id válidos de cliente viajan como uuid: cualquier otra cosa se descarta (nunca se interpola en SQL). */
@@ -89,11 +87,20 @@ export function choicesMatching(text: unknown, choices: ReadonlyArray<{ id: stri
 }
 
 /**
- * ¿Producción ya ENVIÓ el pedido a un sector? Al asignar el trabajo (p. ej. a Elaboración) el pedido pasa a EN_ELABORACION
+ * ¿Producción ya ENVIÓ el pedido a Elaboración? (únicos estados que cuentan: los demás no son evidencia de avance, ver manualStageOf) Al asignar el trabajo (p. ej. a Elaboración) el pedido pasa a EN_ELABORACION
  * (production_pedidos.estado, monótono). Para el cliente eso es «En elaboración» desde ese momento, aunque el operario todavía
  * no haya registrado avance en el trabajo. Antes solo se miraba el avance del trabajo y el envío quedaba como «Pedido programado».
  */
-export function pedidoSentToSector(estado: string | null | undefined): boolean {
+export function pedidoSentToElaboracion(estado: string | null | undefined): boolean {
   const e = String(estado ?? "").trim().toUpperCase();
-  return e === "EN_ELABORACION" || e === "EN_PROCESO" || e === "EN_ENVASADO" || e === "EN_CODIFICADO" || e === "LISTO_PARA_ENTREGAR" || e === "TERMINADO";
+  return e === "EN_ELABORACION" || e === "EN_PROCESO";
+}
+
+/**
+ * El pedido ya PASÓ por Elaboración según su estado (EN_ENVASADO / EN_CODIFICADO / LISTO_PARA_ENTREGAR / TERMINADO). Solo sirve para
+ * saber que Producción lo envió a Elaboración (un trabajo de Elaboración existe); NO es evidencia de entrega a Envasado ni de «Listo».
+ */
+export function pedidoPastElaboracion(estado: string | null | undefined): boolean {
+  const e = String(estado ?? "").trim().toUpperCase();
+  return e === "EN_ENVASADO" || e === "EN_CODIFICADO" || e === "LISTO_PARA_ENTREGAR" || e === "TERMINADO";
 }

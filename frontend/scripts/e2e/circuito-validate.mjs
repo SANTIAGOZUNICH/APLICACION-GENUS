@@ -151,7 +151,7 @@ try {
   const d1r = await post(cod, `/api/v1/work-items/${destM}/codificado`, { action: "deliver", idempotencyKey: kd });
   check("Reintento/doble clic de la entrega con la misma clave: misma entrega, sin duplicados", d1r.ok() && (await json(d1r)).replayed === true && (await lines(destM)).length === 1);
   const pedAfter1 = (await q("select estado from production_pedidos where id = $1", [pedido1]))[0].estado;
-  check("Pedido pasa a ENTREGADO cuando todos sus trabajos de despacho están entregados (con evento)", pedAfter1 === "ENTREGADO" && (await q("select 1 from production_pedido_status_events where pedido_id = $1 and to_estado = 'ENTREGADO'", [pedido1])).length === 1);
+  check("Pedido pasa a LISTO_PARA_ENTREGAR (la entrega EFECTIVA al cliente la registra Producción) cuando todos sus trabajos de despacho están entregados (con evento)", pedAfter1 === "LISTO_PARA_ENTREGAR" && (await q("select 1 from production_pedido_status_events where pedido_id = $1 and to_estado = 'LISTO_PARA_ENTREGAR'", [pedido1])).length === 1);
   check("Notificación a Producción: entrega final desde Codificado", (await notifs()).some((n) => n.title.startsWith("Entrega final") && /Codificado/.test(n.message)));
 
   // ===== 4. Envasado → Entrega final CON validación de cajas + parciales =====
@@ -175,15 +175,15 @@ try {
   check("Doble clic/reintento (misma clave): una sola entrega parcial", p1r.ok() && (await json(p1r)).replayed === true && (await lines(b.id)).length === 1);
   const tooMuch = await live(masivo, { action: "deliver_work", workItemId: `native:${b.id}`, actorSectorId: "ENVASADO_MASIVO", idempotencyKey: randomUUID(), deliverQuantity: 700, sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString() });
   check("No se puede entregar más que el saldo (sin 'stock negativo')", tooMuch.status() === 400 && /saldo/i.test((await json(tooMuch)).error ?? ""));
-  check("Pedido NO queda ENTREGADO con una parcial pendiente ni con otro trabajo sin entregar", (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado !== "ENTREGADO");
+  check("Pedido NO queda LISTO_PARA_ENTREGAR con una parcial pendiente ni con otro trabajo sin entregar", (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado !== "LISTO_PARA_ENTREGAR");
   const arch = await live(produccion, { action: "archive_delivery", id: agg1.id, actorSectorId: "PRODUCCION", actorName: "E2E" });
   check("Una entrega PARCIAL no se puede archivar (400) y sigue vigente", arch.status() === 400 && (await q("select archived from work_item_deliveries where id = $1", [agg1.id]))[0].archived === false, String(arch.status()));
   const p2 = await live(masivo, { action: "deliver_work", workItemId: `native:${b.id}`, actorSectorId: "ENVASADO_MASIVO", idempotencyKey: randomUUID(), sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString() });
   const p2b = await json(p2);
   check("Parcial posterior por el saldo completa la cantidad: trabajo entregado", p2.ok() && p2b.complete === true && (await wi(b.id)).operational_status === "entregado" && (await lines(b.id)).length === 2 && (await lines(b.id)).reduce((s, l) => s + Number(l.quantity), 0) === 1000);
-  check("Pedido sigue sin ENTREGADO mientras falte el otro trabajo", (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado !== "ENTREGADO");
+  check("Pedido sigue sin LISTO_PARA_ENTREGAR mientras falte el otro trabajo", (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado !== "LISTO_PARA_ENTREGAR");
   const dirB2 = await live(direccion, { action: "deliver_work", workItemId: `native:${b2.id}`, actorSectorId: "DIRECCION", idempotencyKey: randomUUID(), sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString() });
-  check("Dirección puede registrar la entrega de cualquier trabajo; con el último trabajo el pedido pasa a ENTREGADO (monótono)", dirB2.ok() && (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado === "ENTREGADO", String(dirB2.status()) + (await json(dirB2)).error);
+  check("Dirección puede registrar la entrega de cualquier trabajo; con el último trabajo el pedido pasa a LISTO_PARA_ENTREGAR (la entrega EFECTIVA al cliente la registra Producción) (monótono)", dirB2.ok() && (await q("select estado from production_pedidos where id = $1", [pedido3]))[0].estado === "LISTO_PARA_ENTREGAR", String(dirB2.status()) + (await json(dirB2)).error);
   check("Notificaciones de entrega parcial y final a Producción", (await notifs()).some((n) => /parcial/i.test(n.title)) && (await notifs()).some((n) => n.title.startsWith("Entrega final") && /Envasado Masivo/.test(n.message)));
 
   // ===== 5. Permisos por sector =====

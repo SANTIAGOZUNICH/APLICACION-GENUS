@@ -177,7 +177,9 @@ async function touchPedidoEnEnvasado(
   workItemId: string,
   pedidoId: string | null | undefined,
   actor: PlanningActor,
-  event: string
+  event: string,
+  /** EN_CODIFICADO = entrega REAL de Envasado a Codificado (monótono: nunca baja un pedido ya listo o entregado). */
+  target: "EN_ENVASADO" | "EN_CODIFICADO" = "EN_ENVASADO"
 ) {
   if (!pedidoId) return;
   const [pedido] = await tx
@@ -188,21 +190,33 @@ async function touchPedidoEnEnvasado(
   if (!pedido) return;
   if (pedido.estado === "ENTREGADO") return;
   const from = pedido.estado;
-  if (from === "EN_ENVASADO") return;
+  if (from === target) return;
+  if (target === "EN_CODIFICADO" && from === "LISTO_PARA_ENTREGAR") return;
   await tx
     .update(productionPedidos)
-    .set({ estado: "EN_ENVASADO", updatedBy: actor.email, updatedAt: new Date() })
+    .set({ estado: target, updatedBy: actor.email, updatedAt: new Date() })
     .where(eq(productionPedidos.id, pedidoId));
   await tx.insert(productionPedidoStatusEvents).values({
     pedidoId,
     workItemId,
     fromEstado: from,
-    toEstado: "EN_ENVASADO",
+    toEstado: target,
     actorEmail: actor.email,
     actorSector: actor.sector,
     event,
     motivo: normalizeOptionalReason(null),
   });
+}
+
+/** Entrega REAL de Envasado a Codificado (envío o traspaso parcial): el pedido pasa a EN_CODIFICADO (interno; para el cliente sigue «En envasado»). */
+export async function touchPedidoEnCodificado(
+  tx: ReturnType<typeof getDb>,
+  workItemId: string,
+  pedidoId: string | null | undefined,
+  actor: PlanningActor,
+  event: string
+) {
+  await touchPedidoEnEnvasado(tx, workItemId, pedidoId, actor, event, "EN_CODIFICADO");
 }
 
 /**
@@ -457,7 +471,7 @@ export async function handoffToCodificadoInTx(
     });
   }
 
-  await touchPedidoEnEnvasado(
+  await touchPedidoEnCodificado(
     tx as unknown as ReturnType<typeof getDb>,
     id,
     updated.productionPedidoId,

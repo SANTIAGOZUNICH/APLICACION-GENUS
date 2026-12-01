@@ -45,6 +45,12 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: notificaciones push en Postgres real$
     await q("update work_items set operational_status = $2, production_pedido_id = $3::uuid, completed_at = $4::timestamptz where id = $1", [it.id, over.status ?? "pendiente", over.pedido ?? null, over.completedAt ?? null]);
     return it.id;
   }
+  /** Entrega FINAL real del último sector (registro de entrega del circuito). */
+  async function deliver(workItemId: string, quantity: number | null) {
+    const { getDb } = await import("@/lib/db/client");
+    const { recordDeliveryInTx } = await import("@/lib/planning/circuit/delivery-core");
+    return getDb().transaction((tx) => recordDeliveryInTx(tx, { workItemId, actor: produccion as never, quantity, idempotencyKey: `it-push-${RUN}-${randomUUID()}` } as never));
+  }
   /** Mueve trabajos entre Elaboración y Envasado respetando la restricción de sector/asignación. */
   const moveTo = (sector: "ELABORACION" | "ENVASADO_MASIVO", workIds: string[]) =>
     q(
@@ -263,9 +269,13 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: notificaciones push en Postgres real$
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [w1]);
     await markReadyForDelivery(envasado as never, { workItemId: w1, idempotencyKey: `it-pp-${RUN}-w1` });
     await s.runPushWorker(deps);
+    expect(await types()).toEqual(["ENVASADO"]); // la marca no alcanza: falta la entrega final
+    await deliver(w1, 5000); // entrega final del primer producto; el segundo sigue pendiente
+    await s.runPushWorker(deps);
     expect(await types()).toEqual(["ENVASADO"]); // sin «Listo» prematuro
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [w2]);
     await markReadyForDelivery(envasado as never, { workItemId: w2, idempotencyKey: `it-pp-${RUN}-w2` });
+    await deliver(w2, 5000);
     await s.runPushWorker(deps);
     await s.runPushWorker(deps);
     expect(await types()).toEqual(["ENVASADO", "LISTO"]);

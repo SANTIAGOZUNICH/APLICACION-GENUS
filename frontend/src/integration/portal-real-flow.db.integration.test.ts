@@ -220,20 +220,28 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: GENUS TEST con el flujo operativo rea
     expect(pushSvc.received.filter((x) => x.path.endsWith("/dev1")).at(-1)!.message?.title).toBe("¡Tu pedido está en envasado!");
   });
 
-  it("6 · Listo para entregar (marca explícita real): título nuevo; Entregado por el registro real de entregas (cron)", async () => {
+  it("6 · entrega final de Envasado → «Listo para entregar» (push); entrega efectiva al cliente → «Entregado» (cron)", async () => {
     const destId = String((await q("select id::text as id from work_items where production_pedido_id = $1::uuid and sector = 'ENVASADO_MASIVO'", [pedidoId]))[0]!.id);
+    // Envasado termina y marca disponibilidad: NO alcanza (la marca ya no mueve el estado).
     await q("update work_items set operational_status = 'revision', completed_at = now(), finished_qty = '500' where id = $1::uuid", [destId]);
     const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
     await markReadyForDelivery(envasado as never, { workItemId: destId, idempotencyKey: `it-rf-${RUN}-mark` });
     await flush();
+    expect(await statusOf()).toBe("En envasado");
+    expect((await outbox()).map((x) => x.event_type)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
+    // Envasado (circuito A, último sector) registra su ENTREGA FINAL → Listo para entregar.
+    const { getDb } = await import("@/lib/db/client");
+    const { recordDeliveryInTx } = await import("@/lib/planning/circuit/delivery-core");
+    await getDb().transaction((tx) => recordDeliveryInTx(tx, { workItemId: destId, actor: envasado as never, quantity: null, idempotencyKey: `it-rf-${RUN}-del` } as never));
+    (await import("@/lib/portal/push/push-trigger")).schedulePortalPush({ workItemId: destId }); // lo que hace la ruta de entrega (withPortalPush)
+    await flush();
+    expect((await q("select estado from production_pedidos where id = $1::uuid", [pedidoId]))[0]).toEqual({ estado: "LISTO_PARA_ENTREGAR" });
     expect(await statusOf()).toBe("Listo para entregar");
     const listo = (await outbox()).find((x) => x.event_type === "LISTO")!;
     expect(listo).toMatchObject({ status: "ENVIADA", title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: expect.stringContaining("Finalizamos la producción de tu pedido.") });
     expect(pushSvc.received.filter((x) => x.path.endsWith("/dev1")).at(-1)!.message?.title).toBe("¡TU PEDIDO ESTÁ LISTO! 🎉");
-    // Entrega real: la detecta el cron (sin sesión ni portal abierto).
-    const { getDb } = await import("@/lib/db/client");
-    const { recordDeliveryInTx } = await import("@/lib/planning/circuit/delivery-core");
-    await getDb().transaction((tx) => recordDeliveryInTx(tx, { workItemId: destId, actor: produccion as never, quantity: null, idempotencyKey: `it-rf-${RUN}-del` } as never));
+    // Entrega efectiva al cliente (Producción registra el pedido como ENTREGADO): la detecta el cron (sin sesión ni portal abierto).
+    await q("update production_pedidos set estado = 'ENTREGADO', updated_at = now() where id = $1::uuid", [pedidoId]);
     const { GET } = await import("@/app/api/cron/portal-push/route");
     expect((await GET(new Request("http://x/api/cron/portal-push", { headers: { authorization: "Bearer mala" } }))).status).toBe(401);
     const res = await GET(new Request("http://x/api/cron/portal-push", { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` } }));

@@ -215,9 +215,11 @@ try {
   check("pasa a Envasado → «En envasado» sin recargar", true);
   sends += (await cron()).push.enviadas;
   await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [destDbId]);
-  const mk = await envasadoApi.post("/api/v1/disponibilidad", { data: { action: "mark", workItemId: destId, idempotencyKey: `e2e-pv-${RUN}` } });
-  if (mk.status() >= 300) {
-    await q("insert into portal_availability_marks (work_item_id, quantity, unit, delivered_before, client_name, product, sector, marked_by, idempotency_key) values ($1, 250, 'un', 0, $2, 'SHAMPOO GENUS TEST', 'ENVASADO_MASIVO', 'e2e-envasado@genus.test', $3)", [destDbId, NAME, `e2e-pv-${RUN}`]);
+  // «Listo para entregar» = el último sector registra su ENTREGA FINAL (la marca de disponibilidad ya no cambia el estado).
+  {
+    await q("update work_items set operational_status = 'entregado' where id = $1", [destDbId]);
+    const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO GENUS TEST',NAME,'ENVASADO_MASIVO','250','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [destDbId]);
+    await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,250,'un','FINAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),250)", [destDbId, wdF.id, `e2e-final-pv-${RUN}`]);
   }
   await card.getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60_000 });
   check("Envasado confirma «Listo para entregar» → el portal lo refleja sin recargar ni cerrar sesión", (await portal.evaluate(() => window.__marker)) === "vivo" && (await portal.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);
