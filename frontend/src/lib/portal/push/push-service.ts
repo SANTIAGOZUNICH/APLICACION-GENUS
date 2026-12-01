@@ -855,3 +855,21 @@ export async function pushHealth(staff: PushStaff, db: SqlExec = requireDb(), no
     }),
   };
 }
+
+/**
+ * SILENCIO al reabrir/regularizar un pedido: sube (nunca baja) el estado ya notificado del pedido hasta el rango derivado actual, SIN eventos ni outbox,
+ * para que el worker no emita nada retroactivo («listo», «envasado»…). Nunca silencia ENTREGADO (rango 6): ese aviso sale una sola vez cuando se registre la entrega.
+ * Solo toca pedidos con estado ya guardado (cliente en piloto). Mismo cálculo que `detectTransitions`.
+ */
+export async function silencePushStateForPedido(db: SqlExec, pedidoId: string, now: Date = new Date()): Promise<void> {
+  const clientId = await portalClientOfPedido(db, pedidoId);
+  if (!clientId) return;
+  const op = String(((await db.execute(sql`select op from production_pedidos where id = ${pedidoId}::uuid`)).rows as Row[])[0]?.op ?? "").trim();
+  if (!op) return;
+  const snaps = (await loadOrderSnapshots(clientId, now, db)).filter((s) => (s.orderRef ?? "").trim() === op);
+  const st = (await db.execute(sql`select order_key, last_rank from portal_push_order_state where client_id = ${clientId}::uuid`)).rows as Row[];
+  const state = new Map(st.map((r) => [String(r.order_key), { lastRank: Number(r.last_rank) }]));
+  const { upserts } = detectTransitions(snaps, state);
+  const quiet = upserts.filter((u) => u.rank <= 5 && state.has(u.orderKey)).map((u) => ({ ...u, baseline: false, notified: false }));
+  await writeState(db, clientId, quiet, false);
+}

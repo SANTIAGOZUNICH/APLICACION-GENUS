@@ -67,6 +67,12 @@ async function loadFinalDeliveries(db: Tx, pedidoId: string) {
   return { finals, produced: sumDeliveries(finals) };
 }
 
+/** Reabrir/regularizar/anular: el estado ya notificado sube al derivado (en la MISMA transacción) y no se emite ningún aviso retroactivo. */
+async function silencePush(t: Tx, pedidoId: string) {
+  const { silencePushStateForPedido } = await import("@/lib/portal/push/push-service");
+  await silencePushStateForPedido(t as never, pedidoId);
+}
+
 async function audit(t: Tx, pedidoId: string, actor: ClientDeliveryActor, from: string | null, to: string, event: string, motivo: string) {
   await t.execute(sql`
     insert into production_pedido_status_events (id, pedido_id, from_estado, to_estado, actor_email, actor_sector, event, motivo)
@@ -189,6 +195,7 @@ export async function reopenPedido(actor: ClientDeliveryActor, input: { pedidoId
     }
     await t.execute(sql`update production_pedidos set estado = ${next} where id = ${input.pedidoId}::uuid`);
     await audit(t, input.pedidoId, actor, current, next, "PEDIDO_REABIERTO", reason);
+    await silencePush(t, input.pedidoId);
     return { reopened: true, estado: next, historical: plan.length };
   });
 }
@@ -230,6 +237,7 @@ export async function registerProductionAdjustment(
       insert into production_pedido_production_adjustments (id, production_pedido_id, quantity, adjusted_at, registered_by, reason, idempotency_key)
       values (${id}::uuid, ${input.pedidoId}::uuid, ${quantity}, ${when.toISOString()}::timestamptz, ${actor.email}, ${reason}, ${key}) returning *`)).rows as Record<string, unknown>[];
     await audit(t, input.pedidoId, actor, ped.estado, String(ped.estado ?? ""), "PRODUCCION_REGULARIZADA", `+${quantity}: ${reason}`);
+    await silencePush(t, input.pedidoId);
     return { record: mapAdj(rows[0]!), duplicate: false };
   });
 }
@@ -248,6 +256,7 @@ export async function voidProductionAdjustment(actor: ClientDeliveryActor, id: s
        where id = ${id}::uuid and voided_at is null returning *`)).rows as Record<string, unknown>[];
     if (!rows[0]) throw new OrdersNotFoundError("Regularización no encontrada o ya anulada.");
     await audit(t, cur[0].pid, actor, ped.estado, String(ped.estado ?? ""), "REGULARIZACION_ANULADA", why);
+    await silencePush(t, cur[0].pid);
     return mapAdj(rows[0]);
   });
 }

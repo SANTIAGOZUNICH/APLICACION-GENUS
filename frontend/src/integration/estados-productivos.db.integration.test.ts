@@ -651,4 +651,30 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     expect(newTypes).toEqual([]); // ya estaba notificado «entregado»: no baja ni se reenvía; «listo» no es retroactivo
     void before; void counts;
   }, 180_000);
+
+  it("reabrir/regularizar con estado ya notificado BAJO: cero avisos (outbox/notificaciones sin cambios); la entrega del resto emite un solo ENTREGADO", async () => {
+    const cl = await import("@/lib/production-pedidos/client-deliveries");
+    const c = await mkChain("REG2", { qty: "5000" });
+    const env = await assign(c, "ENVASADO_MASIVO", "2640");
+    await sendToEnvasado(c, "2640");
+    await q("update work_items set finished_qty = '2640' where id = $1::uuid", [env]);
+    await deliverEnv(env, null);
+    await settle();
+    // Cierre incorrecto SIN que el worker lo procese todavía, y estado ya notificado bajo (envasado).
+    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO" } as never);
+    await q("update portal_push_order_state set last_rank = 4 where client_id = $1::uuid and order_ref = $2", [A.id, c.op]);
+    await q("delete from portal_push_outbox where client_id = $1::uuid and order_ref = $2 and event_type in ('LISTO','ENTREGADO')", [A.id, c.op]);
+    const snap = async () => ({ types: await types(c.op), n: (await q("select (select count(*) from portal_push_outbox)::int as o, (select count(*) from portal_notifications)::int as p, (select count(*) from os_notifications)::int as s"))[0] });
+    const before = await snap();
+    await cl.reopenPedido(produccion as never, { pedidoId: c.pedidoId, reason: "Cerrado por error" });
+    await cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, reason: "Fabricadas listas" });
+    await Promise.all([settle(), settle()]);
+    expect(await snap()).toEqual(before);
+    expect(Number((await q("select last_rank from portal_push_order_state where client_id = $1::uuid and order_ref = $2", [A.id, c.op]))[0]!.last_rank)).toBe(5);
+    await cl.registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, deliveredAt: new Date().toISOString() });
+    await settle();
+    await settle();
+    expect((await types(c.op)).filter((t) => t === "ENTREGADO")).toHaveLength(1);
+    expect((await types(c.op)).filter((t) => t === "LISTO")).toHaveLength(0);
+  }, 180_000);
 });
