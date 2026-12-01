@@ -51,7 +51,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
@@ -161,9 +160,9 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
   it("el ingreso por correo + código temporal YA NO existe: no hay funciones, ni desafíos, ni correos, ni sesiones sin usuario", async () => {
     const mod = (await auth()) as Record<string, unknown>;
     for (const f of ["requestLoginCode", "verifyLoginCode", "verifyLoginLink"]) expect(mod[f]).toBeUndefined();
-    const adm = await admin();
+    const adm = (await admin()) as Record<string, unknown>;
+    for (const f of ["addClientEmail", "removeClientEmail", "inviteClientEmail"]) expect(adm[f]).toBeUndefined();
     const email = `compat-${RUN.toLowerCase()}@cliente-a.test`;
-    await adm.addClientEmail(produccion, A.id, email); // el correo autorizado solo sirve para avisos: no habilita ingreso
     const challenges = (await q("select count(*)::int n from portal_login_challenges"))[0]!.n;
     const { POST } = await import("@/app/entregas/api/auth/request/route");
     const res = await POST();

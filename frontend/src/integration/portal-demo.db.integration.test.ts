@@ -21,7 +21,6 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
   let pool: import("@neondatabase/serverless").Pool;
   const q = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as Record<string, unknown>[];
   const demo = () => import("@/lib/portal/demo-service");
-  const sent: Array<{ to: string; text: string }> = [];
   let realClient = { id: "", code: "" };
 
   /** Huella de TODO lo real: si la demo toca algo, cambia. */
@@ -30,8 +29,6 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
       q("select count(*)::int n from portal_clients"),
       q("select count(*)::int n from portal_receipt_confirmations"),
       q("select count(*)::int n from portal_notifications"),
-      q("select count(*)::int n from portal_email_outbox"),
-      q("select count(*)::int n from portal_authorized_emails"),
       q("select id, operational_status, completed_at, planned_quantity from work_items order by id"),
       q("select id, status, quantity from work_item_deliveries order by id"),
       q("select id, status, quantity from work_item_delivery_lines order by id"),
@@ -53,7 +50,6 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-demo-secret-".padEnd(40, "x");
     process.env.PORTAL_PUBLIC_BASE_URL = "https://www.laboratoriogenus.com.ar/entregas";
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
@@ -61,21 +57,14 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
     pool = new Pool({ connectionString: process.env.GENUS_E2E_DATABASE_URL });
     await assertMarkedDatabase(q);
     vi.resetModules();
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(async (m) => {
-      sent.push({ to: m.to, text: m.text });
-      return { status: "ENVIADO", provider: "test", providerMessageId: "it" };
-    });
     // Un cliente REAL con un pedido real: la demostración jamás debe mostrarlo ni tocarlo.
     const adm = await import("@/lib/portal/admin-service");
-    const c = await adm.createClient({ email: "it@x.y", sector: "PRODUCCION" }, { displayName: REAL_NAME, aliases: [REAL_NAME], emails: [`real-${RUN.toLowerCase()}@cliente.test`] });
+    const c = await adm.createClient({ email: "it@x.y", sector: "PRODUCCION" }, { displayName: REAL_NAME, aliases: [REAL_NAME] });
     realClient = { id: c.id, code: c.publicCode };
     await q("insert into production_pedidos (op, producto, cliente, estado, created_by, created_by_sector) values ($1,'PRODUCTO REAL SECRETO',$2,'EN_PROCESO','IT','PRODUCCION')", [`OP-REAL-${RUN}`, REAL_NAME]);
   }, 120_000);
 
   afterAll(async () => {
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(null);
     delete process.env.PORTAL_DEMO_ENABLED;
     await pool?.end();
   });

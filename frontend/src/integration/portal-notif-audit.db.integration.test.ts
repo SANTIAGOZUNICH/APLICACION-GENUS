@@ -47,7 +47,6 @@ describe.skipIf(Boolean(PROBLEM))(`AUDITORÍA portal${PROBLEM ? ` — saltado: $
     process.env.VITEST = "false";
     (process.env as Record<string, string | undefined>).NODE_ENV = "development";
     delete process.env.GENUS_FEATURE_MEMORY;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     process.env.GENUS_PORTAL_PUSH_INLINE = "off";
     const webpush = (await import("web-push")).default;

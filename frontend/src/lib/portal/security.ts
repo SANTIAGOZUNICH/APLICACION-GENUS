@@ -26,14 +26,6 @@ export function normalizePublicCode(input: unknown): string | null {
   return `${PUBLIC_CODE_PREFIX}-${t}`;
 }
 
-export function normalizeEmail(input: unknown): string | null {
-  if (typeof input !== "string") return null;
-  const t = input.trim().toLowerCase();
-  if (t.length < 5 || t.length > 254) return null;
-  if (!/^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]{2,}$/.test(t)) return null;
-  return t;
-}
-
 /** Código numérico de un solo uso (6 dígitos). */
 export function generateOtp(): string {
   return String(randomInt(0, 1_000_000)).padStart(6, "0");

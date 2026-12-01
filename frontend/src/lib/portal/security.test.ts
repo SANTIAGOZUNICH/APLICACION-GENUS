@@ -8,7 +8,6 @@ import {
   generatePublicCode,
   hmac,
   isAllowedOrigin,
-  normalizeEmail,
   normalizeOtp,
   normalizePublicCode,
   sha256,
@@ -42,16 +41,7 @@ describe("código público de cliente", () => {
   });
 });
 
-describe("correos y códigos temporales", () => {
-  it("normaliza y valida correos", () => {
-    expect(normalizeEmail("  Ana.Perez@Cliente.COM ")).toBe("ana.perez@cliente.com");
-    expect(normalizeEmail("sin-arroba")).toBeNull();
-    expect(normalizeEmail("a@b")).toBeNull();
-    expect(normalizeEmail("a b@c.com")).toBeNull();
-    expect(normalizeEmail("<x@y.com>")).toBeNull();
-    expect(normalizeEmail(undefined)).toBeNull();
-  });
-
+describe("códigos temporales", () => {
   it("OTP de 6 dígitos", () => {
     for (let i = 0; i < 200; i++) expect(generateOtp()).toMatch(/^\d{6}$/);
     expect(normalizeOtp("123 456")).toBe("123456");

@@ -33,8 +33,7 @@ type Problems = {
   };
 };
 type Activity = {
-  notifications: Array<{ title: string; body: string; createdAt: string | null; read: boolean; emailed: boolean }>;
-  emails: Array<{ kind: string; to: string; subject: string; status: string; error: string | null; createdAt: string | null }>;
+  notifications: Array<{ title: string; body: string; createdAt: string | null; read: boolean }>;
   receipts: Array<{ product: string; orderRef: string | null; quantity: string; unit: string | null; confirmedAt: string | null; by: string }>;
   audit: Array<{ type: string; kind: string; actor: string | null; createdAt: string | null }>;
 };
@@ -386,8 +385,7 @@ export function PortalClientesView() {
           <div className="max-h-[90dvh] w-full max-w-3xl space-y-3 overflow-auto rounded-2xl bg-[var(--os-surface)] p-5 text-sm">
             <h3 className="text-lg font-semibold">Actividad de {activity.client.displayName}</h3>
             <div><b>Recepciones confirmadas</b><ul>{activity.data.receipts.map((r, i) => <li key={i}>{when(r.confirmedAt)} · {r.product} {r.orderRef ? `(${r.orderRef})` : ""} · {r.quantity} {r.unit ?? ""} · {r.by}</li>)}{activity.data.receipts.length === 0 ? <li className="text-[var(--os-text-muted)]">Ninguna todavía.</li> : null}</ul></div>
-            <div><b>Notificaciones</b><ul>{activity.data.notifications.map((n, i) => <li key={i}>{when(n.createdAt)} · {n.title} — {n.body} {n.emailed ? "· con correo" : ""}</li>)}</ul></div>
-            <div><b>Correos</b><ul>{activity.data.emails.map((m, i) => <li key={i}>{when(m.createdAt)} · {m.kind} · {m.to} · <b>{m.status}</b>{m.error ? ` (${m.error})` : ""}</li>)}</ul></div>
+            <div><b>Notificaciones</b><ul>{activity.data.notifications.map((n, i) => <li key={i}>{when(n.createdAt)} · {n.title} — {n.body}</li>)}</ul></div>
             <div><b>Auditoría de accesos y acciones</b><ul>{activity.data.audit.map((a, i) => <li key={i}>{when(a.createdAt)} · {a.type} · {a.kind}{a.actor ? ` · ${a.actor}` : ""}</li>)}</ul></div>
             <Button onClick={() => setActivity(null)}>Cerrar</Button>
           </div>

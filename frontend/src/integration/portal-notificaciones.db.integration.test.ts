@@ -190,7 +190,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     process.env.VITEST = "false";
     (process.env as Record<string, string | undefined>).NODE_ENV = "development";
     delete process.env.GENUS_FEATURE_MEMORY;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     process.env.CRON_SECRET = "it-cron-secret-0123456789";
     const webpush = (await import("web-push")).default;

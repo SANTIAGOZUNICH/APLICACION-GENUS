@@ -1,6 +1,5 @@
 // E2E del Portal de Clientes en Chromium real (escritorio y móvil) contra la app de producción local y un Postgres DESCARTABLE.
-// Flujo completo: Producción crea el cliente desde GENUS OS (API) → el cliente entra con código + correo + código temporal (leído
-// del registro de correos en modo «capture», nunca se envía nada) → ve sus productos con el camión → confirma recepción →
+// Flujo completo: Producción crea el cliente desde GENUS OS (API) → el cliente entra con usuario y contraseña → ve sus productos con el camión → confirma recepción →
 // aislamiento entre clientes → cierre de sesión. Deja capturas en $OUT. Ver run-portal-e2e-local.sh.
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -20,7 +19,6 @@ const RUN = Math.random().toString(36).slice(2, 8).toUpperCase();
 const NAME_A = `E2E PORTAL A ${RUN}`;
 const NAME_B = `E2E PORTAL B ${RUN}`;
 const EMAIL_A = `cliente-a-${RUN.toLowerCase()}@e2e-cliente.test`;
-const EMAIL_B = `cliente-b-${RUN.toLowerCase()}@e2e-cliente.test`;
 const results = [];
 const check = (name, ok, extra = "") => {
   results.push({ name, ok });
@@ -41,8 +39,8 @@ const admin = await pwRequest.newContext({ baseURL: BASE });
 const lg = await admin.post("/api/v1/auth/login", { data: { email: E2E_USERS.produccion.email, password: E2E_PASSWORD } });
 if (lg.status() !== 200) throw new Error(`login Producción: ${await lg.text()}`);
 const post = async (action, data) => admin.post("/api/v1/portal-admin", { data: { action, ...data } });
-const createA = await (await post("create_client", { displayName: `Cliente A ${RUN}`, aliases: [NAME_A], emails: [EMAIL_A] })).json();
-const createB = await (await post("create_client", { displayName: `Cliente B ${RUN}`, aliases: [NAME_B], emails: [EMAIL_B] })).json();
+const createA = await (await post("create_client", { displayName: `Cliente A ${RUN}`, aliases: [NAME_A] })).json();
+const createB = await (await post("create_client", { displayName: `Cliente B ${RUN}`, aliases: [NAME_B] })).json();
 const mkUser = async (clientId, tag) => {
   const u = await (await post("create_user", { clientId, username: `cliente-${tag}-${RUN.toLowerCase()}` })).json();
   await q("update portal_users set must_change_password = false where id = $1::uuid", [u.id]); // el cambio obligatorio se prueba en portal-usuarios
@@ -245,7 +243,7 @@ await rctx.close();
 
 // ── GENUS OS: panel de administración y permisos ──
 const lst = await (await admin.get("/api/v1/portal-admin?view=clients")).json();
-check("panel administra clientes con alias, correos y código", lst.clients.some((c) => c.publicCode === CODE_A && c.emails.some((e) => e.email === EMAIL_A) && c.aliases.length === 1));
+check("panel administra clientes con alias y código (sin correos)", lst.clients.some((c) => c.publicCode === CODE_A && c.emails === undefined && c.aliases.length === 1));
 const prob = await (await admin.get("/api/v1/portal-admin?view=problems")).json();
 check("problemas de vinculación disponibles", Array.isArray(prob.unmappedClients));
 const env = await pwRequest.newContext({ baseURL: BASE });

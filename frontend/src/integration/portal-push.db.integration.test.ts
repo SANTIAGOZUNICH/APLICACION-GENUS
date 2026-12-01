@@ -59,7 +59,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: notificaciones push en Postgres real$
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-secret-".padEnd(40, "x");
     const webpush = (await import("web-push")).default;
     const keys = webpush.generateVAPIDKeys();

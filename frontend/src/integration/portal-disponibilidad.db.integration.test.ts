@@ -11,7 +11,6 @@ import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e
 const PROBLEM = e2eEnvironmentProblem() ?? (process.env.GENUS_E2E_DATABASE_URL ? null : "falta GENUS_E2E_DATABASE_URL");
 const RUN = randomUUID().slice(0, 6).toUpperCase();
 const CLIENT = `IT DISP ${RUN}`;
-const EMAIL = `disp-${RUN.toLowerCase()}@cliente.test`;
 const actor = (sector: string, who = sector.toLowerCase()) => ({ email: `${who}-${RUN.toLowerCase()}@laboratoriogenus.com.ar`, sector, displayName: `IT ${sector}` });
 const masivo = actor("ENVASADO_MASIVO");
 const premium = actor("ENVASADO_PREMIUM");
@@ -28,7 +27,6 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
   let planning: import("@/lib/planning/planning-service").PlanningService;
   let weekId = "";
   let clientId = "";
-  const sent: Array<{ to: string; subject: string; text: string }> = [];
   const svc = () => import("@/lib/portal/availability-service");
   const data = () => import("@/lib/portal/data-service");
   const notify = () => import("@/lib/portal/notify-service");
@@ -65,7 +63,6 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
-    process.env.PORTAL_EMAIL_MODE = "capture";
     process.env.PORTAL_AUTH_SECRET = "it-portal-disp-secret-".padEnd(40, "x");
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
@@ -78,19 +75,12 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const weekStart = "2039-02-07";
     const week = (await planning.listWeeks(weekStart))[0] ?? (await planning.createWeek({ weekStart, label: "IT disponibilidad" }, produccion as never));
     weekId = week.id;
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(async (m) => {
-      sent.push({ to: m.to, subject: m.subject, text: m.text });
-      return { status: "ENVIADO", provider: "test", providerMessageId: "it" };
-    });
     const adm = await import("@/lib/portal/admin-service");
-    const c = await adm.createClient({ email: produccion.email, sector: "PRODUCCION" }, { displayName: CLIENT, aliases: [CLIENT], emails: [EMAIL] });
+    const c = await adm.createClient({ email: produccion.email, sector: "PRODUCCION" }, { displayName: CLIENT, aliases: [CLIENT] });
     clientId = c.id;
   }, 120_000);
 
   afterAll(async () => {
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    setEmailTransportForTests(null);
     await pool?.end();
   });
 
@@ -297,22 +287,19 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     expect(await q("select 1 from portal_availability_marks where work_item_id = $1", [w])).toHaveLength(2); // nada se borra
   });
 
-  it("13b · si el cliente ya fue avisado, la rectificación no es silenciosa: corrección visible + incidencia, sin correo nuevo", async () => {
+  it("13b · si el cliente ya fue avisado, la rectificación no es silenciosa: corrección visible + incidencia", async () => {
     const w = await mkWork("AVISADO", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
     const s = await svc();
     const n = await notify();
     const m = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
-    sent.length = 0;
     await n.scanPortalNotifications();
-    expect(sent.filter((x) => x.to === EMAIL && x.text.includes("AVISADO"))).toHaveLength(1);
-    const before = sent.length;
+    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISADO%'", [clientId])).toHaveLength(1);
     const r = await s.retractAvailability(masivo, { markId: m.markId, reason: "Faltan cajas por contar" });
     expect(r.clientNotified).toBe(true);
     const notes = await (await data()).listNotifications(clientId, 50);
     expect(notes.some((x) => x.kind === "DISPONIBILIDAD_CORREGIDA" && x.body.includes("AVISADO"))).toBe(true);
     expect(await q("select 1 from portal_audit_events where client_id = $1::uuid and event_type = 'DISPONIBILIDAD_RETIRADA_CLIENTE_AVISADO'", [clientId])).not.toHaveLength(0);
     await n.scanPortalNotifications();
-    expect(sent.length).toBe(before); // ni la corrección ni el reescaneo mandan correos
   });
 
   it("14 · no se puede rectificar disponibilidad ya entregada, ni se altera la entrega registrada", async () => {
@@ -379,51 +366,45 @@ describe.skipIf(Boolean(PROBLEM))(`Listo para entregar (disponibilidad explícit
     const n = await notify();
     const s = await svc();
     await q("delete from portal_notifications where client_id = $1::uuid", [clientId]);
-    await q("delete from portal_email_outbox where client_id = $1::uuid", [clientId]);
-    sent.length = 0;
     // trabajos TERMINADOS históricos sin confirmar: no generan avisos
     const hist = await mkWork("HISTORICO SIN MARCA", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date(Date.now() - 86_400_000).toISOString() });
     const first = await n.scanPortalNotifications();
-    expect(sent.some((m) => m.text.includes("HISTORICO SIN MARCA"))).toBe(false);
     expect(await q("select 1 from portal_notifications where client_id = $1::uuid and payload::text like '%HISTORICO%'", [clientId])).toHaveLength(0);
     expect(first.readyNotified).toBeGreaterThanOrEqual(0);
     // confirmación explícita → un aviso con producto y cantidad realmente disponible
     const w = await mkWork("AVISO UNICO", "ENVASADO_MASIVO", { status: "en_curso", finished: "2000" });
     await s.markReadyForDelivery(masivo, { workItemId: w, quantity: 1200, idempotencyKey: key() });
-    sent.length = 0;
+    const outbox = (await q("select count(*)::int n from portal_email_outbox"))[0]!.n;
     await n.scanPortalNotifications();
     await n.scanPortalNotifications();
-    const mine = sent.filter((m) => m.to === EMAIL && m.text.includes("AVISO UNICO"));
+    const mine = await q("select body from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId]);
     expect(mine).toHaveLength(1);
-    expect(mine[0]!.subject).toBe("Tu producto está listo | Laboratorio Genus");
-    expect(mine[0]!.text).toMatch(/1\.200/);
+    expect(String(mine[0]!.body)).toMatch(/1\.200/);
     // nueva disponibilidad → aviso NUEVO solo por esa cantidad
     await s.markReadyForDelivery(masivo, { workItemId: w, quantity: 800, idempotencyKey: key() });
-    sent.length = 0;
     await n.scanPortalNotifications();
     await n.scanPortalNotifications();
-    const more = sent.filter((m) => m.to === EMAIL && m.text.includes("AVISO UNICO"));
+    const more = await q("select body from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%' and body like '%800 %'", [clientId]);
     expect(more).toHaveLength(1);
-    expect(more[0]!.text).toMatch(/Cantidad disponible: 800/);
-    expect(more[0]!.text).not.toMatch(/1\.200/);
+    expect(String(more[0]!.body)).not.toMatch(/1\.200/);
+    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId])).toHaveLength(2);
     // el cierre del trabajo (sin tocar la confirmación) tampoco avisa
     await q("update work_items set operational_status = 'revision', completed_at = now(), finished_qty = '5000' where id = $1", [w]);
-    sent.length = 0;
     await n.scanPortalNotifications();
-    expect(sent.filter((m) => m.text.includes("AVISO UNICO"))).toHaveLength(0);
+    expect(await q("select 1 from portal_notifications where client_id = $1::uuid and kind = 'LISTO_PARA_ENTREGAR' and body like '%AVISO UNICO%'", [clientId])).toHaveLength(2);
+    // ya no se encola ningún correo
+    expect((await q("select count(*)::int n from portal_email_outbox"))[0]!.n).toBe(outbox);
     void hist;
   });
 
-  it("marca vieja (más de 48 h): queda registrada en silencio, sin correo", async () => {
+  it("marca vieja (más de 48 h): queda registrada en silencio", async () => {
     const n = await notify();
     const s = await svc();
     const w = await mkWork("MARCA VIEJA", "ENVASADO_MASIVO", { status: "revision", completedAt: new Date().toISOString() });
     const m = await s.markReadyForDelivery(masivo, { workItemId: w, idempotencyKey: key() });
     await q("update portal_availability_marks set marked_at = now() - interval '10 days' where id = $1::uuid", [m.markId]);
-    sent.length = 0;
     const r = await n.scanPortalNotifications();
     expect(r.readySilenced).toBeGreaterThanOrEqual(1);
-    expect(sent.filter((x) => x.text.includes("MARCA VIEJA"))).toHaveLength(0);
   });
 
   // ───────────────────────── Integridad ─────────────────────────

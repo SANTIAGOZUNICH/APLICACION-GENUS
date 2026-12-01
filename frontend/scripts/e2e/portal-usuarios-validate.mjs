@@ -51,8 +51,8 @@ const envCtx = await pwRequest.newContext({ baseURL: BASE });
 await envCtx.post("/api/v1/auth/login", { data: { email: E2E_USERS.envasado.email, password: E2E_PASSWORD } });
 const post = (ctx, action, data) => ctx.post("/api/v1/portal-admin", { data: { action, ...data } });
 
-const createA = await (await post(direccion, "create_client", { displayName: `Cliente A ${RUN}`, aliases: [NAME_A], emails: [] })).json();
-const createB = await (await post(direccion, "create_client", { displayName: `Cliente B ${RUN}`, aliases: [NAME_B], emails: [] })).json();
+const createA = await (await post(direccion, "create_client", { displayName: `Cliente A ${RUN}`, aliases: [NAME_A] })).json();
+const createB = await (await post(direccion, "create_client", { displayName: `Cliente B ${RUN}`, aliases: [NAME_B] })).json();
 const clientsList = await (await direccion.get("/api/v1/portal-admin?view=clients")).json();
 const idA = clientsList.clients.find((c) => c.publicCode === createA.publicCode).id;
 const idB = clientsList.clients.find((c) => c.publicCode === createB.publicCode).id;
@@ -198,7 +198,9 @@ check("el cliente B ve SOLO lo suyo", bodyB.includes("GEL SOLO DE B") && !bodyB.
 await q("delete from portal_rate_limits"); // los ingresos del panel no deben chocar con los límites por IP de pasos anteriores
 // ───────── Panel de GENUS OS con roles REALES: ADMINISTRACION y PRODUCCION (sin depender de Dirección) ─────────
 const createC = await (await post(produccion, "create_client", { displayName: `Ñandú & Co ${RUN}`, aliases: [`E2E PU C ${RUN}`] })).json();
-const createD = await (await post(produccion, "create_client", { displayName: `Antiguo Solo Correo ${RUN}`, aliases: [`E2E PU D ${RUN}`], emails: [`viejo-${RUN.toLowerCase()}@e2e-cliente.test`] })).json();
+const createD = await (await post(produccion, "create_client", { displayName: `Antiguo Solo Correo ${RUN}`, aliases: [`E2E PU D ${RUN}`] })).json();
+// Dato histórico: el alta ya no admite correos; se siembra el correo autorizado antiguo directo en la base (solo lectura para el marcador).
+await q("insert into portal_authorized_emails (client_id, email, added_by) values ($1::uuid, $2, $3)", [createD.id, `viejo-${RUN.toLowerCase()}@e2e-cliente.test`, "e2e"]);
 const idC = (await q("select id::text as id from portal_clients where public_code = $1", [createC.publicCode]))[0].id;
 const idD = (await q("select id::text as id from portal_clients where public_code = $1", [createD.publicCode]))[0].id;
 const openPanel = async (email) => {
