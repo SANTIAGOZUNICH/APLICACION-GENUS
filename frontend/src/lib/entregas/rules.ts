@@ -2,6 +2,7 @@
  * Entregas programadas — reglas puras (sin React ni servidor): validación, estados derivados, candidatos para vincular
  * y diferencias entre lo programado y el trabajo vinculado. El servidor y el navegador usan estas mismas funciones.
  */
+import { parseQuantity as parseQuantityRule, remaining } from "@/lib/circuito/rules";
 import { clienteRelation, productoRelation } from "@/lib/asignacion-lotes/resolve-for-work-item";
 import {
   DELIVERY_SECTORS,
@@ -78,18 +79,8 @@ const clean = (v: string | null | undefined): string | null => {
   return t ? t : null;
 };
 
-/** Cantidad con formato es-AR («1.200», «1200,5»). null si está vacía; undefined si es inválida. */
-export function parseQuantity(raw: string | null | undefined): number | null | undefined {
-  const text = (raw ?? "").trim().replace(/\s| /g, "");
-  if (!text) return null;
-  let normalized: string;
-  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(text)) normalized = text.replace(/\./g, "").replace(",", ".");
-  else if (/^\d+(,\d+)?$/.test(text)) normalized = text.replace(",", ".");
-  else if (/^\d+(\.\d+)?$/.test(text)) normalized = text;
-  else return undefined;
-  const n = Number(normalized);
-  return Number.isFinite(n) && n >= 0 ? n : undefined;
-}
+/** Cantidad con formato es-AR («1.200», «1200,5»). null si está vacía; undefined si es inválida. Regla única: `lib/circuito/rules`. */
+export const parseQuantity = parseQuantityRule;
 
 /**
  * Valida y limpia una entrega. Los datos que todavía no se conocen quedan pendientes (null): nunca se inventan.
@@ -214,7 +205,7 @@ export function itemQuantities(item: Pick<ScheduledDeliveryItem, "quantity" | "w
   };
   const produced = sum(works.map((w) => { const q = parseQuantity(w.finishedQty); return typeof q === "number" ? q : null; }));
   const delivered = sum(works.map((w) => w.deliveredQty));
-  const pending = planned == null ? null : Math.max(0, planned - (delivered ?? 0));
+  const pending = planned == null ? null : remaining(planned, delivered ?? 0);
   return { planned, produced, delivered, pending };
 }
 

@@ -40,6 +40,7 @@ import { SendToEnvasadoDialog, type SendToEnvasadoPayload } from "./send-to-enva
 import { DeliverWorkDialog, type DeliverWorkPayload } from "./deliver-work-dialog";
 import { WorkSchedulesPanel } from "./work-schedules-panel";
 import { fetchDeliveryProgress, type DeliveryProgress } from "../adapters/circuit-client";
+import { remaining } from "@/lib/circuito/rules";
 import { resolveDeliveryTarget } from "@/lib/planning/circuit/delivery-math";
 import { summarizePackingGroups } from "@/lib/remitos/packing-math";
 import { packagingDraftFromItem, type PackagingDraft } from "./packaging-quantities-block";
@@ -186,7 +187,7 @@ export function WorkItemDrawer({
   const planned = Number.parseFloat(item.quantity ?? "0") || 0;
   const finished = Number.parseFloat(finishedQty) || 0;
   const progressPct = planned > 0 ? Math.min(100, Math.round((finished / planned) * 100)) : 0;
-  const missing = Math.max(0, planned - finished);
+  const missing = remaining(planned, finished);
   const doc = getLatestDocumentByRef(orderRef);
   const transferred = isWorkTransferredStatus(item.status);
   const inCodificado = isInCodificadoStatus(item.status);
@@ -360,7 +361,7 @@ export function WorkItemDrawer({
             {!isElaboracion && deliveryProgress && deliveryProgress.delivered > 0 ? (
               <p className="text-xs font-medium text-[var(--os-text)]" data-testid="drawer-delivery-progress">
                 Entregadas a Producción: {deliveryProgress.delivered} {unit}
-                {deliveryProgress.complete ? " · entrega completa" : ` · pendientes de entregar: ${Math.max(0, Math.max(planned, finished) - deliveryProgress.delivered)} ${unit}`}
+                {deliveryProgress.complete ? " · entrega completa" : ` · pendientes de entregar: ${remaining(Math.max(planned, finished), deliveryProgress.delivered)} ${unit}`}
               </p>
             ) : null}
           </div>
