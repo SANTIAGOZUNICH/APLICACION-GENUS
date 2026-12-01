@@ -52,6 +52,8 @@ jobs:
           POSTGRES_USER: genus
           POSTGRES_PASSWORD: genus-ci-descartable
           POSTGRES_DB: postgres
+          # Como los runners locales (trust): el proxy WebSocket del driver Neon no negocia SCRAM («invalid SASL authentication mechanism»).
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
         options: >-
