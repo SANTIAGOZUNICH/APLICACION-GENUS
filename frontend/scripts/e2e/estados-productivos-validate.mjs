@@ -44,7 +44,9 @@ async function openAs(user, viewport = { width: 1440, height: 900 }) {
 }
 const post = (u, url, data) => u.page.request.post(url, { data });
 const live = (u, data) => post(u, "/api/v1/live-sync/operations", data);
-const DAY = "2039-06-06";
+// Desde #279 «en elaboración» exige que llegó la fecha programada: las asignaciones de Elaboración usan una fecha PASADA.
+const DAY = "2020-06-06";
+const FUTURE_DAY = "2039-06-06";
 
 try {
   const produccion = await openAs(E2E_USERS.produccion);
@@ -118,12 +120,20 @@ try {
   const pedA = await newPedido(OP_A, PROD_A, 500);
   const elabA = await assign(produccion, { sector: "ELABORACION", branchOwner: "Cristian", product: PROD_A, plannedQuantity: "500", unit: "kg", productionPedidoId: pedA });
   check("asignar a Elaboración: GENUS OS EN_ELABORACION y Portal «En elaboración»", (await estado(pedA)) === "EN_ELABORACION" && (await pill(PROD_A)) === "En elaboración");
+  // #279: con fecha FUTURA el mismo trabajo queda «Pedido programado» (no «En elaboración»); recién al llegar la fecha pasa.
+  const OP_F = `OP-EP-${RUN}-F`;
+  const PROD_F = `CREMA EP ${RUN}`;
+  const pedF = await newPedido(OP_F, PROD_F, 300);
+  await assign(produccion, { sector: "ELABORACION", branchOwner: "Cristian", product: PROD_F, plannedQuantity: "300", unit: "kg", productionPedidoId: pedF, plannedDate: FUTURE_DAY, plannedDateTo: FUTURE_DAY });
+  check("fecha futura: Elaboración asignada queda «Pedido programado» en el Portal", (await pill(PROD_F)) === "Pedido programado");
+  await q("update work_items set planned_date = '2020-06-06' where production_pedido_id = $1::uuid", [pedF]);
+  check("… y al llegar la fecha programada pasa a «En elaboración»", (await pill(PROD_F)) === "En elaboración");
   await waitTypes(OP_A, ["RECIBIDO", "ELABORACION"]).catch(() => undefined);
   const base = await types(OP_A);
 
   // 1) Asignar (y reprogramar) a Envasado SIN la entrega de Elaboración → no cambia nada
   const envA = await assign(produccion, { sector: "ENVASADO_MASIVO", line: "Línea 1", product: PROD_A, plannedQuantity: "500", productionPedidoId: pedA });
-  await q("update work_items set planned_date = '2039-07-01' where production_pedido_id = $1::uuid", [pedA]);
+  await q("update work_items set planned_date = '2020-07-01' where production_pedido_id = $1::uuid", [pedA]);
   check("1 · asignar/reprogramar Envasado SIN entrega de Elaboración: GENUS OS no avanza", (await estado(pedA)) === "EN_ELABORACION");
   check("1 · … y el Portal sigue «En elaboración»", (await pill(PROD_A)) === "En elaboración");
   check("1 · … sin ninguna notificación nueva (asignar/reprogramar no avisa)", await stillTypes(OP_A, base));
@@ -175,7 +185,7 @@ try {
   // 11) recargar / reprogramar / cron repetido NO duplica
   const typesA = await types(OP_A);
   for (let i = 0; i < 3; i++) await d.reload();
-  await q("update work_items set planned_date = '2039-08-01' where production_pedido_id = $1::uuid", [pedA]);
+  await q("update work_items set planned_date = '2020-08-01' where production_pedido_id = $1::uuid", [pedA]);
   await Promise.all([runCron(), runCron(), runCron()]);
   check("11 · recargar, reprogramar y repetir el cron no duplican ni generan avisos", await stillTypes(OP_A, typesA, 3000));
   check("11 · sin duplicados en el outbox", Number((await q("select count(*)::int n from (select 1 from portal_push_outbox group by client_id, order_key, event_type, product_key having count(*) > 1) d"))[0].n) === 0);
