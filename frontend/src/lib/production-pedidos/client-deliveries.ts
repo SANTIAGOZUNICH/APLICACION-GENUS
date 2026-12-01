@@ -9,6 +9,7 @@ import { OrdersForbiddenError, OrdersNotFoundError, OrdersValidationError } from
 import { findPedidoWorkIds, loadFacts } from "@/lib/portal/data-service";
 import { adjustmentHeadroom, finalDeliveriesOf, planHistoricalDeliveries, sumClientDeliveries, sumDeliveries } from "@/lib/portal/quantities";
 import { codificadoChildren, toWorkFact } from "@/lib/portal/overview";
+import { clientDeliveryConflictMessage } from "./invariants";
 import { pedidoQuantitiesFromFacts, resolvePedidoEstadosFromFacts } from "./estado-real-rules";
 
 /**
@@ -140,16 +141,64 @@ export async function registerClientDelivery(
   });
 }
 
-export async function voidClientDelivery(actor: ClientDeliveryActor, id: string, reason: string): Promise<ClientDeliveryRecord> {
+/** Producido (entregas finales + regularizado vigente) y entregado al cliente (vigente) de UN pedido. Misma fuente que la lectura. */
+export async function loadPedidoProducedAndDelivered(t: Tx, pedidoId: string): Promise<{ produced: number; clientDelivered: number; hasProduction: boolean }> {
+  const workIds = await findPedidoWorkIds(t as never, [pedidoId]);
+  const { produced: finals } = workIds.length ? await loadFinalDeliveries(t, pedidoId) : { produced: 0 };
+  const adj = Number(((await missing(async () => (await t.execute(sql`select coalesce(sum(quantity), 0)::float8 as s from production_pedido_production_adjustments where production_pedido_id = ${pedidoId}::uuid and voided_at is null`)).rows[0], { s: 0 })) as { s: unknown }).s);
+  const cd = Number(((await t.execute(sql`select coalesce(sum(quantity), 0)::float8 as s from production_pedido_client_deliveries where production_pedido_id = ${pedidoId}::uuid and voided_at is null`)).rows[0] as { s: unknown }).s);
+  return { produced: finals + adj, clientDelivered: cd, hasProduction: workIds.length > 0 };
+}
+
+/**
+ * INVARIANTE I1 (entregado al cliente ≤ producido): para usar DENTRO de la transacción que anula/edita una entrega final, DESPUÉS de
+ * aplicar el cambio. Bloquea (`for update`) los pedidos de los trabajos tocados (mismo orden que el resto del circuito: trabajo → pedido)
+ * y devuelve el mensaje de rechazo si la producción quedaría por debajo de lo entregado al cliente (null si todo cubre). El que llama lanza
+ * su propio error de dominio, lo que revierte la transacción completa.
+ */
+export async function findClientDeliveryConflict(db: unknown, workItemIds: string[]): Promise<string | null> {
+  const t = db as Tx;
+  if (!workItemIds.length) return null;
+  const ids = sql.join(workItemIds.map((i) => sql`${i}::uuid`), sql`, `);
+  const pedidos = ((await t.execute(sql`select distinct production_pedido_id::text as pid from work_items where id in (${ids}) and production_pedido_id is not null`)).rows as Array<{ pid: string }>).map((r) => r.pid).sort();
+  for (const pid of pedidos) {
+    await t.execute(sql`select id from production_pedidos where id = ${pid}::uuid for update`);
+    const { produced, clientDelivered } = await loadPedidoProducedAndDelivered(t, pid);
+    const msg = clientDeliveryConflictMessage(produced, clientDelivered);
+    if (msg) return msg;
+  }
+  return null;
+}
+
+/**
+ * Anular una entrega al cliente: transaccional, serializada por pedido (`for update`, igual que registrar), idempotente por clave
+ * (la API la exige; sin clave se usa el id de la entrega: un reintento nunca anula dos veces), auditada en `production_pedido_status_events`
+ * y sin aviso retroactivo (`silencePush`). No toca stock, `q` ni entregas entre sectores.
+ */
+export async function voidClientDelivery(actor: ClientDeliveryActor, id: string, reason: string, idempotencyKey?: string | null): Promise<ClientDeliveryRecord> {
   assertActor(actor);
-  const why = reason.trim();
+  const why = (reason ?? "").trim();
   if (!why) throw new OrdersValidationError("Indicá el motivo de la anulación.");
-  const db = getDb() as unknown as Tx;
-  const rows = (await db.execute(sql`
-    update production_pedido_client_deliveries set voided_at = now(), voided_by = ${actor.email}, void_reason = ${why}
-     where id = ${id}::uuid and voided_at is null returning *`)).rows as Record<string, unknown>[];
-  if (!rows[0]) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
-  return map(rows[0]);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? "")) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+  const key = (idempotencyKey ?? "").trim() || `void:${id}`;
+  const marker = `[clave:${key}]`;
+  return getDb().transaction(async (tx) => {
+    const t = tx as unknown as Tx;
+    const cur = (await t.execute(sql`select production_pedido_id::text as pid from production_pedido_client_deliveries where id = ${id}::uuid`)).rows as Array<{ pid: string }>;
+    if (!cur[0]) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+    const ped = await lockPedido(t, cur[0].pid);
+    // Reintento con la MISMA clave (doble clic, red caída): mismo resultado, 0 efectos nuevos.
+    const replay = (await t.execute(sql`select 1 as x from production_pedido_status_events where pedido_id = ${cur[0].pid}::uuid and event = 'ENTREGA_CLIENTE_ANULADA' and position(${marker} in coalesce(motivo, '')) > 0 limit 1`)).rows;
+    const rows = (await t.execute(sql`
+      update production_pedido_client_deliveries set voided_at = coalesce(voided_at, now()), voided_by = coalesce(voided_by, ${actor.email}), void_reason = coalesce(void_reason, ${why})
+       where id = ${id}::uuid and (voided_at is null or ${replay.length > 0}) returning *`)).rows as Record<string, unknown>[];
+    if (!rows[0]) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+    if (replay.length > 0) return map(rows[0]);
+    const qty = Number(rows[0].quantity);
+    await audit(t, cur[0].pid, actor, ped.estado, String(ped.estado ?? ""), "ENTREGA_CLIENTE_ANULADA", `-${qty}: ${why} ${marker}`);
+    await silencePush(t, cur[0].pid);
+    return map(rows[0]);
+  });
 }
 
 type PedidoRow = { id: string; estado: string | null };

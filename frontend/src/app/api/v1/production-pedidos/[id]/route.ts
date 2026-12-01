@@ -2,8 +2,9 @@ import { withPortalPush } from "@/lib/portal/push/push-trigger";
 import { NextResponse } from "next/server";
 import { resolveOrdersActor } from "@/lib/orders/actor";
 import { ordersErrorResponse } from "@/lib/orders/http";
+import { OrdersValidationError } from "@/lib/orders/types";
 import { getProductionPedidosService } from "@/lib/production-pedidos/service";
-import type { ProductionPedidoInput } from "@/lib/production-pedidos/types";
+import type { ProductionPedidoUpdateInput } from "@/lib/production-pedidos/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +15,8 @@ async function handlePatch(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     const { id } = await ctx.params;
-    const body = (await request.json()) as ProductionPedidoInput;
+    const body = (await request.json()) as ProductionPedidoUpdateInput;
+    if (!String(body.expectedVersion ?? "").trim()) throw new OrdersValidationError("Falta la versión del pedido que estás editando: recargá el pedido e intentá de nuevo.");
     const item = await getProductionPedidosService().update(
       { email: actor.email, sector: actor.sector, roleId: actor.roleId },
       id,

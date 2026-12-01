@@ -29,6 +29,7 @@ import {
   type PortalClientChoice,
   importProductionPedidosApi,
   previewProductionPedidosPasteApi,
+  PedidoConfirmationRequiredError,
   updateProductionPedidoApi,
 } from "@/lib/production-pedidos/client";
 import { computeKg, formatKg } from "@/lib/production-pedidos/kg";
@@ -40,6 +41,7 @@ import {
   PRODUCTION_PEDIDO_STATUSES,
   PRODUCTION_PEDIDO_STATUS_LABELS,
   type ProductionPedidoInput,
+  type ProductionPedidoUpdateInput,
   type ProductionPedidoRecord,
 } from "@/lib/production-pedidos/types";
 import {
@@ -219,6 +221,7 @@ export function ProductionPedidosView() {
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   /** OP sugerido por el autocompletado (siguiente correlativo); null si no hay o el usuario no lo usa. */
   const [autoOp, setAutoOp] = useState<string | null>(null);
+  const editingVersion = useRef<string>("");
   const openNewSeq = useRef(0);
   /** Clientes del Portal de Clientes para el selector (id + nombre comercial + alias). */
   const [clientChoices, setClientChoices] = useState<PortalClientChoice[]>([]);
@@ -359,6 +362,7 @@ export function ProductionPedidosView() {
   function openEdit(r: ProductionPedidoRecord) {
     loadClientChoices();
     setEditingId(r.id);
+    editingVersion.current = r.updatedAt;
     setDraft(draftFromRecord(r));
     setEditorOpen(true);
   }
@@ -366,8 +370,39 @@ export function ProductionPedidosView() {
   async function saveEditor() {
     try {
       const input = draftToInput(draft);
-      if (editingId) await updateProductionPedidoApi(session, editingId, input);
-      else {
+      if (editingId) {
+        const qNum = draft.q.trim() === "" ? null : Number(draft.q.replace(",", "."));
+        if (qNum != null && (!Number.isFinite(qNum) || qNum < 0)) {
+          setError("Q inválida: indicá un número mayor o igual a 0.");
+          return;
+        }
+        // El servidor es la autoridad; si pide confirmación (cierre con faltante / bajar Q bajo lo producido) se muestra la advertencia y se reintenta con motivo.
+        let extra: Partial<ProductionPedidoUpdateInput> = {};
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await updateProductionPedidoApi(session, editingId, { ...input, ...extra, expectedVersion: editingVersion.current });
+            break;
+          } catch (e) {
+            if (!(e instanceof PedidoConfirmationRequiredError)) throw e;
+            if (e.code === "PEDIDO_CLOSURE_SHORTFALL") {
+              if (!window.confirm(`${e.message}\n\n¿Cerrar igualmente como ENTREGADO (merma autorizada)?`)) return;
+              const why = window.prompt("Motivo del cierre con faltante (obligatorio)");
+              if (!why?.trim()) {
+                setError("Indicá el motivo del cierre con faltante para confirmarlo.");
+                return;
+              }
+              extra = { ...extra, confirmClosureWithShortfall: true, closureReason: why.trim() };
+            } else {
+              const why = window.prompt(`${e.message}\n\nMotivo para reducir la cantidad (obligatorio)`);
+              if (!why?.trim()) {
+                setError("Indicá el motivo para reducir la cantidad.");
+                return;
+              }
+              extra = { ...extra, qOverrideReason: why.trim() };
+            }
+          }
+        }
+      } else {
         // El alta guarda la FECHA en ISO (formato del sistema) aunque se muestre DD/MM/AA.
         const fecha = draft.fecha.trim() ? normalizeFecha(draft.fecha) : null;
         if (draft.fecha.trim() && !fecha) {

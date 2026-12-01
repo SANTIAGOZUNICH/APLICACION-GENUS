@@ -17,6 +17,9 @@ import {
   OrdersValidationError,
 } from "@/lib/orders/types";
 import type { SectorId } from "@/types/operational/sector";
+import { OrdersConflictError } from "@/lib/orders/types";
+import { loadPedidoProducedAndDelivered } from "./client-deliveries";
+import { CLOSURE_SHORTFALL_CODE, Q_BELOW_PRODUCED_CODE, VERSION_CONFLICT_MESSAGE, checkManualClosure, checkQuantityChange } from "./invariants";
 import { duplicateKeyFromRecord } from "./excel-paste";
 import { computeNextOp, NUMERIC_OP_RE } from "./next-op";
 import {
@@ -33,6 +36,7 @@ import {
   toPublicRecord,
   type ProductionPedidoCreateInput,
   type ProductionPedidoInput,
+  type ProductionPedidoUpdateInput,
   type ProductionPedidoListFilters,
   type ProductionPedidoRecord,
   type ProductionPedidoStatus,
@@ -66,6 +70,14 @@ export class PedidoCellPatchError extends Error {
     super(failures.length === 1 ? failures[0]!.message : `${failures.length} celdas rechazadas — no se guardó ningún cambio.`);
     this.name = "PedidoCellPatchError";
     this.status = failures.some((f) => f.code === "CONFLICT") ? 409 : failures.some((f) => f.code === "PROTECTED" || f.code === "FORBIDDEN") ? 403 : 400;
+  }
+}
+
+/** 409: otro usuario modificó el pedido (control optimista). Reusa el manejo de `OrdersConflictError` de la API. */
+export class PedidoConflictError extends OrdersConflictError {
+  constructor(message: string) {
+    super(message, undefined as never);
+    this.name = "PedidoConflictError";
   }
 }
 
@@ -453,7 +465,7 @@ export class ProductionPedidosService {
   async update(
     actor: ProductionPedidosActor,
     id: string,
-    input: ProductionPedidoInput
+    input: ProductionPedidoUpdateInput
   ): Promise<ProductionPedidoRecord> {
     const a = assertAccess(actor);
     const mode = await assertWrites();
@@ -484,34 +496,73 @@ export class ProductionPedidosService {
     }
 
     const db = getDb();
-    const existing = await db.execute(sql`
-      select * from production_pedidos where id = ${id}::uuid and deleted_at is null limit 1
-    `);
-    if (!(existing.rows as unknown[]).length) {
-      throw new OrdersNotFoundError("Pedido no encontrado.");
-    }
     const explicitClientId = await assertExplicitPortalClient(input.portalClientId);
-    const prevRow = (existing.rows as Record<string, unknown>[])[0]!;
-    // El formulario muestra el estado REAL (derivado): guardarlo tal cual NO debe reescribir lo persistido. Solo un cambio explícito
-    // (p. ej. ENTREGADO por Producción) se guarda.
-    const realNow = (await resolvePedidoEstados(db as never, [{ id, estado: prevRow.estado == null ? null : String(prevRow.estado) }])).get(id);
-    if (realNow && fields.estado === realNow) fields.estado = normalizeStatus(prevRow.estado == null ? null : String(prevRow.estado));
-    await db.execute(sql`
-      update production_pedidos set
-        op = ${fields.op},
-        fecha = ${fields.fecha}::date,
-        nro_oc = ${fields.nroOc},
-        cliente = ${fields.cliente},
-        producto = ${fields.producto},
-        s = ${fields.s},
-        q = ${fields.q},
-        ml = ${fields.ml},
-        kg = ${fields.kg},
-        estado = ${fields.estado},
-        updated_by = ${a.email},
-        updated_at = ${now}::timestamptz
-      where id = ${id}::uuid
-    `);
+    // Transacción única y serializada por pedido (`for update`): control optimista + invariantes de cantidades + escritura + auditoría.
+    const prevRow = await db.transaction(async (tx) => {
+      const locked = await tx.execute(sql`
+        select * from production_pedidos where id = ${id}::uuid and deleted_at is null for update
+      `);
+      const prev = (locked.rows as Record<string, unknown>[])[0];
+      if (!prev) throw new OrdersNotFoundError("Pedido no encontrado.");
+      const prevRecord = mapRow(prev);
+      // CAS por versión (updated_at): dos usuarios no se pisan. Sin versión (llamada interna) no se compara; la API la exige.
+      const expected = String(input.expectedVersion ?? "").trim();
+      if (expected && !sameMs(prevRecord.updatedAt, expected)) throw new PedidoConflictError(VERSION_CONFLICT_MESSAGE);
+      // El formulario muestra el estado REAL (derivado): guardarlo tal cual NO debe reescribir lo persistido. Solo un cambio explícito
+      // (p. ej. ENTREGADO por Producción) se guarda.
+      const persisted = normalizeStatus(prev.estado == null ? null : String(prev.estado));
+      const realNow = (await resolvePedidoEstados(tx as never, [{ id, estado: prev.estado == null ? null : String(prev.estado) }])).get(id);
+      if (realNow && fields.estado === realNow) fields.estado = persisted;
+      const audits: Array<{ event: string; motivo: string }> = [];
+      const prevQ = prev.q == null ? null : Number(prev.q);
+      const qChanged = fields.q != null && fields.q !== prevQ;
+      const closing = fields.estado === "ENTREGADO" && persisted !== "ENTREGADO";
+      if (qChanged || closing) {
+        const qty = await loadPedidoProducedAndDelivered(tx as never, id);
+        if (qChanged) {
+          const chk = checkQuantityChange({ oldQ: prevQ, newQ: fields.q, produced: qty.produced, clientDelivered: qty.clientDelivered });
+          if (!chk.ok) {
+            const why = String(input.qOverrideReason ?? "").trim();
+            if (!why) throw new OrdersValidationError(chk.message, Q_BELOW_PRODUCED_CODE);
+            audits.push({ event: "PEDIDO_Q_REDUCIDA", motivo: `q ${prevQ ?? "∅"} → ${fields.q} (producido ${qty.produced}, entregado al cliente ${qty.clientDelivered}): ${why}` });
+          }
+        }
+        // Cierre manual: con evidencia de producción y producido < q hay faltante (merma): advertencia + confirmación + motivo.
+        if (closing && qty.hasProduction) {
+          const cl = checkManualClosure({ requested: fields.q ?? prevQ, produced: qty.produced });
+          if (cl.shortfall) {
+            if (input.confirmClosureWithShortfall !== true) throw new OrdersValidationError(cl.message, CLOSURE_SHORTFALL_CODE);
+            const why = String(input.closureReason ?? "").trim();
+            if (!why) throw new OrdersValidationError("Indicá el motivo del cierre con faltante (merma autorizada).", CLOSURE_SHORTFALL_CODE);
+            audits.push({ event: "PEDIDO_CERRADO_CON_MERMA", motivo: `producido ${cl.produced} de ${cl.requested} (merma ${cl.missing}): ${why}` });
+          }
+        }
+      }
+      // La versión tiene que cambiar SIEMPRE (aunque caiga en el mismo ms).
+      const stamp = new Date(Math.max(Date.now(), new Date(prevRecord.updatedAt).getTime() + 1)).toISOString();
+      await tx.execute(sql`
+        update production_pedidos set
+          op = ${fields.op},
+          fecha = ${fields.fecha}::date,
+          nro_oc = ${fields.nroOc},
+          cliente = ${fields.cliente},
+          producto = ${fields.producto},
+          s = ${fields.s},
+          q = ${fields.q},
+          ml = ${fields.ml},
+          kg = ${fields.kg},
+          estado = ${fields.estado},
+          updated_by = ${a.email},
+          updated_at = ${stamp}::timestamptz
+        where id = ${id}::uuid
+      `);
+      for (const au of audits) {
+        await tx.execute(sql`
+          insert into production_pedido_status_events (id, pedido_id, from_estado, to_estado, actor_email, actor_sector, event, motivo)
+          values (${randomUUID()}::uuid, ${id}::uuid, ${persisted}, ${fields.estado ?? persisted}, ${a.email}, ${a.sector}, ${au.event}, ${au.motivo})`);
+      }
+      return prev;
+    });
     recordLifecycleEvent({
       entityKind: "pedido",
       entityId: id,
@@ -585,6 +636,23 @@ export class ProductionPedidosService {
         touched.set(rec.id, list);
       }
     });
+    // INVARIANTE I2: `q` no baja por debajo de lo producido/entregado sin motivo explícito (auditado). Se evalúa con el pedido bloqueado en la transacción.
+    const qAudits = new Map<string, string[]>();
+    if (!useMem) {
+      for (const [id, edits] of touched) {
+        const e = edits.find((x) => x.field === "q");
+        if (!e) continue;
+        const idx = changes.findIndex((c) => c.id === id && c.field === "q");
+        const oldQ = e.oldValue === "" ? null : Number(e.oldValue);
+        const newQ = e.newValue === "" ? null : Number(e.newValue);
+        const qty = await loadPedidoProducedAndDelivered(getDb() as never, id);
+        const chk = checkQuantityChange({ oldQ, newQ, produced: qty.produced, clientDelivered: qty.clientDelivered });
+        if (chk.ok) continue;
+        const why = String(changes[idx]?.overrideReason ?? "").trim();
+        if (!why) failures.push({ index: idx, id, field: "q", code: "INVALID", message: chk.message });
+        else qAudits.set(id, [`q ${e.oldValue || "∅"} → ${e.newValue} (producido ${qty.produced}, entregado al cliente ${qty.clientDelivered}): ${why}`]);
+      }
+    }
     if (failures.length) throw new PedidoCellPatchError(failures);
 
     // updatedAt es la versión de concurrencia: tiene que cambiar SIEMPRE (aunque caiga en el mismo ms).
@@ -622,6 +690,13 @@ export class ProductionPedidosService {
               and date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', ${current.get(id)!.updatedAt}::timestamptz)
             returning id
           `);
+          if ((res.rows as unknown[]).length) {
+            for (const motivo of qAudits.get(id) ?? []) {
+              await tx.execute(sql`
+                insert into production_pedido_status_events (id, pedido_id, from_estado, to_estado, actor_email, actor_sector, event, motivo)
+                values (${randomUUID()}::uuid, ${id}::uuid, ${current.get(id)!.estado}, ${current.get(id)!.estado ?? ""}, ${a.email}, ${a.sector}, 'PEDIDO_Q_REDUCIDA', ${motivo})`);
+            }
+          }
           if (!(res.rows as unknown[]).length) {
             throw new PedidoCellPatchError([{ index: changes.findIndex((c) => c.id === id), id, field: edits[0]!.field, code: "CONFLICT", message: "Otro usuario modificó este pedido. Recargá antes de editar." }]);
           }

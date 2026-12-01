@@ -85,6 +85,17 @@ export type ProductionPedidoInput = {
   portalClientId?: string | null;
 };
 
+/** Edición del formulario: input común + control optimista y confirmaciones de invariantes de cantidades (Bloque C). */
+export type ProductionPedidoUpdateInput = ProductionPedidoInput & {
+  /** Solo en la edición: versión (`updatedAt`) que el usuario tenía abierta. Si cambió, 409 (no se pisan cambios ajenos). */
+  expectedVersion?: string | null;
+  /** Cierre manual ENTREGADO con producido < q: confirmación explícita + motivo (merma autorizada, queda auditada). */
+  confirmClosureWithShortfall?: boolean;
+  closureReason?: string | null;
+  /** Bajar `q` por debajo de lo producido/entregado: motivo explícito (auditado). */
+  qOverrideReason?: string | null;
+};
+
 /** Alta de un pedido: el input común + la marca de OP automático. */
 export type ProductionPedidoCreateInput = ProductionPedidoInput & {
   /**

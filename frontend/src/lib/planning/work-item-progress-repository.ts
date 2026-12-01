@@ -1723,6 +1723,9 @@ export async function annulDeliveryInTx(tx: Tx, id: string, reason: string, acto
     for (const d of relatedDeliveries) {
       await annulOne(d, `${reason ? `${reason} · ` : ""}Entrega sincronizada con la del trabajo ${existing.workItemId}: se anula junto con ella.`.slice(0, 500));
     }
+    // INVARIANTE entregado al cliente ≤ producido: no se puede anular una entrega final si el pedido ya entregó esas unidades al cliente.
+    const conflict = await (await import("@/lib/production-pedidos/client-deliveries")).findClientDeliveryConflict(tx, [...new Set(affected.map((d) => d.workItemId))]);
+    if (conflict) throw new PlanningValidationError(conflict);
     return row;
   }
 }

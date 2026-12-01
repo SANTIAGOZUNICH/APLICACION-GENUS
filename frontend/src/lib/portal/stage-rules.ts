@@ -30,7 +30,17 @@
  *  4. Cantidades: solicitada, disponible (entregada por el último sector, aún no entregada al cliente), entregada al cliente y
  *     pendiente (solicitada − lo que el último sector entregó, nunca negativa).
  */
-import { parseQuantity } from "@/lib/entregas/rules";
+import {
+  EPS,
+  FINISHED_STATUSES as FINISHED,
+  closureState,
+  hasDelivery,
+  isPlanningStub as isPlanningStubRule,
+  isTransit as isTransitRule,
+  parseQuantity,
+  sumDelivered,
+  workTarget as workTargetRule,
+} from "@/lib/circuito/rules";
 
 export type PortalStageId = "ELABORACION" | "ENVASADO" | "LISTO" | "ENTREGADO";
 /** FINALIZACION = en Codificado (o ya con todo traspasado a Codificado). */
@@ -170,9 +180,7 @@ export type StageContext = {
   pedidoQ?: number | null;
 };
 
-const FINISHED = new Set(["completo", "revision", "entregado"]);
 const EXECUTED = new Set(["en_curso", "revision", "completo", "entregado"]);
-const EPS = 1e-6;
 
 const num = (raw: string | null | undefined): number | null => {
   const n = parseQuantity(raw);
@@ -180,49 +188,18 @@ const num = (raw: string | null | undefined): number | null => {
 };
 
 /**
- * Cantidad total a entregar de un trabajo. Terminado: unidades entregables → embaladas → final declarada → planificada
- * (misma regla que la entrega). En curso: lo PEDIDO (planificada) manda: «Guardar avance» informa lo realizado hasta ahora,
- * no el total que pidió el cliente.
+ * Cantidad total a entregar de un trabajo (regla ÚNICA en `lib/circuito/rules`, la misma que usa la entrega). En curso: lo PEDIDO
+ * (planificada) manda; terminado: unidades entregables → mayor entre embaladas y realizadas → planificada.
  */
 export function workTarget(w: Pick<WorkFact, "deliverableUnits" | "packagingTotalUnits" | "finishedQty" | "plannedQuantity"> & { status?: string }): number | null {
-  const inProgress = w.status != null && !FINISHED.has(w.status);
-  const candidates = [
-    inProgress ? num(w.plannedQuantity) : null,
-    w.deliverableUnits != null && Number.isFinite(w.deliverableUnits) ? w.deliverableUnits : null,
-    w.packagingTotalUnits != null && Number.isFinite(w.packagingTotalUnits) ? w.packagingTotalUnits : null,
-    num(w.finishedQty),
-    num(w.plannedQuantity),
-  ];
-  for (const c of candidates) if (c != null && c > 0) return c;
-  return null;
+  return workTargetRule(w);
 }
 
-const sumDelivered = (w: WorkFact) => w.deliveries.reduce((s, d) => s + (d.quantity ?? 0), 0);
-const hasDelivery = (w: WorkFact) => w.deliveries.length > 0;
+/** Trabajo de Envasado «de tránsito» hacia Codificado (regla única: `lib/circuito/rules`). */
+export const isTransit = (w: WorkFact): boolean => isTransitRule(w);
 
-function isDeliveredComplete(w: WorkFact): boolean {
-  if (w.status !== "entregado") return false;
-  // Marcado entregado pero sin ninguna entrega real registrada: no hay prueba de entrega física.
-  if (!hasDelivery(w)) return false;
-  const target = workTarget(w);
-  const delivered = sumDelivered(w);
-  return target == null || delivered + EPS >= target || w.deliveries.every((d) => d.quantity == null);
-}
-
-/**
- * Trabajo de Envasado cuyo total ya pasó a Codificado por traspasos parciales (existe un trabajo de Codificado vinculado y el
- * propio trabajo terminó): es de TRÁNSITO. No cuenta como pendiente ni como cantidad: la cubre el trabajo de Codificado.
- */
-export const isTransit = (w: WorkFact): boolean => w.hasCodificadoChild === true && (w.status === "completo" || w.status === "entregado");
-
-/**
- * Trabajo de Codificado que es SOLO planificación (asignado por Producción, sin avance, sin entregas ni traspasos) mientras otro trabajo
- * de Codificado del mismo producto ya recibió el traspaso real de Envasado: es un duplicado de planificación y no bloquea el «Listo».
- * Sin ese otro trabajo (nadie recibió nada todavía) sigue contando como pendiente.
- */
-export const isPlanningStub = (w: WorkFact, all: readonly WorkFact[]): boolean =>
-  w.sector === "CODIFICADO" && !w.viaCodificado && w.sentToCodificadoAt == null && w.status === "pendiente" && w.progressUpdatedAt == null && !hasDelivery(w) &&
-  all.some((o) => o !== w && o.sector === "CODIFICADO" && (o.viaCodificado || o.sentToCodificadoAt != null));
+/** Trabajo de Codificado que es solo planificación mientras otro ya recibió el traspaso real (regla única: `lib/circuito/rules`). */
+export const isPlanningStub = (w: WorkFact, all: readonly WorkFact[]): boolean => isPlanningStubRule(w, all);
 
 /** El trabajo del último sector ya hizo algo REAL (nunca la asignación): avance, entrega o traspaso. */
 const workExecuted = (w: WorkFact): boolean =>
@@ -317,7 +294,8 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   // ── Envasado / Codificado: ya entró por una entrega real. Manda el ÚLTIMO sector del circuito real ───────────────────
   const circuit = circuitOf(down);
   const entry = envasadoEntry(elab, down);
-  const final = down.filter((w) => !isTransit(w) && !isPlanningStub(w, down));
+  const adjusted = (ctx.producedAdjustQty ?? 0) > EPS;
+  const { final, allFinalDelivered, open } = closureState(down, { adjusted });
   const produced = ctx.producedQty ?? down.reduce((s, w) => s + sumDelivered(w), 0);
   const clientQty = Math.max(0, ctx.clientDeliveredQty ?? 0);
   /** DISPONIBLE PARA RETIRAR = finalización productiva − entregas efectivas al cliente (nunca negativa). */
@@ -326,8 +304,6 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   const requestedRaw = sumKnown(final.map((w) => num(w.plannedQuantity)));
   const targetSum = sumKnown(final.map((w) => workTarget(w)));
   const requested = mixedUnits ? null : (targetSum ?? requestedRaw);
-  const adjusted = (ctx.producedAdjustQty ?? 0) > EPS;
-  const allFinalDelivered = final.length > 0 && (final.every(isDeliveredComplete) || (adjusted && final.every((w) => w.status === "entregado" && hasDelivery(w))));
   const reworkDown = down.some((w) => w.reworkOpen);
 
   // ENTREGADO derivado: el cliente retiró todo lo producido y no hay fabricación pendiente (sin cierre manual de Producción).
@@ -372,7 +348,6 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
 
   // Todavía hay algo por producir, traspasar o entregar por el último sector. Con Codificado, mientras lo que falta está en
   // Codificado (o ya traspasado a él) la etapa INTERNA es «En Codificado»; para el cliente sigue «En envasado».
-  const open = final.filter((w) => !isDeliveredComplete(w));
   const inCodificado = circuit === "B" && open.length > 0 && open.every((w) => w.sector === "CODIFICADO" || w.viaCodificado || w.sentToCodificadoAt != null);
   const pending = requested == null ? null : Math.max(0, requested - produced);
   const readyWorks = availableQty > EPS ? readyOf(down) : [];

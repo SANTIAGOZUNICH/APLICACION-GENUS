@@ -376,7 +376,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
       await assignWorkItemDurable({ sector: "ELABORACION", client: A.name, product: "CREMA NT", plannedQuantity: "50", unit: "un", branchOwner: "Cristian", productionPedidoId: pid, plannedDate: "2025-05-04", idempotencyKey: `nt-m-${RUN}` } as never, produccion as never, randomUUID());
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"] });
     await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "LISTO PARA ENTREGAR" } as never), { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"], etagChanges: false, sourcePedido: "LISTO_PARA_ENTREGAR" });
-    const r = await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "ENTREGADO" } as never), { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "ENTREGADO"], sourcePedido: "ENTREGADO" });
+    const r = await transition(A, OPM, () => svc.update(produccion as never, pid, { op: OPM, cliente: A.name, producto: "CREMA NT", q: 50, estado: "ENTREGADO", confirmClosureWithShortfall: true, closureReason: "test: cierre manual sin producción" } as never), { portal: "Entregado", events: ["RECIBIDO", "ELABORACION", "ENTREGADO"], sourcePedido: "ENTREGADO" });
     expect(orderIn(r.body, OPM)!.deliveredAt).toBeTruthy();
     expect(sentTo("/devA1").at(-1)!.message?.title).toBe("¡Tu pedido fue entregado!");
     // pedido SIN trabajos: «Listo» editado a mano no se muestra como listo (sigue «recibido»); «Entregado» sí y no desaparece
