@@ -12,6 +12,8 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { clientKey } from "@/lib/entregas/rules";
 import { loadPortalOverview } from "../data-service";
+import { autoLinkPedidoByName, recordUnlinkedPedido, resolvePedidoClient } from "../client-link";
+import { planOrderRekeys } from "./push-rekey";
 import type { PortalSession } from "../auth-service";
 import { canManagePortal, PORTAL_FORBIDDEN_MESSAGE } from "../portal-access";
 import { audit, isoOrNull, rateLimitHit, requireDb, PortalError, type Row, type SqlExec } from "../store";
@@ -503,6 +505,23 @@ export async function detectAndEnqueue(db: SqlExec, now: Date, summary: PushWork
       const snaps = await loadOrderSnapshots(clientId, now, db);
       const st = (await db.execute(sql`select order_key, last_rank from portal_push_order_state where client_id = ${clientId}::uuid`)).rows as Row[];
       const state = new Map(st.map((r) => [String(r.order_key), { lastRank: Number(r.last_rank) }]));
+      // D11: editar el `op` cambia el order_key; un renombre 1:1 CON EVIDENCIA hereda el estado ya notificado en vez de re-avisar.
+      for (const rk of planOrderRekeys(snaps, [...state].map(([orderKey, v]) => ({ orderKey, lastRank: v.lastRank })))) {
+        // Evidencia: el pedido del `op` nuevo existía ANTES del último movimiento del estado viejo y se editó DESPUÉS (un pedido realmente nuevo no cumple).
+        const ev = ((await db.execute(sql`
+          select (select updated_at from portal_push_order_state where client_id = ${clientId}::uuid and order_key = ${rk.fromKey}) as st_at,
+                 min(created_at) as c_at, max(updated_at) as u_at
+            from production_pedidos where deleted_at is null and btrim(op) = ${(rk.toRef ?? "").trim()}`)).rows as Row[])[0];
+        const stAt = ev?.st_at ? new Date(String(ev.st_at)).getTime() : NaN;
+        const cAt = ev?.c_at ? new Date(String(ev.c_at)).getTime() : NaN;
+        const uAt = ev?.u_at ? new Date(String(ev.u_at)).getTime() : NaN;
+        if (!(cAt < stAt && stAt < uAt)) continue;
+        await writeState(db, clientId, [{ orderKey: rk.toKey, orderRef: rk.toRef, rank: rk.lastRank, baseline: false, notified: false }], false);
+        await db.execute(sql`delete from portal_push_order_state where client_id = ${clientId}::uuid and order_key = ${rk.fromKey}`);
+        state.set(rk.toKey, { lastRank: rk.lastRank });
+        state.delete(rk.fromKey);
+        await audit(db, { clientId, type: "PUSH_ORDER_REKEY", kind: "SISTEMA", detail: { from: rk.fromKey, to: rk.toKey, lastRank: rk.lastRank } });
+      }
       const { events, upserts } = detectTransitions(snaps, state);
       summary.detected += events.length;
       for (const e of events) {
@@ -721,10 +740,9 @@ export async function runPushWorker(deps: WorkerDeps & { trigger?: WorkerTrigger
   return summary;
 }
 
-/** Cliente del portal dueño de un pedido (por su ID guardado; los históricos sin ID los recoge el cron por nombre). */
+/** Cliente del portal dueño de un pedido: su ID guardado o, si es NULL, el nombre ÚNICO (misma regla del Portal). Ambiguo/sin cliente ⇒ null. No escribe. */
 export async function portalClientOfPedido(db: SqlExec, pedidoId: string): Promise<string | null> {
-  const r = ((await db.execute(sql`select portal_client_id::text as id from production_pedidos where id = ${pedidoId}::uuid`)).rows as Row[])[0];
-  return r?.id ? String(r.id) : null;
+  return (await resolvePedidoClient(db, pedidoId)).clientId;
 }
 export async function portalClientOfWork(db: SqlExec, workItemId: string): Promise<string | null> {
   const r = ((await db.execute(sql`
@@ -862,8 +880,16 @@ export async function pushHealth(staff: PushStaff, db: SqlExec = requireDb(), no
  * Solo toca pedidos con estado ya guardado (cliente en piloto). Mismo cálculo que `detectTransitions`.
  */
 export async function silencePushStateForPedido(db: SqlExec, pedidoId: string, now: Date = new Date()): Promise<void> {
-  const clientId = await portalClientOfPedido(db, pedidoId);
-  if (!clientId) return;
+  const res = await resolvePedidoClient(db, pedidoId);
+  if (!res.clientId) {
+    // Nombre ambiguo o sin cliente: no se adivina. Ningún cliente ve ese pedido (el Portal tampoco lo resuelve), así que el worker no puede
+    // emitir su aviso; queda un hallazgo auditable (PEDIDO_SIN_VINCULO) para el detector / resolución humana.
+    await recordUnlinkedPedido(db, res);
+    return;
+  }
+  const clientId = res.clientId;
+  // Histórico vinculado solo por nombre ÚNICO: se guarda el ID (NULL→id, idempotente) antes de silenciar.
+  if (res.via === "name") await autoLinkPedidoByName(db, pedidoId, clientId, null);
   const op = String(((await db.execute(sql`select op from production_pedidos where id = ${pedidoId}::uuid`)).rows as Row[])[0]?.op ?? "").trim();
   if (!op) return;
   const snaps = (await loadOrderSnapshots(clientId, now, db)).filter((s) => (s.orderRef ?? "").trim() === op);
