@@ -146,3 +146,27 @@ no reescribe lo guardado); `estados-productivos-validate.mjs` (E2E Chromium: blo
 **Qué comprobar en producción con PIELLE:** al desplegar, el pedido debe verse «EN ELABORACIÓN» en Producción y «En elaboración» en el Portal sin ejecutar SQL;
 cuando Elaboración registre la entrega a Envasado Premium pasa a «EN ENVASADO» (un solo aviso al cliente si su piloto está habilitado). Ningún pedido existente
 debe generar avisos al desplegar.
+
+## 9. EN ELABORACIÓN al llegar la fecha programada de Elaboración
+
+**Regla.** Asignar Elaboración ya no alcanza (el #278 la dejaba «En elaboración» desde la asignación). El campo es `work_items.planned_date`
+(fecha programada, día calendario). Para un producto en la etapa Elaboración (sin entrega a Envasado):
+
+- fecha futura, sin avance real: estado inicial existente, «Pedido programado» (Portal) / `INGRESO` (GENUS OS, Dashboard);
+- hoy >= fecha programada: «En elaboración» automáticamente (sin botones ni estados nuevos);
+- avance real (trabajo de Elaboración fuera de `pendiente` o con avance registrado): «En elaboración» aunque se reprograme a futuro; sin avance ni entrega, reprogramar a futuro vuelve al estado inicial;
+- se mantiene «En elaboración» hasta que Elaboración entrega a Envasado (`SENT_TO_ENVASADO`), igual que antes; el resto de transiciones del #278 no cambia.
+- **Varios lotes:** «En elaboración» si ALGÚN lote con fecha ya llegó a ella. Un lote sin fecha no cuenta cuando otros sí tienen fecha.
+- **Sin fecha programada** en ningún lote de Elaboración: se conserva la regla anterior (pedido enviado a Elaboración = elaborando desde la asignación).
+- «Hoy» = fecha calendario de `America/Argentina/Buenos_Aires` (`buenosAiresToday(now)`, no UTC): 23:59 BA del 1/12 sigue siendo 1/12; 00:00 BA del 2/12 ya es 2/12.
+
+**Fuente única.** `deriveProductStage(works, { today })` expone `scheduleReached` (`elaboracionScheduleReached`); `resolveProductGroup(rows, facts, today)`
+decide `started`. Lo usan Portal (`buildOverview`, `today` sale de `now`), GENUS OS y Dashboard (`resolvePedidoEstados(db, pedidos, now)`). `now` es inyectable.
+
+**Aviso «se está elaborando».** No hay lógica nueva de envío: el cron `/api/cron/portal-push` (cada 2 min) recalcula el Portal con `now`, ve el salto Recibido a Elaboración
+y `detectTransitions` emite UN evento `ELABORACION` (índice único del outbox). El estado ya notificado por pedido (`portal_push_order_state`) solo sube:
+reprogramar a futuro no baja lo notificado y volver a la misma fecha no reenvía. **Sin retroactivos:** pedidos que el cálculo anterior ya avisó como elaborando
+(rango 3) no reenvían al llegar la fecha; el envío general a clientes reales sigue gobernado por el piloto/interruptor, sin cambios.
+
+**Pruebas.** Nueva `src/lib/portal/estado-elaboracion-fecha.test.ts` (borde BA, PIELLE, lotes, reprogramación, worker simulado). Las pruebas del #278 que
+codificaban «asignado/enviado = en elaboración» siguen válidas solo para trabajos SIN fecha programada (regla heredada).

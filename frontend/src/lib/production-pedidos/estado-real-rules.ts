@@ -7,6 +7,7 @@
  * cliente (ENTREGADO registrado por Producción). No escribe nada ni genera avisos.
  */
 import type { ProductionPedidoStatus } from "./types";
+import { buenosAiresToday } from "@/lib/portal/stage-rules";
 import { codificadoChildren, resolveProductGroup, toWorkFact, type RawDeliveryRow, type RawEventRow, type RawWorkRow } from "@/lib/portal/overview";
 
 const BY_INTERNAL: Record<string, ProductionPedidoStatus> = {
@@ -21,7 +22,7 @@ const BY_INTERNAL: Record<string, ProductionPedidoStatus> = {
  * Estado real por pedido (id → estado) a partir de los trabajos vivos y su evidencia. Un pedido SIN trabajos vivos no aparece en el
  * resultado (no hay evidencia que contradiga lo que Producción cargó: se conserva su estado guardado).
  */
-export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[] }): Map<string, ProductionPedidoStatus> {
+export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[] }, now: Date = new Date()): Map<string, ProductionPedidoStatus> {
   const children = codificadoChildren(input.works);
   const del = new Map<string, RawDeliveryRow[]>();
   for (const d of input.deliveries) del.set(d.workItemId, [...(del.get(d.workItemId) ?? []), d]);
@@ -29,10 +30,11 @@ export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRo
   for (const e of input.events) ev.set(e.workItemId, [...(ev.get(e.workItemId) ?? []), e]);
   const groups = new Map<string, RawWorkRow[]>();
   for (const w of input.works) if (w.productionPedidoId) groups.set(w.productionPedidoId, [...(groups.get(w.productionPedidoId) ?? []), w]);
+  const today = buenosAiresToday(now);
   const out = new Map<string, ProductionPedidoStatus>();
   for (const [pedidoId, rows] of groups) {
     const facts = rows.map((w) => toWorkFact(w, { events: ev.get(w.id), deliveries: del.get(w.id), hasCodificadoChild: children.has(w.id) }));
-    const r = resolveProductGroup(rows, facts);
+    const r = resolveProductGroup(rows, facts, today);
     if (!r) continue;
     // Recibido / programado (todavía nadie arrancó ni Producción lo envió a Elaboración): sigue INGRESO.
     out.set(pedidoId, r.cs.id <= 2 ? "INGRESO" : (BY_INTERNAL[r.stage.internalStage] ?? "EN_ELABORACION"));
