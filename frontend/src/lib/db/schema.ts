@@ -2738,3 +2738,65 @@ export const depositoUbicacionClientes = pgTable(
   },
   (table) => [uniqueIndex("deposito_ubicacion_clientes_uidx").on(table.locationId, table.clientKey), index("deposito_ubicacion_clientes_key_idx").on(table.clientKey)]
 );
+
+/** 0104 — Detector periódico de inconsistencias del circuito (solo lo escribe `/api/cron/circuito-integridad`). Una fila por corrida. */
+export const circuitIntegrityRuns = pgTable(
+  "circuit_integrity_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    mode: text("mode").notNull().default("light"),
+    ok: boolean("ok"),
+    error: text("error"),
+    summary: jsonb("summary"),
+  },
+  (table) => [index("circuit_integrity_runs_started_idx").on(table.startedAt)]
+);
+
+/** 0104 — Hallazgos del detector. `dedupe_key` + índice único parcial (status = 'ABIERTO'): una inconsistencia abierta = una fila. */
+export const circuitIntegrityFindings = pgTable(
+  "circuit_integrity_findings",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ruleCode: text("rule_code").notNull(),
+    severity: text("severity").notNull(),
+    subjectType: text("subject_type").notNull(),
+    subjectId: text("subject_id").notNull(),
+    clientId: uuid("client_id"),
+    title: text("title").notNull().default(""),
+    dedupeKey: text("dedupe_key").notNull(),
+    details: jsonb("details").notNull().default({}),
+    status: text("status").notNull().default("ABIERTO"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    occurrences: integer("occurrences").notNull().default(1),
+    alertId: uuid("alert_id"),
+    lastAlertedAt: timestamp("last_alerted_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    resolution: text("resolution"),
+  },
+  (table) => [
+    uniqueIndex("circuit_integrity_findings_open_uidx").on(table.dedupeKey).where(sql`${table.status} = 'ABIERTO'`),
+    index("circuit_integrity_findings_status_idx").on(table.status, table.ruleCode),
+    index("circuit_integrity_findings_subject_idx").on(table.subjectType, table.subjectId),
+    index("circuit_integrity_findings_key_idx").on(table.dedupeKey),
+  ]
+);
+
+/** 0104 — Bitácora de autocorrecciones (solo con CIRCUITO_INTEGRIDAD_AUTOFIX=on): qué había, qué quedó, quién y cuándo. */
+export const circuitIntegrityCorrections = pgTable(
+  "circuit_integrity_corrections",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    findingId: uuid("finding_id").notNull().references(() => circuitIntegrityFindings.id),
+    ruleCode: text("rule_code").notNull(),
+    action: text("action").notNull(),
+    before: jsonb("before"),
+    after: jsonb("after"),
+    appliedAt: timestamp("applied_at", { withTimezone: true }).notNull().defaultNow(),
+    appliedBy: text("applied_by").notNull().default("cron"),
+  },
+  (table) => [index("circuit_integrity_corrections_finding_idx").on(table.findingId)]
+);

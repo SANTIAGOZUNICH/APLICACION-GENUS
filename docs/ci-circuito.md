@@ -18,7 +18,7 @@ para que GitHub lo ofrezca en el buscador.
 1. Levanta `local-pg-wsproxy.mjs` en `127.0.0.1:443` (el driver `@neondatabase/serverless` usa `wss://localhost/v2`; en Actions se habilita
    el puerto con `sysctl net.ipv4.ip_unprivileged_port_start=0`).
 2. Por cada suite de `scripts/e2e/ci-circuito-suites.txt`: crea una **base nueva**, aplica **todas** las migraciones del journal
-   (`setup-e2e-db.mjs`: hoy 100 entradas, 0000 a 0103, cada sentencia en su transacción como en Neon) y corre
+   (`setup-e2e-db.mjs`: hoy 101 entradas, 0000 a 0104, cada sentencia en su transacción como en Neon) y corre
    `vitest run src/integration/<suite>.db.integration.test.ts --no-file-parallelism`. Una base por suite porque combinadas se pisan
    (p. ej. «Solo se pueden agregar trabajos a una semana en borrador»).
 3. En la primera base corre `verify-migrations-applied.mjs`: todas las entradas del journal registradas en `drizzle.__drizzle_migrations`,
@@ -26,8 +26,8 @@ para que GitHub lo ofrezca en el buscador.
    Imprime la versión de PostgreSQL.
 4. Corre todas las suites aunque una falle y termina con error si alguna falló.
 
-Suites actuales (12, ~170 pruebas): estados-productivos, portal-clientes, portal-notificaciones, portal-push, portal-vinculo, portal-codigos,
-portal-acceso-usuario, pedidos-op-auto, delivery-group-sync, remitos-entregas-parciales, codificado-entregas-parciales, entrega-parcial-envasado.
+Suites actuales (13, ~180 pruebas): estados-productivos, portal-clientes, portal-notificaciones, portal-push, portal-vinculo, portal-codigos,
+portal-acceso-usuario, pedidos-op-auto, delivery-group-sync, remitos-entregas-parciales, codificado-entregas-parciales, entrega-parcial-envasado, circuito-integridad.
 Tiempo medido en local: ~2,5 min (en Actions estimar 5-8 min con `npm ci`; timeout 25 min).
 
 ## Correrlo en local
