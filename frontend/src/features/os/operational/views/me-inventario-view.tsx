@@ -21,6 +21,7 @@ import {
 } from "@/lib/inventory/types";
 import { canWriteInventory } from "@/lib/inventory/rbac";
 import { ME_INVENTARIO_DRAFT_CREATE_KEYS, ME_INVENTARIO_DRAFT_REQUIRED_KEYS, meInventarioPayloadFromDraft } from "@/lib/inventory/me-draft-rows";
+import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
 import type { GenusGridDraftRows } from "@/components/data-grid/genus-grid";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
 import { MeStockDialog } from "@/features/os/operational/components/me-stock-dialog";
@@ -135,6 +136,7 @@ export function MeInventarioView() {
             createKeys: ME_INVENTARIO_DRAFT_CREATE_KEYS,
             requiredKeys: ME_INVENTARIO_DRAFT_REQUIRED_KEYS,
             storageKey: `genus-draft:${email ?? "anon"}:me-inventario`,
+            remote: makeDraftRemote("me_inventario"),
             validate: (v) => {
               const r = meInventarioPayloadFromDraft("validate", v);
               return r.ok ? null : r.message;

@@ -21,6 +21,7 @@ import {
   patchInventoryCells,
   InventoryClientError,
 } from "@/features/os/operational/adapters/inventory-client";
+import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
 import type { GenusGridDraftRows, GenusGridRowDelete } from "@/components/data-grid/genus-grid";
 import {
   MP_INGRESO_DRAFT_CREATE_KEYS,
@@ -577,6 +578,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
             createKeys: MP_STOCK_DRAFT_CREATE_KEYS,
             requiredKeys: MP_STOCK_DRAFT_REQUIRED_KEYS,
             storageKey: `genus-draft:${email ?? "anon"}:mp-stock`,
+            remote: makeDraftRemote("mp_stock"),
             validate: (v) => {
               const r = stockPayloadFromDraft("validate", v);
               return r.ok ? null : r.message;
@@ -604,6 +606,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
             createKeys: MP_INGRESO_DRAFT_CREATE_KEYS,
             requiredKeys: MP_INGRESO_DRAFT_REQUIRED_KEYS,
             storageKey: `genus-draft:${email ?? "anon"}:mp-ingresos`,
+            remote: makeDraftRemote("mp_ingresos"),
             validate: (v) => {
               const r = ingresoPayloadFromDraft("validate", v);
               return r.ok ? null : r.message;

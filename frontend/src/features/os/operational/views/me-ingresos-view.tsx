@@ -24,6 +24,7 @@ import {
 import { displayCell, multiplyTotal, parseOptionalNumber } from "@/lib/inventory/calcs";
 import { ME_INGRESO_COLUMNS, type MeIngresoRow } from "@/lib/inventory/types";
 import { ME_INGRESO_DRAFT_CREATE_KEYS, ME_INGRESO_DRAFT_REQUIRED_KEYS, meIngresoPayloadFromDraft } from "@/lib/inventory/me-draft-rows";
+import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
 import type { GenusGridDraftRows } from "@/components/data-grid/genus-grid";
 import { canWriteInventory } from "@/lib/inventory/rbac";
 import { validateMeSheetValue } from "@/lib/inventory/me-sheet-edit";
@@ -171,6 +172,7 @@ export function MeIngresosView() {
             createKeys: ME_INGRESO_DRAFT_CREATE_KEYS,
             requiredKeys: ME_INGRESO_DRAFT_REQUIRED_KEYS,
             storageKey: `genus-draft:${email ?? "anon"}:me-ingresos`,
+            remote: makeDraftRemote("me_ingresos"),
             // Fila nueva sin confirmar: diferencia PREVISTA = acumulado del pedido + este ingreso (no cuenta hasta registrarse).
             computed: {
               DIFERENCIA: (v) => {

@@ -880,6 +880,33 @@ export const invAudit = pgTable("inv_audit", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Borradores de filas incompletas de las hojas de Insumos (0101). NO son inventario: no suman stock ni generan movimientos.
+ * `id` = clave de fila generada en el cliente (es también el id del registro real al confirmar: reintentos no duplican).
+ */
+export const invSheetDrafts = pgTable(
+  "inv_sheet_drafts",
+  {
+    resource: text("resource").notNull(),
+    id: uuid("id").notNull(),
+    values: jsonb("values").notNull().default({}),
+    version: integer("version").notNull().default(1),
+    status: text("status").notNull().default("DRAFT"),
+    createdBy: text("created_by").notNull(),
+    updatedBy: text("updated_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    claimedBy: text("claimed_by"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmedBy: text("confirmed_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deletedBy: text("deleted_by"),
+    importedFrom: text("imported_from"),
+  },
+  (t) => [primaryKey({ columns: [t.resource, t.id] })]
+);
+
 export type PlanningWeekRow = typeof planningWeeks.$inferSelect;
 export type WorkItemRow = typeof workItems.$inferSelect;
 export type OperationalEventRow = typeof operationalEvents.$inferSelect;
