@@ -2175,6 +2175,7 @@ export class InventoryService {
       ...existing,
       status: "ANULADO",
       stockImpacted: false,
+      anuladoDeConfirmado: oldImpacted,
       stockMessage: "Anulado — stock revertido",
       updatedBy: actor.email,
       updatedAt: now,
@@ -2199,6 +2200,31 @@ export class InventoryService {
       newCodigo: oldCodigo,
     });
     return row;
+  }
+
+  /**
+   * RECUPERAR un ingreso MP anulado. Anular revirtió el stock (lote + libro mayor); recuperar lo vuelve a aplicar por el MISMO camino
+   * que una confirmación, UNA sola vez: el segundo intento (doble clic, otra sesión) lo encuentra vigente y no hace nada.
+   * Si estaba CONFIRMADO al anularlo vuelve CONFIRMADO (re-suma al lote y al libro mayor); si era un borrador vuelve borrador.
+   * Se rechaza si duplicaría otro ingreso vigente (misma regla de duplicados que el alta). Queda auditado (quién / cuándo / motivo).
+   */
+  async recoverMpIngreso(actor: InventoryActor, id: string, reason: string) {
+    this.guard(actor, "mp_ingresos", true);
+    const motivo = String(reason ?? "").trim();
+    if (motivo.length < 5) throw new InventoryValidationError("Indicá el motivo de la recuperación (mín. 5 caracteres).");
+    const existing = this.repo.getMpIngreso(id);
+    if (!existing) throw new InventoryNotFoundError("Ingreso MP no encontrado.");
+    if (existing.status !== "ANULADO") return existing;
+    // Solo se re-aplica stock si al anular estaba CONFIRMADO con stock aplicado (queda marcado en la fila). Un ingreso anulado antes de
+    // este control no tiene la marca: vuelve como BORRADOR (no mueve stock) y se confirma a propósito — nunca se suma stock por suposición.
+    const wasConfirmed = existing.anuladoDeConfirmado === true;
+    // El stock ya se revirtió al anular: se parte de un borrador SIN impacto y se re-aplica por el camino normal (lote + libro mayor).
+    this.repo.upsertMpIngreso({ ...existing, status: "BORRADOR", stockImpacted: false, stockMessage: undefined, confirmadoPrevio: wasConfirmed });
+    const row = await this.upsertMpIngreso(actor, { id, ...(wasConfirmed ? { confirm: true } : { status: "BORRADOR" as const }), auditReason: `Recuperado: ${motivo}` });
+    const saved: MpIngresoRow = { ...row, anuladoDeConfirmado: undefined, recoveredAt: nowIso(), recoveredBy: actor.email, recoveredReason: motivo };
+    this.repo.upsertMpIngreso(saved);
+    this.audit(actor, "mp_ingresos", id, "recover", existing as unknown as Record<string, unknown>, saved as unknown as Record<string, unknown>, motivo);
+    return saved;
   }
 
   /** @deprecated Preferí anularMpIngreso — conserva la fila. */

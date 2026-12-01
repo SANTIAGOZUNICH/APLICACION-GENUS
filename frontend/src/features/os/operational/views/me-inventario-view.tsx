@@ -66,8 +66,10 @@ export function MeInventarioView() {
 
   const reload = useCallback(async () => {
     const res = await fetchInventory<MeInventarioViewRow>("me_inventario" as never);
-    setRows(res.data);
     setBanner(res.message ?? null);
+    // Sin conexión con la base el servidor responde vacío: no se reemplaza lo que ya se ve por «nada».
+    if (!res.persistence) return;
+    setRows(res.data);
   }, []);
 
   useEffect(() => {

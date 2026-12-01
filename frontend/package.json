@@ -65,6 +65,8 @@
     "test:e2e:barrido": "bash scripts/e2e/run-oe-barrido-local.sh",
     "test:e2e:mp-control-faltantes": "bash scripts/e2e/run-mp-control-faltantes-local.sh",
     "test:e2e:mp-correccion": "bash scripts/e2e/run-mp-correccion-local.sh",
+    "test:e2e:insumos-edicion": "bash scripts/e2e/run-insumos-edicion-local.sh",
+    "test:e2e:insumos-recuperar-db": "bash scripts/e2e/run-insumos-recuperar-db-local.sh",
     "test:e2e:insumos-db": "bash scripts/e2e/run-insumos-db-local.sh",
     "test:e2e:insumos": "bash scripts/e2e/run-insumos-local.sh",
     "test:e2e:ubicaciones-db": "bash scripts/e2e/run-ubicaciones-db-local.sh",

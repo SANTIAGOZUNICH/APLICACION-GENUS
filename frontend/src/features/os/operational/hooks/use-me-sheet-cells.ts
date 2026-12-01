@@ -17,6 +17,7 @@ import {
 } from "@/lib/inventory/me-sheet-edit";
 import type { SectorId } from "@/types/operational/sector";
 import { patchInventoryCells } from "../adapters/inventory-client";
+import { buildCellsCommitResult } from "./sheet-commit-result";
 
 export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
   resource: MeSheetResource,
@@ -32,11 +33,16 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
         const field = fieldOf[c.columnKey];
         return field ? [{ id: c.rowId, field, value: c.newValue, expectedVersion: c.rowVersion ?? "", reason: c.reason, expectedValue: c.oldValue }] : [];
       });
-      const res = await patchInventoryCells(resource, payload);
-      await reload();
-      const failures = res.results.flatMap((r, i) => (r.ok ? [] : [{ rowId: payload[i]?.id ?? "", columnKey: Object.keys(fieldOf).find((k) => fieldOf[k] === payload[i]?.field) ?? "", message: r.message ?? "Error" }]));
-      if (res.ok && failures.length === 0) return { ok: true };
-      return { ok: false, message: res.error ?? failures[0]?.message, failures };
+      const dropped = changes.filter((c) => !fieldOf[c.columnKey]).map((c) => ({ rowId: c.rowId, columnKey: c.columnKey }));
+      const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }> };
+      // El servidor YA respondió: una recarga que falla (red, 503) NO puede convertir un guardado confirmado en «sin guardar»
+      // (el reintento chocaría con la versión nueva y quedaría un error eterno). La sincronización automática la repone.
+      try {
+        await reload();
+      } catch {
+        /* se actualiza en el próximo ciclo */
+      }
+      return buildCellsCommitResult(payload, (f) => Object.keys(fieldOf).find((k) => fieldOf[k] === f) ?? "", res, dropped);
     },
     [resource, fieldOf, reload]
   );

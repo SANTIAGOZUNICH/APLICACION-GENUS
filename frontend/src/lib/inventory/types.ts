@@ -27,6 +27,10 @@ export type MeIngresoRow = {
   anulado?: boolean;
   anuladoAt?: string | null;
   anuladoReason?: string | null;
+  /** Última recuperación (reactivación) de un ingreso anulado: quién, cuándo y por qué. El historial completo queda en la auditoría. */
+  recoveredAt?: string | null;
+  recoveredBy?: string | null;
+  recoveredReason?: string | null;
   createdBy: string;
   updatedBy: string;
   createdAt: string;
@@ -248,6 +252,12 @@ export type MpIngresoRow = {
   stockMessage?: string;
   /** Pasó a borrador porque la planilla le vació la cantidad (stock revertido): al volver a cargar la cantidad se reconfirma solo. */
   confirmadoPrevio?: boolean;
+  /** Última recuperación (reactivación) de un ingreso anulado: quién, cuándo y por qué (el historial completo queda en la auditoría). */
+  recoveredAt?: string | null;
+  recoveredBy?: string | null;
+  recoveredReason?: string | null;
+  /** Al anular: true si el ingreso estaba CONFIRMADO con stock aplicado (anular lo revirtió). Recuperar solo re-aplica stock si es true. */
+  anuladoDeConfirmado?: boolean;
   createdBy: string;
   updatedBy: string;
   createdAt: string;

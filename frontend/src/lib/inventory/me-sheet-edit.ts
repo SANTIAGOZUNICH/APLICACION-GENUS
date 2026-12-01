@@ -12,6 +12,7 @@
 import { parseFlexibleDate } from "@/features/os/operational/lib/delivery-date";
 import type { SectorId } from "@/types/operational/sector";
 import { canWriteInventory } from "./rbac";
+import { ANULADO_PROTECTION } from "./anulado-protection";
 
 export type MeSheetResource = "me_ingresos" | "me_salidas" | "me_inventario";
 
@@ -82,7 +83,7 @@ export function meSheetProtection(resource: MeSheetResource, row: ProtectableRow
   if (!isSuperadmin && !canWriteInventory(sector as SectorId, meSheetModule(resource))) {
     return resource === "me_inventario" ? "Tu sector no puede editar el inventario." : "Solo Depósito registra ingresos y salidas.";
   }
-  if (row.anulado) return "Ingreso anulado: no se edita (conserva el historial).";
+  if (row.anulado) return ANULADO_PROTECTION;
   if (row.reverted) return "Salida anulada / revertida: no se edita.";
   if (row.archived) return "Material archivado: no se edita.";
   // Salida automática de una OA: solo se bloquean los campos que mueven stock (la OA descuenta sola); el resto (cliente, remito, comentarios…) se edita y se vacía libremente.

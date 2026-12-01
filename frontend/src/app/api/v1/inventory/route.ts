@@ -13,6 +13,7 @@ import {
 import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryFromNeon } from "@/lib/inventory/neon-persist";
 import type { InventoryActor, InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
+import { recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
 import { syncIngresoAfterWrite } from "@/lib/inventory/me-diferencia-db";
 import { ME_ALERT_NOTIFY_SECTORS } from "@/lib/inventory/rbac";
 
@@ -99,6 +100,20 @@ export async function POST(request: Request) {
       const result = await runMpInventoryOp(actor, ({ service }) => mutateResource(service, actor, body), {
         notify: insertInventoryNotification,
       });
+      return NextResponse.json({ data: result, persistence: true });
+    }
+    if (body.resource === "me_ingresos" && body.action === "recover") {
+      // Recuperar (reactivar) un ingreso anulado: transacción propia en Postgres, idempotente y auditada.
+      const result = await recoverMeIngresoDb(actor, { id: String(body.id ?? ""), reason: String(body.reason ?? "") });
+      if (result.row.materialId && !result.replayed) {
+        try {
+          await hydrateInventoryFromNeon(memoryInventoryRepo, { force: true });
+          if (memoryInventoryRepo.getMeMaterial(result.row.materialId)) ready.service.syncMeAlertsPublic(actor, result.row.materialId);
+          await persistInventorySnapshot(memoryInventoryRepo);
+        } catch (err) {
+          console.error("[inventory] avisos ME (recuperar)", err);
+        }
+      }
       return NextResponse.json({ data: result, persistence: true });
     }
     if (body.action === "bulk_delete" && (body.resource === "me_ingresos" || body.resource === "me_salidas" || body.resource === "me_stock" || body.resource === "me_inventario")) {
@@ -227,6 +242,8 @@ async function mutateResource(
       );
     case "mp_ingresos:upsert":
       return service.upsertMpIngreso(actor, payload as never);
+    case "mp_ingresos:recover":
+      return service.recoverMpIngreso(actor, id!, reason ?? "");
     case "mp_ingresos:anular":
       return service.anularMpIngreso(actor, id!, reason ?? "");
     case "mp_ingresos:delete":

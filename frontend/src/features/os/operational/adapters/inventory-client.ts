@@ -112,6 +112,8 @@ export interface InventoryCellApiResult {
   ok: boolean;
   results: Array<{ ok: boolean; message?: string; code?: string }>;
   error?: string;
+  /** Estado HTTP de la respuesta (para distinguir un rechazo permanente 4xx de un fallo transitorio 5xx / de red). */
+  status?: number;
 }
 
 /** PATCH parcial por celda (Inventario ME / Stock MP). No lanza por rechazos de negocio: devuelve cada resultado. */
@@ -125,8 +127,8 @@ export async function patchInventoryCells(
     body: JSON.stringify({ resource, changes }),
   });
   const json = (await res.json().catch(() => ({}))) as Partial<InventoryCellApiResult>;
-  if (!json.results) return { ok: false, results: [], error: friendlyServerMessage(res.status, json.error) };
-  return { ok: Boolean(json.ok), results: json.results, error: json.error };
+  if (!json.results) return { ok: false, results: [], error: friendlyServerMessage(res.status, json.error), status: res.status };
+  return { ok: Boolean(json.ok), results: json.results, error: json.error, status: res.status };
 }
 
 // ─── Etapa 2: Depósito ME (ajustes, movimientos, historial) ───────────────────

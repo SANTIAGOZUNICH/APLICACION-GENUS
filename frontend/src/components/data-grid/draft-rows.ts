@@ -9,6 +9,8 @@ export type DraftRow = {
   values: Record<string, string>;
   status: "editing" | "saving" | "error";
   error?: string;
+  /** El rechazo no se arregla reintentando lo mismo (validación, duplicado…): no se ofrece Reintentar, se corrige la fila. */
+  permanent?: boolean;
 };
 
 export const DRAFT_PREFIX = "__draft:";
