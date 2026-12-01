@@ -24,6 +24,10 @@
     {
       "path": "/api/cron/portal-push",
       "schedule": "*/2 * * * *"
+    },
+    {
+      "path": "/api/cron/circuito-integridad",
+      "schedule": "7,22,37,52 * * * *"
     }
   ]
 }
