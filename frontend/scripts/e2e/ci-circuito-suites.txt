@@ -1,0 +1,15 @@
+# Suites críticas del circuito productivo que corre el job «Integración Postgres del circuito» (.github/workflows/ci.yml).
+# Una por línea: el nombre del archivo src/integration/<nombre>.db.integration.test.ts. Cada una corre en SU PROPIA base.
+# Para sumar una: agregarla acá (ver docs/ci-circuito.md). Excluidas a propósito: ver «Fuera del job» en ese documento.
+estados-productivos
+portal-clientes
+portal-notificaciones
+portal-push
+portal-vinculo
+portal-codigos
+portal-acceso-usuario
+pedidos-op-auto
+delivery-group-sync
+remitos-entregas-parciales
+codificado-entregas-parciales
+entrega-parcial-envasado
