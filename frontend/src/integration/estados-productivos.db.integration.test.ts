@@ -141,7 +141,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await settle();
       expect(await estado(c.pedidoId)).toBe("EN_ENVASADO");
       const p = await product(c.product);
-      expect(p).toMatchObject({ stage: "ENVASADO", partialDelivery: true, quantities: { requested: 500, available: 200, pending: 300, delivered: 0 } });
+      expect(p).toMatchObject({ stage: "ENVASADO", partialDelivery: true, quantities: { requested: 500, available: 200, pending: 500, delivered: 0 } });
       expect((await order(c.op)).todoListo).toBe(false);
       expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
     });
@@ -150,7 +150,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await deliverEnv(env, null);
       await settle();
       expect(await estado(c.pedidoId)).toBe("LISTO_PARA_ENTREGAR");
-      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { available: 500, pending: 0 } });
+      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { available: 500, pending: 500, delivered: 0 } });
       const ev = (await events(c.op)).filter((e) => e.event_type === "LISTO");
       expect(ev).toHaveLength(1);
       expect(ev[0]).toMatchObject({ title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." });
@@ -240,7 +240,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await deliverFromCodificadoDurable({ workItemId: child, deliverQuantity: null, idempotencyKey: key("cod") } as never, codificado as never);
       await settle();
       expect(await estado(c.pedidoId)).toBe("LISTO_PARA_ENTREGAR");
-      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 1000, available: 1000, pending: 0 } });
+      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 1000, available: 1000, pending: 1000, delivered: 0 } });
       expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
     });
   });
@@ -451,7 +451,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await deliverFromCodificadoDurable({ workItemId: child, deliverQuantity: null, idempotencyKey: key("pcod") } as never, codificado as never);
     await settle();
     expect(await genus()).toBe("LISTO_PARA_ENTREGAR");
-    expect(await portal()).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 6000, available: 6000, pending: 0 } });
+    expect(await portal()).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 6000, available: 6000, pending: 6000, delivered: 0 } });
     expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
 
     // (5) Entrega efectiva al cliente (Producción): ENTREGADO.

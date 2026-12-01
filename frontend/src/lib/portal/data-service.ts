@@ -116,7 +116,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
            w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, to_char(w.planned_date, 'YYYY-MM-DD') as planned_date, w.planned_quantity, w.unit,
            w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id, w.parent_work_item_id::text as parent_work_item_id,
-           p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, w.quality_status, (w.rework_requested_at is not null) as rework_open
+           p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, p.q as pedido_q, w.quality_status, (w.rework_requested_at is not null) as rework_open
       from work_items w
       left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
      where w.id in (${list}) and ${LIVE}`)).rows as Row[];
@@ -169,6 +169,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         pedidoEstadoAt: isoOrNull(r.pedido_estado_at),
         pedidoProducto: str(r.pedido_producto),
         pedidoFecha: str(r.pedido_fecha),
+        pedidoQ: r.pedido_q == null || !Number.isFinite(Number(r.pedido_q)) ? null : Number(r.pedido_q),
         qualityStatus: str(r.quality_status),
         reworkOpen: r.rework_open === true,
       })
