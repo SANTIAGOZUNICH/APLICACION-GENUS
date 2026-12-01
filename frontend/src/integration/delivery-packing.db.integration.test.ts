@@ -69,13 +69,18 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas por entrega en Postgres real${PROBLEM ?
     expect(Number(all[0]!.n)).toBe(2);
   });
 
-  it("cajas que no suman la cantidad entregada se rechazan y no registran nada", async () => {
+  it("cajas que no suman la cantidad entregada NO bloquean (#243/#245: informativas, la diferencia queda visible) y no cambian las unidades entregadas", async () => {
     const id = await newWork("500");
-    await expect(deliver(id, { deliverQuantity: 500, idempotencyKey: `dp-${RUN}-2`, deliveryPackingGroups: [{ cajas: 4, unidadesPorCaja: 100 }] })).rejects.toThrow(/suman 400 u/);
-    const lines = await q("select 1 from work_item_delivery_lines where work_item_id = $1", [id]);
-    expect(lines).toHaveLength(0);
-    const ok = await deliver(id, { deliverQuantity: 500, idempotencyKey: `dp-${RUN}-3` }); // sin detalle de cajas sigue siendo válido
-    expect(ok.complete).toBe(true);
+    const r = await deliver(id, { deliverQuantity: 500, idempotencyKey: `dp-${RUN}-2`, deliveryPackingGroups: [{ cajas: 4, unidadesPorCaja: 100 }] });
+    expect(r.complete).toBe(true);
+    expect(r.delivered).toBe(500); // las unidades entregadas son las declaradas, no las que suman las cajas
+    const lines = await q("select quantity, packing_groups from work_item_delivery_lines where work_item_id = $1 and status = 'ACTIVA'", [id]);
+    expect(lines).toHaveLength(1);
+    expect(Number(lines[0]!.quantity)).toBe(500);
+    expect(lines[0]!.packing_groups).toEqual([{ cajas: 4, unidadesPorCaja: 100 }]); // se guardan tal como se informaron
+    // Reintento con la misma clave: idempotente (no duplica la línea).
+    await deliver(id, { deliverQuantity: 500, idempotencyKey: `dp-${RUN}-2`, deliveryPackingGroups: [{ cajas: 4, unidadesPorCaja: 100 }] });
+    expect(await q("select 1 from work_item_delivery_lines where work_item_id = $1 and status = 'ACTIVA'", [id])).toHaveLength(1);
   });
 
   it("cajas mixtas 53 u. = 10×5 + 1×3: desglose por entrega, remito con su propio desglose, sin inventar cajas y unidades = lo entregado", async () => {
