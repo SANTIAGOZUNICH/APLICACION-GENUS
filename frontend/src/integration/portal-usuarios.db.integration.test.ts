@@ -119,7 +119,6 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     await expect(createPortalUser(direccion, { clientId: B.id, username: `COMPRAS.A-${RUN}`, password: PASS_B })).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
     await expect(createPortalUser(direccion, { clientId: A.id, username: "x" })).rejects.toMatchObject({ code: "VALIDATION" });
     await expect(createPortalUser(direccion, { clientId: A.id, username: `debil-${RUN}`, password: "corta1" })).rejects.toMatchObject({ code: "WEAK_PASSWORD" });
-    await expect(createPortalUser(direccion, { clientId: A.id, username: `mail-${RUN}`, email: "no-es-correo" })).rejects.toMatchObject({ code: "VALIDATION" });
     await expect(createPortalUser(direccion, { clientId: randomUUID(), username: `huerfano-${RUN}` })).rejects.toMatchObject({ status: 404 });
   });
 
@@ -159,25 +158,22 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     expect(malformed).toEqual({ ok: false, reason: "invalid" });
   });
 
-  it("compatibilidad: el ingreso por correo + código temporal sigue funcionando (sesión sin usuario)", async () => {
+  it("el ingreso por correo + código temporal YA NO existe: no hay funciones, ni desafíos, ni correos, ni sesiones sin usuario", async () => {
+    const mod = (await auth()) as Record<string, unknown>;
+    for (const f of ["requestLoginCode", "verifyLoginCode", "verifyLoginLink"]) expect(mod[f]).toBeUndefined();
     const adm = await admin();
     const email = `compat-${RUN.toLowerCase()}@cliente-a.test`;
-    await adm.addClientEmail(produccion, A.id, email);
-    const { setEmailTransportForTests } = await import("@/lib/portal/email");
-    const sent: string[] = [];
-    setEmailTransportForTests(async (m) => {
-      sent.push(m.text);
-      return { status: "ENVIADO", provider: "test", providerMessageId: "it" };
-    });
-    const { requestLoginCode, verifyLoginCode, resolvePortalSession } = await auth();
-    const req = await requestLoginCode({ code: A.code, email, headers: hdr("198.51.100.12") });
-    if (req.status === "accepted") await req.deliver();
-    const otp = sent.at(-1)?.match(/es: (\d{6})/)?.[1];
-    expect(otp).toBeTruthy();
-    const v = await verifyLoginCode({ code: A.code, email, otp, headers: hdr("198.51.100.12") });
-    expect(v.ok).toBe(true);
-    if (v.ok) expect(await resolvePortalSession(v.token)).toMatchObject({ clientId: A.id, email, userId: null, username: null, actor: email });
-    setEmailTransportForTests(null);
+    await adm.addClientEmail(produccion, A.id, email); // el correo autorizado solo sirve para avisos: no habilita ingreso
+    const challenges = (await q("select count(*)::int n from portal_login_challenges"))[0]!.n;
+    const { POST } = await import("@/app/entregas/api/auth/request/route");
+    const res = await POST();
+    expect(res.status).toBe(410);
+    expect((await q("select count(*)::int n from portal_login_challenges"))[0]!.n).toBe(challenges);
+    // una sesión antigua sin usuario (creada por correo) ya no se acepta
+    const token = "legacy-" + RUN.padEnd(40, "x");
+    const { sha256 } = await import("@/lib/portal/security");
+    await q("insert into portal_sessions (id, client_id, email, token_hash, expires_at) values (gen_random_uuid(), $1::uuid, $2, $3, now() + interval '1 hour')", [A.id, email, sha256(token)]);
+    expect(await (await auth()).resolvePortalSession(token)).toBeNull();
   });
 
   // ───────────────────────── Aislamiento ─────────────────────────

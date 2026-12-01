@@ -132,7 +132,7 @@ await reuse2.screenshot({ path: `${OUT}/06-demo-enlace-usado.png` });
 await q("update portal_demo_sessions set expires_at = now() - interval '1 second' where revoked_at is null");
 check("sesión demo vencida: la API responde 401", (await reuse.context().request.get("/entregas/api/overview")).status() === 401);
 await reuse.goto("/entregas");
-check("sesión demo vencida: el portal vuelve al ingreso normal de clientes", (await reuse.getByRole("button", { name: "Enviarme un código" }).count()) === 1 && (await reuse.getByTestId("demo-badge").count()) === 0);
+check("sesión demo vencida: el portal vuelve al ingreso normal de clientes", (await reuse.getByTestId("form-usuario").count()) === 1 && (await reuse.getByTestId("demo-badge").count()) === 0);
 const tokenExpired = await (await admin.post("/api/v1/portal-admin", { data: { action: "demo_launch" } })).json();
 await q("update portal_demo_tokens set expires_at = now() - interval '1 second' where consumed_at is null");
 const late = await (await browser.newContext({ baseURL: BASE })).newPage();
@@ -154,20 +154,13 @@ check("POST con origen ajeno al canje rechazado", (await (await pwRequest.newCon
 const rc = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 800 } });
 const rp = await rc.newPage();
 await rp.goto("/entregas");
-await rp.getByTestId("tab-correo").click();
-await rp.getByLabel("Código de cliente").fill(real.publicCode);
-await rp.getByLabel("Correo autorizado").fill(REAL_EMAIL);
-await rp.getByRole("button", { name: "Enviarme un código" }).click();
-await rp.getByLabel("Código recibido por correo").waitFor();
-let otp = null;
-for (let i = 0; i < 30 && !otp; i++) {
-  otp = (await q("select body_text from portal_email_outbox where kind = 'LOGIN' and to_email = $1 order by created_at desc limit 1", [REAL_EMAIL]))[0]?.body_text?.match(/es: (\d{6})/)?.[1] ?? null;
-  if (!otp) await new Promise((r) => setTimeout(r, 300));
-}
-await rp.getByLabel("Código recibido por correo").fill(otp);
+const realCred = await (await admin.post("/api/v1/portal-admin", { data: { action: "create_user", clientId: real.id, username: `real-${RUN.toLowerCase()}` } })).json();
+await q("update portal_users set must_change_password = false where id = $1::uuid", [realCred.id]);
+await rp.getByLabel("Usuario").fill(realCred.username);
+await rp.getByLabel("Contraseña").fill(realCred.temporaryPassword);
 await rp.getByRole("button", { name: "Ingresar" }).click();
 await rp.getByTestId("welcome").waitFor({ timeout: 15000 });
-check("el acceso real con código de cliente + correo sigue funcionando (sin marca de demostración)", (await rp.getByTestId("welcome").innerText()).includes(`Cliente Real ${RUN}`) && (await rp.getByTestId("demo-badge").count()) === 0);
+check("el acceso real con usuario y contraseña funciona (sin marca de demostración)", (await rp.getByTestId("welcome").innerText()).includes(`Cliente Real ${RUN}`) && (await rp.getByTestId("demo-badge").count()) === 0);
 await rc.close();
 
 // tablet y móvil
@@ -195,7 +188,7 @@ for (const [name, opts] of [
   await p.screenshot({ path: `${OUT}/09-demo-recepcion-${name}.png` });
   await p.getByTestId("receipt-dialog").getByRole("button", { name: "Cerrar" }).tap();
   await p.getByTestId("logout").tap();
-  await p.getByRole("button", { name: "Enviarme un código" }).waitFor();
+  await p.getByTestId("form-usuario").waitFor();
   check(`${name}: «Salir» cierra la sesión de la demo`, (await ctx.request.get("/entregas/api/overview")).status() === 401);
   await ctx.close();
 }

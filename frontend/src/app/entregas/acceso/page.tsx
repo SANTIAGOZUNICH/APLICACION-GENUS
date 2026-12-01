@@ -1,8 +1,6 @@
-import { LinkLanding } from "@/features/portal/link-landing";
+import { redirect } from "next/navigation";
 
-export const dynamic = "force-dynamic";
-
-export default async function Acceso({ searchParams }: { searchParams: Promise<{ t?: string | string[] }> }) {
-  const t = (await searchParams).t;
-  return <LinkLanding token={typeof t === "string" ? t : ""} />;
+/** El enlace seguro por correo ya no existe: cualquier enlace viejo lleva al ingreso con usuario y contraseña. */
+export default function Acceso() {
+  redirect("/entregas");
 }

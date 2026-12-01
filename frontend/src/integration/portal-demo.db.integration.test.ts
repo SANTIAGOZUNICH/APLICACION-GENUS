@@ -241,17 +241,14 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
 
   // ───────────────────────── El acceso real no cambia ─────────────────────────
   it("el acceso normal de clientes sigue igual y las dos sesiones no se pueden intercambiar", async () => {
-    const { requestLoginCode, verifyLoginCode, resolvePortalSession } = await import("@/lib/portal/auth-service");
+    const { resolvePortalSession } = await import("@/lib/portal/auth-service");
+    const { passwordLogin } = await import("@/lib/portal/user-auth-service");
+    const { createPortalUser } = await import("@/lib/portal/user-admin-service");
     const d = await demo();
     await q("delete from portal_rate_limits");
-    sent.length = 0;
-    const email = `real-${RUN.toLowerCase()}@cliente.test`;
-    const r = await requestLoginCode({ code: realClient.code, email, headers: hdr("198.51.100.70") });
-    expect(r.status).toBe("accepted");
-    if (r.status === "accepted") await r.deliver();
-    const otp = sent.find((m) => m.to === email)?.text.match(/es: (\d{6})/)?.[1];
-    expect(otp).toBeTruthy();
-    const v = await verifyLoginCode({ code: realClient.code, email, otp, headers: hdr("198.51.100.70") });
+    const username = `real${RUN.toLowerCase()}`;
+    await createPortalUser(prod, { clientId: realClient.id, username, password: "Clave-Real-2039" });
+    const v = await passwordLogin({ username, password: "Clave-Real-2039", headers: hdr("198.51.100.70") });
     expect(v.ok).toBe(true);
     if (!v.ok) return;
     expect((await resolvePortalSession(v.token))?.clientId).toBe(realClient.id);
@@ -259,10 +256,9 @@ describe.skipIf(Boolean(PROBLEM))(`Modo demostración del portal en Postgres rea
     expect(await d.resolveDemoSession(v.token)).toBeNull();
     const s = await openSession(prod, "203.0.113.55");
     expect(await resolvePortalSession(s.sessionToken)).toBeNull();
-    // el código de cliente demo no existe como cliente real
-    const fake = await requestLoginCode({ code: "DEMO", email: "demostracion@genus.demo", headers: hdr("198.51.100.71") });
-    expect(fake.status).toBe("accepted");
+    // el código de cliente demo no existe como cliente real y tampoco hay un usuario «demo» real
     expect(await q("select 1 from portal_clients where public_code = 'DEMO'")).toHaveLength(0);
+    expect(await passwordLogin({ username: "demostracion", password: "x-clave-cualquiera1", headers: hdr("198.51.100.71") })).toEqual({ ok: false, reason: "invalid" });
   });
 
   it("queda auditado quién abrió la demostración", async () => {

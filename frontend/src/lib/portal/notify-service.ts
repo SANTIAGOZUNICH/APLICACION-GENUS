@@ -15,9 +15,9 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { EMAIL_MAX_AGE_HOURS, emailMode, portalPublicBaseUrl } from "./config";
 import { deliverEmail, type DeliveryResult } from "./email";
-import { invitationEmail, readyEmail, type EmailContent } from "./email-templates";
+import { readyEmail, type EmailContent } from "./email-templates";
 import { loadPortalOverview } from "./data-service";
-import { audit, requireDb, PortalError, type Row, type SqlExec } from "./store";
+import { audit, requireDb, type Row, type SqlExec } from "./store";
 
 type OutboxKind = "INVITACION" | "LISTO_PARA_ENTREGAR" | "RECEPCION";
 
@@ -122,7 +122,7 @@ export async function retryPendingEmails(db: SqlExec = requireDb()): Promise<{ a
   if (mode === "off") return { attempted: 0, sent: 0 };
   const rows = (await db.execute(sql`
     select id::text as id, to_email, subject, body_text, body_html from portal_email_outbox
-     where kind in ('LISTO_PARA_ENTREGAR', 'INVITACION', 'RECEPCION') and status in ('PENDIENTE', 'SIN_PROVEEDOR', 'ERROR')
+     where kind in ('LISTO_PARA_ENTREGAR', 'RECEPCION') and status in ('PENDIENTE', 'SIN_PROVEEDOR', 'ERROR')
        and attempts < 5 and created_at > now() - (${EMAIL_MAX_AGE_HOURS} * interval '1 hour')
      order by created_at limit 50`)).rows as Row[];
   let sent = 0;
@@ -132,26 +132,4 @@ export async function retryPendingEmails(db: SqlExec = requireDb()): Promise<{ a
     if (res.status === "ENVIADO" || res.status === "CAPTURADO") sent++;
   }
   return { attempted: rows.length, sent };
-}
-
-/** Invitación a un correo autorizado (acción de Producción/Dirección). Registra el envío; sin proveedor queda pendiente. */
-export async function sendInvitation(args: { clientId: string; email: string; actor: string }, db: SqlExec = requireDb()): Promise<{ status: DeliveryResult["status"] }> {
-  const rows = (await db.execute(sql`
-    select c.display_name, c.public_code, c.status as client_status, c.access_enabled from portal_clients c
-      join portal_authorized_emails e on e.client_id = c.id and e.removed_at is null and e.email = ${args.email}
-     where c.id = ${args.clientId}::uuid`)).rows as Row[];
-  const r = rows[0];
-  if (!r) throw new PortalError("El correo no está autorizado para ese cliente.", 404, "NOT_FOUND");
-  if (r.client_status !== "ACTIVO") throw new PortalError("El cliente está suspendido: reactivalo antes de invitar.", 409, "SUSPENDED");
-  if (r.access_enabled === false) throw new PortalError("El acceso del cliente no está habilitado: habilitalo antes de invitar.", 409, "ACCESS_DISABLED");
-  const sent = await enqueueAndSend(db, {
-    clientId: args.clientId,
-    kind: "INVITACION",
-    to: args.email,
-    content: invitationEmail({ clientName: String(r.display_name), publicCode: String(r.public_code), portalUrl: portalPublicBaseUrl() }),
-    dedupeKey: null,
-  });
-  await db.execute(sql`update portal_authorized_emails set invited_at = now() where client_id = ${args.clientId}::uuid and email = ${args.email} and removed_at is null`);
-  await audit(db, { clientId: args.clientId, type: "INVITACION_ENVIADA", kind: "STAFF", actor: args.actor, detail: { status: sent?.status ?? null } });
-  return { status: sent?.status ?? "SIN_PROVEEDOR" };
 }

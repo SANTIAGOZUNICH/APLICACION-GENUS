@@ -1,6 +1,6 @@
 // E2E del Portal de Clientes — usuario + contraseña, aislamiento, ACTUALIZACIÓN AUTOMÁTICA sin recargar y responsive móvil.
 // Chromium real, app de producción local y Postgres DESCARTABLE. Ver run-portal-usuarios-e2e-local.sh.
-//   Dirección crea clientes y usuarios desde GENUS OS (API + panel) → el cliente entra con usuario + contraseña SIN correo →
+//   Dirección crea clientes y usuarios (API); Administración y Producción usan el panel de GENUS OS → el cliente entra con usuario + contraseña SIN correo →
 //   cambia la contraseña temporal → ve SOLO su pedido (estados comerciales, varios productos) → un cambio operativo real en
 //   GENUS OS aparece solo (sin recargar) → desactivar al usuario lo saca solo → aislamiento entre clientes → móvil.
 import { mkdirSync } from "node:fs";
@@ -195,48 +195,62 @@ await b.getByTestId("welcome").waitFor({ timeout: 20000 });
 const bodyB = await b.locator("body").innerText();
 check("el cliente B ve SOLO lo suyo", bodyB.includes("GEL SOLO DE B") && !bodyB.includes("SHAMPOO REPARADOR") && !bodyB.includes("CREMA NUTRITIVA") && !bodyB.includes(OP_A));
 
-// ───────── Panel de GENUS OS (Dirección) ─────────
-const osCtx = await browser.newContext({ baseURL: BASE, viewport: { width: 1440, height: 900 } });
-await osCtx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE }).catch(() => {});
-const os = await osCtx.newPage();
-await os.goto("/login");
-await os.locator('input[type="email"]').fill(E2E_USERS.direccion.email);
-await os.locator('input[type="password"]').fill(E2E_PASSWORD);
-await os.locator('button[type="submit"]').click();
-await os.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
-await os.getByText("Portal de Clientes").first().click();
-await os.getByTestId("portal-users").waitFor({ timeout: 30000 });
-await os.getByTestId("user-row").filter({ hasText: USER_A }).waitFor({ timeout: 30000 }); // el listado carga aparte del panel
-check("GENUS OS: Dirección ve «Usuarios del portal» con el último acceso", (await os.getByTestId("user-row").filter({ hasText: USER_A }).count()) === 1 && !/nunca/.test(await os.getByTestId("user-row").filter({ hasText: USER_A }).innerText()));
-// Alta: al elegir el cliente se autogeneran usuario (desde su nombre) y contraseña segura.
+await q("delete from portal_rate_limits"); // los ingresos del panel no deben chocar con los límites por IP de pasos anteriores
+// ───────── Panel de GENUS OS con roles REALES: ADMINISTRACION y PRODUCCION (sin depender de Dirección) ─────────
+const createC = await (await post(produccion, "create_client", { displayName: `Ñandú & Co ${RUN}`, aliases: [`E2E PU C ${RUN}`] })).json();
+const createD = await (await post(produccion, "create_client", { displayName: `Antiguo Solo Correo ${RUN}`, aliases: [`E2E PU D ${RUN}`], emails: [`viejo-${RUN.toLowerCase()}@e2e-cliente.test`] })).json();
+const idC = (await q("select id::text as id from portal_clients where public_code = $1", [createC.publicCode]))[0].id;
+const idD = (await q("select id::text as id from portal_clients where public_code = $1", [createD.publicCode]))[0].id;
+const openPanel = async (email) => {
+  const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1440, height: 900 } });
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE }).catch(() => {});
+  const page = await ctx.newPage();
+  await page.goto("/login");
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill(E2E_PASSWORD);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
+  await page.getByText("Portal de Clientes").first().click();
+  await page.getByTestId("portal-users").waitFor({ timeout: 30000 });
+  await page.getByTestId("user-row").first().waitFor({ timeout: 30000 });
+  return { ctx, page };
+};
+const clipboard = (page) => page.evaluate(() => navigator.clipboard.readText());
+const portalLoginApi = (user, password) => pwRequest.newContext({ baseURL: BASE }).then((c) => c.post("/entregas/api/auth/login", { data: { username: user, password }, headers: { origin: BASE } }));
+
+// 1) ADMINISTRACION: elegir cliente → usuario sugerido (sin acentos) y contraseña generada al crear; copiar credenciales y mensaje.
+const adm = await openPanel(E2E_USERS.administracion.email);
+const os = adm.page;
+check("ADMINISTRACION ve y puede usar «Accesos de clientes»", await os.getByTestId("portal-users").isVisible());
+const noUserText = await os.getByTestId("no-user-section").innerText();
+check("«Sin usuario/contraseña» lista clientes sin acceso (incluye el que antes ingresaba solo con correo)", /Sin usuario\/contraseña/.test(noUserText) && noUserText.includes(`Ñandú & Co ${RUN}`) && noUserText.includes(`Antiguo Solo Correo ${RUN}`));
+check("el cliente que ingresaba solo con correo se marca como tal", (await os.getByTestId("no-user-row").filter({ hasText: `Antiguo Solo Correo ${RUN}` }).innerText()).includes("antes ingresaba solo con correo"));
+check("la UI de usuarios no pide correo ni código de cliente", (await os.getByTestId("user-form").getByLabel(/correo/i).count()) === 0 && !/código de cliente/i.test(await os.getByTestId("portal-users").innerText()));
 const form = os.getByTestId("user-form");
 const userInput = form.getByLabel("Usuario", { exact: true });
-const passInput = form.getByLabel("Contraseña inicial");
-await form.getByLabel("Cliente").selectOption(idB);
-await os.waitForFunction(() => document.querySelector('[aria-label="Contraseña inicial"]')?.value?.length >= 12);
-const autoUser = await userInput.inputValue();
-const autoPass1 = await passInput.inputValue();
-check("al elegir el cliente se autogenera el usuario a partir de su nombre (minúsculas, sin espacios)", autoUser === `clienteb${RUN.toLowerCase()}`, autoUser);
-check("se autogenera una contraseña segura (≥12, sin caracteres ambiguos)", /^[A-HJ-NP-Za-km-np-z2-9]{12,}$/.test(autoPass1) && !/[01OIlo]/.test(autoPass1), autoPass1);
-await os.getByTestId("regen-password").click();
-const autoPass2 = await passInput.inputValue();
-check("«Regenerar» genera otra contraseña distinta", autoPass2 !== autoPass1 && autoPass2.length >= 12);
+await form.getByLabel("Cliente").selectOption(idC);
+await os.waitForFunction(() => document.querySelector('[data-testid="user-form"] input[aria-label="Usuario"]')?.value?.length >= 3);
+const suggested = await userInput.inputValue();
+check("usuario sugerido desde el nombre comercial: minúsculas, sin acentos ni espacios ni símbolos", suggested === `nanduco${RUN.toLowerCase()}`, suggested);
 const PANEL_USER = `panel-${RUN.toLowerCase()}`;
-await userInput.fill(PANEL_USER);
-check("usuario editable y correo opcional (queda vacío)", (await userInput.inputValue()) === PANEL_USER && (await form.getByLabel("Correo opcional").inputValue()) === "");
+await userInput.fill(PANEL_USER.toUpperCase());
 await os.getByTestId("create-user").click();
 await os.getByTestId("user-secret-value").waitFor({ timeout: 20000 });
 const shownUser = (await os.getByTestId("user-secret-username").innerText()).trim();
 const shownPass = (await os.getByTestId("user-secret-value").innerText()).trim();
-check("tras crear: se muestran usuario y contraseña (la editada, no la regenerada anterior)", shownUser === PANEL_USER && shownPass === autoPass2);
-const message = `¡Hola! Ya tenés acceso al Portal de Clientes de Laboratorio Genus.\n\nDesde acá vas a poder seguir el estado de tus pedidos en tiempo real y recibir notificaciones sobre su avance.\n\nUsuario: ${shownUser}\nContraseña: ${shownPass}\n\nIngresá en:\nhttps://appgenus.vercel.app/entregas\n\n¡También podés instalar la aplicación en tu celular!`;
-const wa = await os.getByTestId("share-whatsapp").getAttribute("href");
-check("«Compartir por WhatsApp»: enlace wa.me (sin número) con el mensaje exacto url-encoded", wa === `https://wa.me/?text=${encodeURIComponent(message)}`);
+check("se crea el acceso con el usuario editado (normalizado) y una contraseña segura generada (≥12, sin ambiguos)", shownUser === PANEL_USER && /^[A-HJ-NP-Za-km-np-z2-9]{12,}$/.test(shownPass) && !/[01OIlo]/.test(shownPass), `${shownUser} / ${shownPass.length}`);
+const hash = (await q("select password_hash from portal_users where username = $1", [PANEL_USER]))[0].password_hash;
+check("en la base solo queda el hash (bcrypt), nunca la contraseña", /^\$2[aby]\$/.test(hash) && !hash.includes(shownPass) && !JSON.stringify(await q("select detail from portal_audit_events where client_id = $1::uuid", [idC])).includes(shownPass));
 await os.getByTestId("copy-credentials").click();
-const clip = await os.evaluate(() => navigator.clipboard.readText()).catch(() => null);
-check("«Copiar credenciales» copia el mensaje con usuario y contraseña", clip === message || (clip === null && (await os.getByRole("status").innerText()).length > 0), String(clip).slice(0, 40));
-await os.screenshot({ path: `${OUT}/05-panel-usuarios.png`, fullPage: true });
-// El cliente ingresa al portal con esas credenciales.
+check("«Copiar credenciales» copia usuario y contraseña", (await clipboard(os)) === `Usuario: ${shownUser}\nContraseña: ${shownPass}`);
+await os.getByTestId("copy-welcome").click();
+const message = `¡Hola! Ya tenés acceso al Portal de Clientes de Laboratorio Genus.\n\nDesde acá vas a poder seguir el estado de tus pedidos en tiempo real y recibir notificaciones sobre su avance.\n\nUsuario: ${shownUser}\nContraseña: ${shownPass}\n\nIngresá en:\n${BASE}/entregas\n\n¡También podés instalar la aplicación en tu celular!`;
+const clipMsg = await clipboard(os);
+check("«Copiar mensaje de bienvenida»: texto plano en español, con enlace del portal (URL pública de config), usuario y contraseña", clipMsg === message && !/[*_~`]/.test(clipMsg.replace(shownUser, "").replace(shownPass, "")), clipMsg.slice(0, 60));
+const wa = await os.getByTestId("share-whatsapp").getAttribute("href");
+check("«Abrir en WhatsApp»: wa.me sin número con el mensaje url-encoded", wa === `https://wa.me/?text=${encodeURIComponent(message)}`);
+await os.screenshot({ path: `${OUT}/05-panel-usuarios-administracion.png`, fullPage: true });
+// El cliente ingresa con esas credenciales (primer ingreso: cambio obligatorio).
 const ctxP = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 800 } });
 const pp = await ctxP.newPage();
 await pp.goto("/entregas");
@@ -251,26 +265,107 @@ await pp.getByLabel("Repetí la contraseña nueva").fill(PANEL_FINAL);
 await pp.getByRole("button", { name: "Guardar y continuar" }).click();
 await pp.getByTestId("welcome").waitFor({ timeout: 20000 });
 check("el cliente ingresa al portal con las credenciales generadas en el panel", true);
-// Restablecer desde el panel: nueva clave, sesión vieja cae, se muestran las mismas credenciales con Copiar/WhatsApp.
-await os.getByTestId("user-secret").getByRole("button", { name: "Ya las anoté" }).click();
-os.once("dialog", (d) => void d.accept());
-await os.getByTestId("user-row").filter({ hasText: PANEL_USER }).getByTestId("reset-user").click();
-await os.getByTestId("user-secret-value").waitFor({ timeout: 20000 });
-const resetPass = (await os.getByTestId("user-secret-value").innerText()).trim();
-const waReset = await os.getByTestId("share-whatsapp").getAttribute("href");
-check("restablecer muestra usuario + contraseña nueva con Copiar y WhatsApp", resetPass !== shownPass && /^[A-Za-z0-9]{12}$/.test(resetPass) && decodeURIComponent(waReset.split("text=")[1]).includes(`Usuario: ${PANEL_USER}\nContraseña: ${resetPass}`) && (await os.getByTestId("copy-credentials").isVisible()));
+await os.getByTestId("user-secret").getByRole("button", { name: "Ya las copié" }).click();
+await adm.ctx.close();
+
+// 2) PRODUCCION: «Generar credenciales nuevas» (cliente antiguo solo-correo), restablecer, editar usuario, deshabilitar/habilitar.
+const prd = await openPanel(E2E_USERS.produccion.email);
+const po = prd.page;
+await po.getByTestId("no-user-row").filter({ hasText: `Antiguo Solo Correo ${RUN}` }).getByTestId("gen-creds").click();
+await po.getByTestId("user-secret-value").waitFor({ timeout: 20000 });
+const genUser = (await po.getByTestId("user-secret-username").innerText()).trim();
+check("PRODUCCION genera credenciales nuevas para el cliente que solo tenía correo (sin pedirle correo ni código)", genUser === `antiguosolocorreo${RUN.toLowerCase()}` && (await q("select count(*)::int n from portal_users where client_id = $1::uuid and removed_at is null", [idD]))[0].n === 1);
+check("el cliente ya no figura como «Sin usuario/contraseña»", (await po.getByTestId("no-user-row").filter({ hasText: `Antiguo Solo Correo ${RUN}` }).count()) === 0);
+await po.getByTestId("user-secret").getByRole("button", { name: "Ya las copié" }).click();
+// Restablecer con un clic (+ confirmar): sesión abierta del cliente cae, vieja clave ya no sirve, nueva sí.
+po.once("dialog", (d) => void d.accept());
+await po.getByTestId("user-row").filter({ hasText: PANEL_USER }).getByTestId("reset-user").click();
+await po.getByTestId("user-secret-value").waitFor({ timeout: 20000 });
+const resetPass = (await po.getByTestId("user-secret-value").innerText()).trim();
+check("restablecer muestra la contraseña nueva UNA vez y con los botones de copiar", resetPass !== shownPass && /^[A-Za-z0-9]{12}$/.test(resetPass) && (await po.getByTestId("copy-welcome").isVisible()));
+await po.getByTestId("copy-welcome").click();
+check("el mensaje de bienvenida del restablecimiento lleva la contraseña nueva", (await clipboard(po)).includes(`Contraseña: ${resetPass}`));
 await pp.getByTestId("form-usuario").waitFor({ timeout: 60000 });
-check("al restablecer, la sesión abierta anterior del cliente cae sola", (await pp.getByTestId("welcome").count()) === 0);
-await pp.getByLabel("Usuario").fill(shownUser);
-await pp.getByLabel("Contraseña").fill(PANEL_FINAL);
-await pp.getByRole("button", { name: "Ingresar" }).click();
-await pp.getByTestId("login-msg").waitFor();
-check("la contraseña anterior ya no sirve y la nueva sí ingresa", (await pp.getByTestId("login-msg").innerText()) === "Usuario o contraseña incorrectos.");
-await pp.getByLabel("Contraseña").fill(resetPass);
-await pp.getByRole("button", { name: "Ingresar" }).click();
-await pp.getByTestId("change-password").waitFor({ timeout: 20000 });
+check("al restablecer, la sesión abierta de ESE usuario cae sola", (await pp.getByTestId("welcome").count()) === 0);
+check("la contraseña anterior ya no sirve y la nueva sí", (await portalLoginApi(PANEL_USER, PANEL_FINAL)).status() === 401 && (await portalLoginApi(PANEL_USER, resetPass)).status() === 200);
+await po.getByTestId("user-secret").getByRole("button", { name: "Ya las copié" }).click();
+// Editar usuario (prompt): único case-insensitive; no afecta pedidos ni push.
+const RENAMED = `renombrado-${RUN.toLowerCase()}`;
+const pedBefore = JSON.stringify(await q("select id, op, cliente, estado from production_pedidos where cliente like $1 order by id", [`E2E PU%${RUN}`]));
+po.once("dialog", (d) => void d.accept(USER_A.toUpperCase())); // choca con un usuario existente
+await po.getByTestId("user-row").filter({ hasText: PANEL_USER }).getByTestId("rename-user").click();
+await po.getByRole("status").filter({ hasText: /ya existe/ }).waitFor({ timeout: 15000 });
+check("editar usuario: rechaza uno existente (sin distinguir mayúsculas)", (await q("select count(*)::int n from portal_users where username = $1", [PANEL_USER]))[0].n === 1);
+po.once("dialog", (d) => void d.accept(RENAMED));
+await po.getByTestId("user-row").filter({ hasText: PANEL_USER }).getByTestId("rename-user").click();
+await po.getByTestId("user-row").filter({ hasText: RENAMED }).waitFor({ timeout: 15000 });
+check("editar usuario: el nuevo usuario ingresa y el viejo no; pedidos intactos", (await portalLoginApi(RENAMED, resetPass)).status() === 200 && (await portalLoginApi(PANEL_USER, resetPass)).status() === 401 && JSON.stringify(await q("select id, op, cliente, estado from production_pedidos where cliente like $1 order by id", [`E2E PU%${RUN}`])) === pedBefore);
+// Deshabilitar / habilitar.
+await po.getByTestId("user-row").filter({ hasText: RENAMED }).getByTestId("toggle-user").click();
+await po.getByTestId("user-row").filter({ hasText: RENAMED }).getByText("Desactivado").waitFor({ timeout: 15000 });
+check("cuenta deshabilitada: no entra", (await portalLoginApi(RENAMED, resetPass)).status() === 401);
+await po.getByTestId("user-row").filter({ hasText: RENAMED }).getByTestId("toggle-user").click();
+await po.getByTestId("user-row").filter({ hasText: RENAMED }).getByText("Activo").waitFor({ timeout: 15000 });
+check("cuenta habilitada de nuevo: vuelve a entrar", (await portalLoginApi(RENAMED, resetPass)).status() === 200);
+await po.screenshot({ path: `${OUT}/05b-panel-usuarios-produccion.png`, fullPage: true });
+await prd.ctx.close();
 await ctxP.close();
-await osCtx.close();
+
+await q("delete from portal_rate_limits");
+// ───────── Pantalla de ingreso: SOLO usuario y contraseña, mostrar/ocultar, mantener sesión, ayuda, opciones antiguas inexistentes ─────────
+const lctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 800 } });
+const lp = await lctx.newPage();
+await lp.goto("/entregas");
+await lp.getByTestId("form-usuario").waitFor();
+check("ingreso: no existen las opciones por correo ni por código de cliente (ni pestañas, ni campos, ni código por correo)", (await lp.getByTestId("tab-correo").count()) === 0 && (await lp.getByLabel(/código de cliente/i).count()) === 0 && (await lp.getByLabel(/correo/i).count()) === 0 && (await lp.getByText(/código por correo|enviarme un código/i).count()) === 0 && (await lp.locator('input[type="email"]').count()) === 0);
+check("ingreso: texto de ayuda «Comunicate con Laboratorio Genus para restablecerla»", (await lp.getByTestId("forgot-help").innerText()).includes("Comunicate con Laboratorio Genus para restablecerla"));
+await lp.getByLabel("Contraseña").fill("secreto-visible-1");
+check("ingreso: la contraseña arranca oculta", (await lp.locator("#gp-pass").getAttribute("type")) === "password");
+await lp.getByTestId("toggle-password").click();
+check("ingreso: «Mostrar» revela la contraseña", (await lp.locator("#gp-pass").getAttribute("type")) === "text" && (await lp.getByTestId("toggle-password").innerText()) === "Ocultar");
+await lp.getByTestId("toggle-password").click();
+check("ingreso: «Ocultar» la vuelve a ocultar", (await lp.locator("#gp-pass").getAttribute("type")) === "password");
+check("ingreso: «Mantener sesión iniciada» arranca sin marcar", !(await lp.getByTestId("remember").isChecked()));
+await lp.screenshot({ path: `${OUT}/08-login-solo-usuario.png` });
+await lp.goto("/entregas/acceso?t=" + "a".repeat(40));
+check("el enlace antiguo /entregas/acceso ya no ofrece ingreso por enlace: lleva al ingreso normal", new URL(lp.url()).pathname === "/entregas" && (await lp.getByTestId("form-usuario").isVisible()));
+// Sin marcar: cookie de 12 h. Marcada: 30 días. La sesión persiste tras recargar y en una pestaña nueva.
+await lp.getByLabel("Usuario").fill(RENAMED);
+await lp.getByLabel("Contraseña").fill(resetPass);
+await lp.getByRole("button", { name: "Ingresar" }).click();
+await lp.getByTestId("change-password").waitFor({ timeout: 20000 });
+const c12 = (await lctx.cookies()).find((c) => c.name === "genus_portal_session");
+const secs12 = c12.expires - Date.now() / 1000;
+check("sin «mantener sesión»: cookie HttpOnly/SameSite=Lax de ~12 h", c12.httpOnly && c12.sameSite === "Lax" && c12.path === "/entregas" && secs12 > 11 * 3600 && secs12 <= 12 * 3600 + 60, String(Math.round(secs12)));
+await lctx.close();
+const rctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 800 } });
+const rp = await rctx.newPage();
+await rp.goto("/entregas");
+await rp.getByLabel("Usuario").fill(USER_A);
+await rp.getByLabel("Contraseña").fill(FINAL_A);
+await rp.getByTestId("remember").check();
+await rp.getByRole("button", { name: "Ingresar" }).click();
+await rp.getByTestId("welcome").waitFor({ timeout: 20000 });
+const c30 = (await rctx.cookies()).find((c) => c.name === "genus_portal_session");
+const days30 = (c30.expires - Date.now() / 1000) / 86400;
+check("con «mantener sesión»: cookie HttpOnly/SameSite=Lax de ~30 días", c30.httpOnly && c30.sameSite === "Lax" && days30 > 29 && days30 <= 30.01, days30.toFixed(2));
+await rp.reload();
+await rp.getByTestId("welcome").waitFor({ timeout: 20000 });
+const rp2 = await rctx.newPage();
+await rp2.goto("/entregas");
+await rp2.getByTestId("welcome").waitFor({ timeout: 20000 });
+check("la sesión persiste tras recargar y en una pestaña nueva", true);
+await rctx.close();
+
+// Mecanismos antiguos: ya no responden en la API y no envían nada.
+const anon = await pwRequest.newContext({ baseURL: BASE });
+const chBefore = (await q("select (select count(*) from portal_login_challenges) + (select count(*) from portal_email_outbox where kind in ('LOGIN','INVITACION')) as n"))[0].n;
+for (const old of ["request", "verify", "link"]) {
+  const r = await anon.post(`/entregas/api/auth/${old}`, { data: { code: createA.publicCode, email: "x@y.test", otp: "123456", token: "t".repeat(40) }, headers: { origin: BASE } });
+  check(`API antigua /auth/${old}: 410 sin enviar nada`, r.status() === 410 && (await r.json()).code === "GONE");
+}
+check("las credenciales no se pueden usar con el código de cliente como usuario", (await portalLoginApi(createA.publicCode, FINAL_A)).status() === 401);
+check("no se generaron códigos ni correos de acceso", (await q("select (select count(*) from portal_login_challenges) + (select count(*) from portal_email_outbox where kind in ('LOGIN','INVITACION')) as n"))[0].n === chBefore);
 
 // Desactivar al usuario A desde GENUS OS: su portal abierto lo saca solo, sin recargar.
 const deact = await post(direccion, "deactivate_user", { userId: uAj.id });

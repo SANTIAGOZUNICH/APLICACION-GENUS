@@ -5,9 +5,6 @@
  */
 import { PASSWORD_MIN, USERNAME_MAX, USERNAME_MIN, normalizeUsername } from "./user-rules";
 
-/** Ingreso al portal de clientes que se informa en el mensaje (PORTAL_PUBLIC_BASE_URL del servidor apunta a otro dominio). */
-export const PORTAL_ACCESS_URL = "https://appgenus.vercel.app/entregas";
-
 /** «The Minimal Co.» → «theminimalco». Minúsculas, sin acentos, espacios ni símbolos; siempre cumple `normalizeUsername`. */
 export function slugifyUsername(name: unknown): string {
   const base = (typeof name === "string" ? name : "")
@@ -62,8 +59,13 @@ export function generateAccessPassword(length = 12, avoid?: string | null): stri
   }
 }
 
-/** Mensaje EXACTO que se comparte con el cliente. */
-export function buildPortalAccessMessage(username: string, password: string, url: string = PORTAL_ACCESS_URL): string {
+/** Credenciales en texto plano (dos líneas), para pegar donde haga falta. */
+export function buildCredentialsText(username: string, password: string): string {
+  return `Usuario: ${username}\nContraseña: ${password}`;
+}
+
+/** Mensaje de bienvenida para WhatsApp (texto plano, sin formato ni símbolos que WhatsApp interprete). `url` sale de la configuración pública del portal. */
+export function buildPortalAccessMessage(username: string, password: string, url: string): string {
   return (
     "¡Hola! Ya tenés acceso al Portal de Clientes de Laboratorio Genus.\n\n" +
     "Desde acá vas a poder seguir el estado de tus pedidos en tiempo real y recibir notificaciones sobre su avance.\n\n" +
@@ -76,6 +78,6 @@ export function buildPortalAccessMessage(username: string, password: string, url
 }
 
 /** Enlace de WhatsApp sin número fijo: la persona elige el contacto. */
-export function buildWhatsappShareUrl(username: string, password: string, url?: string): string {
+export function buildWhatsappShareUrl(username: string, password: string, url: string): string {
   return `https://wa.me/?text=${encodeURIComponent(buildPortalAccessMessage(username, password, url))}`;
 }

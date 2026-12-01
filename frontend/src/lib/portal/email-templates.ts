@@ -26,32 +26,6 @@ Laboratorio Genus · <a href="mailto:${esc(c.email)}" style="color:${BLUE}">${es
 const button = (href: string, label: string) =>
   `<p style="margin:22px 0"><a href="${esc(href)}" style="background:${NAVY};color:#ffffff;text-decoration:none;padding:13px 26px;border-radius:12px;font-weight:700;display:inline-block">${esc(label)}</a></p>`;
 
-export function loginEmail(args: { clientName: string; otp: string; link: string; ttlMinutes: number }): EmailContent {
-  const subject = "Tu código de acceso | Laboratorio Genus";
-  const text = `Hola,\n\nTu código para ingresar al Portal de Clientes de ${args.clientName} es: ${args.otp}\nVence en ${args.ttlMinutes} minutos y sirve una sola vez.\n\nTambién podés ingresar con este enlace seguro:\n${args.link}\n\nSi no lo pediste vos, ignorá este correo: nadie puede ingresar sin él.\n\nLaboratorio Genus`;
-  const html = shell(
-    "Tu código de acceso",
-    `<p>Para ingresar al portal de <b>${esc(args.clientName)}</b> usá este código:</p>
-<p style="margin:18px 0;font-size:34px;letter-spacing:.32em;font-weight:800;color:${NAVY};text-align:center;background:#eaf3fb;border-radius:12px;padding:14px 8px">${esc(args.otp)}</p>
-<p>Vence en ${args.ttlMinutes} minutos y sirve una sola vez.</p>${button(args.link, "Ingresar al portal")}`,
-    "Si no pediste este código, ignorá el correo: nadie puede ingresar sin él."
-  );
-  return { subject, text, html };
-}
-
-export function invitationEmail(args: { clientName: string; publicCode: string; portalUrl: string }): EmailContent {
-  const subject = "Ya podés seguir tu producción | Laboratorio Genus";
-  const text = `Hola,\n\nLaboratorio Genus te habilitó el acceso al Portal de Clientes de ${args.clientName}.\n\nTu código de cliente: ${args.publicCode}\nIngresá en: ${args.portalUrl}\n\nVas a poner tu código de cliente y este correo; te enviaremos un código temporal para entrar. El código de cliente solo no alcanza para ingresar.\n\nLaboratorio Genus`;
-  const html = shell(
-    "Tu acceso al Portal de Clientes",
-    `<p>Laboratorio Genus habilitó este correo para seguir las producciones de <b>${esc(args.clientName)}</b>.</p>
-<p>Tu código de cliente es <b style="letter-spacing:.12em">${esc(args.publicCode)}</b>.</p>
-<p>Ingresá con tu código de cliente y este correo: te enviamos un código temporal para entrar. El código de cliente solo no alcanza para ingresar.</p>${button(args.portalUrl, "Abrir el portal")}`,
-    "Recibís este correo porque Laboratorio Genus autorizó tu dirección."
-  );
-  return { subject, text, html };
-}
-
 export function readyEmail(args: { clientName: string; product: string; quantity: string | null; portalUrl: string }): EmailContent {
   const c = portalContact();
   const subject = "Tu producto está listo | Laboratorio Genus";

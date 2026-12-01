@@ -7,7 +7,7 @@ import {
   previewClient, removeClientAlias, removeClientEmail, setClientStatus, setHolidayOverride, type Staff,
 } from "@/lib/portal/admin-service";
 import { createDemoToken } from "@/lib/portal/demo-service";
-import { createPortalUser, listPortalUsers, suggestPortalUsername, removePortalUser, resetPortalUserPassword, setPortalUserStatus, updatePortalUser } from "@/lib/portal/user-admin-service";
+import { createPortalUser, listPortalUsers, suggestPortalUsername, removePortalUser, renamePortalUser, resetPortalUserPassword, setPortalUserStatus } from "@/lib/portal/user-admin-service";
 import { PortalError } from "@/lib/portal/store";
 import { getTestPushStatus, pushAdminOverview, sendTestPush, setClientPilot, setClientRealSend, updatePushSettings } from "@/lib/portal/push/push-service";
 
@@ -62,11 +62,11 @@ export async function POST(request: Request) {
       case "push_test": return NextResponse.json(await sendTestPush(staff, clientId));
       case "push_real_send": return NextResponse.json(await setClientRealSend(staff, clientId, b.enabled === true, { confirm: b.confirm }));
       case "push_pilot": return NextResponse.json(await setClientPilot(staff, clientId, b.enabled === true));
-      case "create_user": return NextResponse.json(await createPortalUser(staff, { clientId: b.clientId, username: b.username, password: b.password, email: b.email, displayName: b.displayName, autoSuffix: b.autoSuffix }), { status: 201 });
+      case "create_user": return NextResponse.json(await createPortalUser(staff, { clientId: b.clientId, username: b.username, password: b.password, displayName: b.displayName, autoSuffix: b.autoSuffix }), { status: 201 });
       case "activate_user": return NextResponse.json(await setPortalUserStatus(staff, String(b.userId ?? ""), true));
       case "deactivate_user": return NextResponse.json(await setPortalUserStatus(staff, String(b.userId ?? ""), false));
       case "reset_user_password": return NextResponse.json(await resetPortalUserPassword(staff, String(b.userId ?? "")));
-      case "update_user": await updatePortalUser(staff, String(b.userId ?? ""), { email: b.email, displayName: b.displayName }); return NextResponse.json({ ok: true });
+      case "rename_user": return NextResponse.json(await renamePortalUser(staff, String(b.userId ?? ""), { username: b.username }));
       case "remove_user": return NextResponse.json(await removePortalUser(staff, String(b.userId ?? "")));
       case "create_client": return NextResponse.json(await createClient(staff, b as { displayName: unknown }), { status: 201 });
       case "enable_access": return NextResponse.json(await setClientAccess(staff, clientId, true));
@@ -81,7 +81,7 @@ export async function POST(request: Request) {
       case "remove_alias": await removeClientAlias(staff, clientId, b.name); return NextResponse.json({ ok: true });
       case "add_email": return NextResponse.json(await addClientEmail(staff, clientId, b.email));
       case "remove_email": await removeClientEmail(staff, clientId, b.email); return NextResponse.json({ ok: true });
-      case "invite": return NextResponse.json(await inviteClientEmail(staff, clientId, b.email));
+      case "invite": return NextResponse.json(await inviteClientEmail(staff));
       // Portal de prueba: token temporal de un solo uso para el usuario interno autorizado (la URL lleva el token en el fragmento).
       case "demo_launch": return NextResponse.json(await createDemoToken(staff));
       case "holiday": await setHolidayOverride(staff, { date: b.date, name: b.name, action: b.holidayAction, remove: b.remove }); return NextResponse.json({ ok: true });

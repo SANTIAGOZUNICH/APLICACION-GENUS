@@ -56,3 +56,8 @@ export function errorResponse(err: unknown) {
   console.error("[portal] error inesperado", err);
   return jsonResponse({ ok: false, error: "No pudimos completar la operación. Probá de nuevo en unos minutos.", code: "INTERNAL" }, 500);
 }
+
+/** Mecanismos de ingreso eliminados (correo + código, código de cliente, enlace seguro): 410 uniforme, sin leer el cuerpo ni enviar nada. */
+export function goneResponse() {
+  return jsonResponse({ ok: false, error: "Este método de ingreso ya no está disponible. Ingresá con tu usuario y contraseña.", code: "GONE" }, 410);
+}

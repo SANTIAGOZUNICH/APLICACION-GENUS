@@ -43,6 +43,13 @@ if (lg.status() !== 200) throw new Error(`login Producción: ${await lg.text()}`
 const post = async (action, data) => admin.post("/api/v1/portal-admin", { data: { action, ...data } });
 const createA = await (await post("create_client", { displayName: `Cliente A ${RUN}`, aliases: [NAME_A], emails: [EMAIL_A] })).json();
 const createB = await (await post("create_client", { displayName: `Cliente B ${RUN}`, aliases: [NAME_B], emails: [EMAIL_B] })).json();
+const mkUser = async (clientId, tag) => {
+  const u = await (await post("create_user", { clientId, username: `cliente-${tag}-${RUN.toLowerCase()}` })).json();
+  await q("update portal_users set must_change_password = false where id = $1::uuid", [u.id]); // el cambio obligatorio se prueba en portal-usuarios
+  return { user: u.username, pass: u.temporaryPassword };
+};
+const UA = await mkUser(createA.id, "a");
+const UB = await mkUser(createB.id, "b");
 const CODE_A = createA.publicCode;
 const CODE_B = createB.publicCode;
 check("Producción crea clientes desde GENUS OS con código público único", /^GEN-[A-Z2-9]{6}$/.test(CODE_A) && CODE_A !== CODE_B, `${CODE_A} / ${CODE_B}`);
@@ -86,29 +93,12 @@ const opsBefore = JSON.stringify(await Promise.all([
 
 // ───────── Navegador ─────────
 const browser = await chromium.launch({ executablePath: process.env.GENUS_E2E_CHROMIUM_PATH || undefined });
-const lastOtp = async (email) => {
-  for (let i = 0; i < 30; i++) {
-    const r = await q("select body_text from portal_email_outbox where kind = 'LOGIN' and to_email = $1 order by created_at desc limit 1", [email]);
-    const m = r[0]?.body_text?.match(/es: (\d{6})/);
-    if (m) return m[1];
-    await new Promise((r2) => setTimeout(r2, 300));
-  }
-  return null;
-};
-async function portalLogin(page, code, email) {
+async function portalLogin(page, cred) {
   await page.goto("/entregas");
-  await page.getByTestId("tab-correo").click();
-  await page.getByLabel("Código de cliente").fill(code);
-  await page.getByLabel("Correo autorizado").fill(email);
-  await q("update portal_login_challenges set created_at = created_at - interval '2 minutes' where email = $1", [email]);
-  await page.getByRole("button", { name: "Enviarme un código" }).click();
-  await page.getByLabel("Código recibido por correo").waitFor();
-  const otp = await lastOtp(email);
-  if (!otp) throw new Error("no llegó el código al registro de correos");
-  await page.getByLabel("Código recibido por correo").fill(otp);
+  await page.getByLabel("Usuario").fill(cred.user);
+  await page.getByLabel("Contraseña").fill(cred.pass);
   await page.getByRole("button", { name: "Ingresar" }).click();
   await page.getByTestId("welcome").waitFor({ timeout: 15000 });
-  return otp;
 }
 const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
@@ -123,17 +113,12 @@ const bg = await d.evaluate(() => getComputedStyle(document.querySelector(".gp")
 check("tema claro (sin modo oscuro)", /rgb\(24[0-9], 24[0-9], 25[0-9]\)/.test(bg) || bg.startsWith("rgb(2") || bg.startsWith("rgb(24"), bg);
 
 // credenciales inválidas: mismo mensaje genérico
-await d.getByTestId("tab-correo").click();
-await d.getByLabel("Código de cliente").fill("GEN-ZZZZZZ");
-await d.getByLabel("Correo autorizado").fill(EMAIL_A);
-await d.getByRole("button", { name: "Enviarme un código" }).click();
-await d.getByLabel("Código recibido por correo").waitFor();
-await d.getByLabel("Código recibido por correo").fill("123456");
+await d.getByLabel("Usuario").fill(UA.user);
+await d.getByLabel("Contraseña").fill("clave-equivocada-123");
 await d.getByRole("button", { name: "Ingresar" }).click();
-await d.getByTestId("login-msg").filter({ hasText: "no son correctos" }).waitFor();
-check("código de cliente incorrecto: mensaje genérico, sin acceso", (await d.getByTestId("welcome").count()) === 0);
-
-await portalLogin(d, CODE_A, EMAIL_A);
+await d.getByTestId("login-msg").filter({ hasText: "Usuario o contraseña incorrectos" }).waitFor();
+check("contraseña incorrecta: mensaje genérico, sin acceso", (await d.getByTestId("welcome").count()) === 0);
+await portalLogin(d, UA);
 check("bienvenida con el nombre del cliente", (await d.getByTestId("welcome").innerText()).includes(`Cliente A ${RUN}`));
 const cards = d.getByTestId("product-card");
 check("tres productos del cliente, ninguno de otro", (await cards.count()) === 3 && (await d.getByText("GEL SOLO DE B").count()) === 0);
@@ -188,7 +173,7 @@ await d.reload();
 const row = d.locator('[data-testid="delivery-row"]').filter({ hasText: "SERUM ENTREGADO" });
 check("recepción confirmada persiste al recargar y no se puede repetir", (await row.getByTestId("delivery-confirmed").count()) === 1 && (await row.getByTestId("confirm-receipt").count()) === 0);
 const rc = await q("select confirmed_by_email, quantity from portal_receipt_confirmations");
-check("constancia guardada una sola vez con el correo autenticado", rc.length === 1 && rc[0].confirmed_by_email === EMAIL_A && rc[0].quantity === "1200");
+check("constancia guardada una sola vez con el usuario autenticado", rc.length === 1 && rc[0].confirmed_by_email === `usuario:${UA.user}` && rc[0].quantity === "1200");
 const ops = JSON.stringify(await Promise.all([
   q("select id, operational_status, completed_at, planned_quantity from work_items where id = any($1::uuid[]) order by id", [[wElab, wEnv, wDel, wB]]),
   q("select id, status, quantity from work_item_deliveries order by id"),
@@ -208,17 +193,21 @@ const hdrs = (await apiNoCookie.get("/entregas")).headers();
 check("cabeceras: noindex y sin caché", /noindex/.test(hdrs["x-robots-tag"] ?? "") && /no-store/.test(hdrs["cache-control"] ?? ""));
 const logo = await apiNoCookie.get("/entregas/logo-genus.png");
 check("logo real servido bajo /entregas", logo.status() === 200 && /image\/png/.test(logo.headers()["content-type"] ?? ""));
-const csrf = await apiNoCookie.post("/entregas/api/auth/request", { data: { code: CODE_A, email: EMAIL_A }, headers: { origin: "https://evil.example" } });
+const csrf = await apiNoCookie.post("/entregas/api/auth/login", { data: { username: UA.user, password: UA.pass }, headers: { origin: "https://evil.example" } });
 check("POST con origen ajeno rechazado", csrf.status() === 403);
+for (const old of ["request", "verify", "link"]) {
+  const g = await apiNoCookie.post(`/entregas/api/auth/${old}`, { data: { code: CODE_A, email: EMAIL_A, otp: "123456", token: "x".repeat(40) } });
+  check(`mecanismo antiguo /auth/${old}: 410 y no envía nada`, g.status() === 410);
+}
+check("no se generó ningún código ni correo de acceso", Number((await q("select (select count(*) from portal_login_challenges) + (select count(*) from portal_email_outbox where kind in ('LOGIN','INVITACION')) as n"))[0].n) === 0);
 
 // cierre de sesión
 await d.getByTestId("logout").click();
-await d.getByTestId("tab-correo").click();
-await d.getByRole("button", { name: "Enviarme un código" }).waitFor();
+await d.getByTestId("form-usuario").waitFor();
 check("cerrar sesión vuelve al login y el panel deja de estar disponible", (await dctx.request.get("/entregas/api/overview")).status() === 401);
 
 // aislamiento entre clientes
-await portalLogin(d, CODE_B, EMAIL_B);
+await portalLogin(d, UB);
 check("Cliente B ve solo lo suyo", (await d.getByTestId("product-card").count()) === 1 && (await d.getByText("GEL SOLO DE B").count()) > 0 && (await d.getByText("CREMA NUTRITIVA").count()) === 0);
 const aProductId = (await q("select 1")) && (await (async () => {
   const s = await pwRequest.newContext({ baseURL: BASE });
@@ -236,7 +225,7 @@ const m = await mctx.newPage();
 await m.goto("/entregas");
 await m.screenshot({ path: `${OUT}/08-login-movil.png` });
 check("login móvil sin desborde", await noOverflow(m));
-await portalLogin(m, CODE_A, EMAIL_A);
+await portalLogin(m, UA);
 await m.getByTestId("product-card").first().waitFor();
 check("inicio móvil: tarjetas y camión visibles, sin desborde", (await m.getByTestId("product-card").count()) === 3 && (await m.getByTestId("truck").first().isVisible()) && (await noOverflow(m)));
 await m.screenshot({ path: `${OUT}/09-inicio-movil.png`, fullPage: true });
@@ -249,7 +238,7 @@ await mctx.close();
 // ── Movimiento reducido ──
 const rctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
 const r = await rctx.newPage();
-await portalLogin(r, CODE_A, EMAIL_A);
+await portalLogin(r, UA);
 const tr = await r.getByTestId("truck").first().evaluate((e) => getComputedStyle(e).transitionDuration + "|" + getComputedStyle(e).animationName);
 check("«reducir movimiento»: sin transiciones ni animaciones", /^0s\|none$/.test(tr) || tr.startsWith("0s"), tr);
 await rctx.close();
@@ -277,7 +266,7 @@ await ap.getByText("Portal de Clientes").first().click();
 await ap.getByTestId("portal-admin").waitFor({ timeout: 20000 });
 await ap.getByTestId("portal-client").first().waitFor();
 check("GENUS OS: pestaña «Portal de Clientes» para Producción con código del cliente", (await ap.getByTestId("client-code").first().innerText()).startsWith("GEN-"));
-check("GENUS OS: el panel indica «Acceso habilitado» y «Correo autorizado» del cliente creado a mano", (await ap.getByTestId("flag-access").first().innerText()).includes("Acceso habilitado") && (await ap.getByTestId("flag-email").first().innerText()).includes("Correo autorizado"));
+check("GENUS OS: el panel indica «Acceso habilitado» (sin indicador de correo) del cliente creado a mano", (await ap.getByTestId("flag-access").first().innerText()).includes("Acceso habilitado") && (await ap.getByTestId("flag-email").count()) === 0);
 await ap.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
 await ap.getByTestId("copy-code").first().click();
 const codeShown = (await ap.getByTestId("client-code").first().innerText()).trim();

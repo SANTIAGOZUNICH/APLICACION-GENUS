@@ -3,8 +3,8 @@
 export const PORTAL_BASE_PATH = "/entregas";
 export const PORTAL_COOKIE_NAME = "genus_portal_session";
 export const PORTAL_SESSION_TTL_SECONDS = 12 * 60 * 60;
-export const OTP_TTL_MINUTES = 10;
-export const OTP_MAX_ATTEMPTS = 5;
+/** «Mantener sesión iniciada»: solo si la persona lo marca (cookie persistente + sesión de servidor de esta duración). */
+export const PORTAL_REMEMBER_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /** Datos de contacto reales del laboratorio (los de la web institucional). Se pueden cambiar por variables de entorno. */
 export function portalContact() {
