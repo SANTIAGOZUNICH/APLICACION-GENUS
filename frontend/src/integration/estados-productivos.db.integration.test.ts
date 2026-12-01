@@ -141,7 +141,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await settle();
       expect(await estado(c.pedidoId)).toBe("EN_ENVASADO");
       const p = await product(c.product);
-      expect(p).toMatchObject({ stage: "ENVASADO", partialDelivery: true, quantities: { requested: 500, available: 200, pending: 500, delivered: 0 } });
+      expect(p).toMatchObject({ stage: "ENVASADO", partialDelivery: true, quantities: { requested: 500, available: 200, pending: 300, delivered: 0 } });
       expect((await order(c.op)).todoListo).toBe(false);
       expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO"]);
     });
@@ -150,7 +150,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await deliverEnv(env, null);
       await settle();
       expect(await estado(c.pedidoId)).toBe("LISTO_PARA_ENTREGAR");
-      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { available: 500, pending: 500, delivered: 0 } });
+      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { available: 500, pending: 0, delivered: 0 } });
       const ev = (await events(c.op)).filter((e) => e.event_type === "LISTO");
       expect(ev).toHaveLength(1);
       expect(ev[0]).toMatchObject({ title: "¡TU PEDIDO ESTÁ LISTO! 🎉", body: "Finalizamos la producción de tu pedido. Ya podemos coordinar su entrega." });
@@ -244,7 +244,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
       await deliverFromCodificadoDurable({ workItemId: child, deliverQuantity: null, idempotencyKey: key("cod") } as never, codificado as never);
       await settle();
       expect(await estado(c.pedidoId)).toBe("LISTO_PARA_ENTREGAR");
-      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 1000, available: 1000, pending: 1000, delivered: 0 } });
+      expect(await product(c.product)).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 1000, available: 1000, pending: 0, delivered: 0 } });
       expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
     });
   });
@@ -455,7 +455,7 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     await deliverFromCodificadoDurable({ workItemId: child, deliverQuantity: null, idempotencyKey: key("pcod") } as never, codificado as never);
     await settle();
     expect(await genus()).toBe("LISTO_PARA_ENTREGAR");
-    expect(await portal()).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 6000, available: 6000, pending: 6000, delivered: 0 } });
+    expect(await portal()).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 6000, available: 6000, pending: 0, delivered: 0 } });
     expect(await outboxTypes()).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
 
     // (5) Entrega efectiva al cliente (Producción): ENTREGADO.
@@ -488,6 +488,79 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     expect(compared).toBeGreaterThan(5);
     await settle();
     expect((await q("select count(*)::int as n from portal_push_outbox"))[0]!.n).toBe(before); // corregir lo mostrado NO avisa
+  });
+
+  // ───────────── Entregas PARCIALES al cliente (0102): disponible para retirar, LISTO → ENTREGADO, sin push duplicado ─────────────
+  describe("Entregas parciales al cliente (caso 26492 sintético)", () => {
+    let c!: Chain;
+    const reg = async (quantity: number, k = key("cd"), at = "2026-11-30T15:00:00Z") => (await import("@/lib/production-pedidos/client-deliveries")).registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity, deliveredAt: at, idempotencyKey: k });
+    const outboxCount = async () => Number((await q("select count(*)::int as n from portal_push_outbox"))[0]!.n);
+
+    it("pedido de 500 terminado (listo): se avisa «LISTO» una sola vez; recargar/desplegar no emite nada", async () => {
+      c = await mkChain("CD");
+      const env = await assign(c, "ENVASADO_MASIVO");
+      await sendToEnvasado(c);
+      await settle();
+      await q("update work_items set finished_qty = '500' where id = $1::uuid", [env]);
+      await deliverEnv(env, null);
+      await settle();
+      expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
+      const before = await outboxCount();
+      await (await data()).loadPortalOverview(A.id);
+      await settle();
+      await settle();
+      expect(await outboxCount()).toBe(before);
+      expect(await product(c.product)).toMatchObject({ stage: "LISTO", quantities: { requested: 500, delivered: 0, available: 500, pending: 0 } });
+    });
+
+    it("entrega parcial al cliente (300): sigue LISTO con disponible 200, NO reenvía «listo» ni marca ENTREGADO; el historial conserva fecha y cantidad", async () => {
+      const k = key("cd-idem");
+      const r = await reg(300, k);
+      expect(r.duplicate).toBe(false);
+      expect((await reg(300, k)).duplicate).toBe(true); // idempotente: no duplica
+      await settle();
+      expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
+      expect(await estado(c.pedidoId)).not.toBe("ENTREGADO");
+      const p = await product(c.product);
+      expect(p).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 500, delivered: 300, available: 200, pending: 0 } });
+      expect(p.deliveries.map((d) => [d.quantity, d.deliveredAt.slice(0, 10)])).toEqual([[300, "2026-11-30"]]);
+      expect((await pedidos.list(produccion as never, { op: c.op })).items[0]!.estado).toBe("LISTO_PARA_ENTREGAR");
+    });
+
+    it("rechaza una entrega que supera lo disponible y cantidades/fechas inválidas", async () => {
+      await expect(reg(201)).rejects.toThrow(/supera lo disponible/);
+      await expect(reg(0)).rejects.toThrow();
+      await expect(reg(5, key("x"), "no-es-fecha")).rejects.toThrow();
+      const { registerClientDelivery } = await import("@/lib/production-pedidos/client-deliveries");
+      await expect(registerClientDelivery({ email: "x@y.z", sector: "ELABORACION" } as never, { pedidoId: c.pedidoId, quantity: 1, deliveredAt: "2026-11-30T15:00:00Z" })).rejects.toThrow();
+    });
+
+    it("concurrencia: dos retiros simultáneos de 150 sobre 200 disponibles => solo uno entra", async () => {
+      const out = await Promise.allSettled([reg(150), reg(150)]);
+      expect(out.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+      expect((await product(c.product)).quantities).toMatchObject({ delivered: 450, available: 50 });
+    });
+
+    it("anular una entrega devuelve lo disponible; sin avisos", async () => {
+      const { listClientDeliveries, voidClientDelivery } = await import("@/lib/production-pedidos/client-deliveries");
+      const list = (await listClientDeliveries(produccion as never, c.pedidoId)).items;
+      const big = list.find((i) => i.quantity === 150)!;
+      await voidClientDelivery(produccion as never, big.id, "error de carga");
+      await settle();
+      expect((await product(c.product)).quantities).toMatchObject({ delivered: 300, available: 200 });
+      expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO"]);
+    });
+
+    it("el cliente retira lo restante (200) => ENTREGADO con UN solo push; ya no hay disponible", async () => {
+      await reg(200, key("cd-last"), "2026-12-02T15:00:00Z");
+      await settle();
+      await settle();
+      expect(await types(c.op)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
+      expect(await product(c.product)).toMatchObject({ stage: "ENTREGADO", commercial: { id: 6 }, quantities: { delivered: 500, available: 0, pending: 0 } });
+      expect((await pedidos.list(produccion as never, { op: c.op })).items[0]!.estado).toBe("ENTREGADO");
+      expect((await product(c.product)).deliveries).toHaveLength(2);
+      await expect(reg(1)).rejects.toThrow(/supera lo disponible/);
+    });
   });
 
   it("10 · GENUS OS y Portal coherentes; Administración y Producción acceden al detalle del piloto (validaciones administrativas)", async () => {

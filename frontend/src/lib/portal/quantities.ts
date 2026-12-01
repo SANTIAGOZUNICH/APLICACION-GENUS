@@ -1,16 +1,18 @@
 import { isPlanningStub, isTransit, type DeliveryFact, type WorkFact } from "./stage-rules";
 
 /**
- * UNA única fuente de cantidades del Portal (solicitado / entregado / pendiente) de un pedido-producto.
+ * UNA única fuente de cantidades (solicitado / entregado / disponible para retirar / pendiente de fabricación) de un pedido-producto.
+ * La usan la tarjeta, el detalle, el historial, `/entregas/api/overview`, el push y GENUS OS (vía `resolveProductGroup`).
  *
- *  - SOLICITADO = cantidad vigente del pedido ORIGINAL de Producción (`production_pedidos.q`), en UNIDADES («un.»). Nunca la
- *    suma de lo planificado en trabajos/asignaciones/programaciones parciales.
- *  - ENTREGADO = suma de las entregas REALES registradas por el último sector (líneas de `work_item_delivery_lines` / entregas
- *    históricas sin líneas) = EXACTAMENTE las filas del historial «Entregados» / confirmaciones (`clientDeliveriesOf`, la misma
- *    función alimenta ambos). Sin transferencias internas (trabajos de tránsito/planificación, Elaboración) ni duplicados sin
- *    cantidad. Solo se muestra cuando Producción dejó el pedido ENTREGADO (antes lo entregado por el sector es «disponible»).
- *  - PENDIENTE = max(0, solicitado − entregado); si el pedido está CERRADO (ENTREGADO), 0: la diferencia por merma es diferencia
- *    de producción (`productionGap`), no entrega pendiente.
+ *  - SOLICITADO = `production_pedidos.q` (pedido ORIGINAL de Producción), nunca lo planificado en trabajos.
+ *  - FINALIZADO PRODUCTIVO = entregas finales del ÚLTIMO sector productivo (`clientDeliveriesOf`/`finalDeliveriesOf`: sin tránsitos
+ *    internos ni Elaboración, sin duplicados). Es lo que el sector entregó a Depósito: «lo producido».
+ *  - ENTREGADO = entregas EFECTIVAS al cliente registradas (`production_pedido_client_deliveries`, no anuladas). Pedido cerrado
+ *    definitivamente por Producción (estado ENTREGADO, con o sin merma) = todo lo producido salió: max(registradas, producido).
+ *  - DISPONIBLE PARA RETIRAR = max(0, finalizado − entregado); 0 si el pedido está cerrado.
+ *  - PENDIENTE DE FABRICACIÓN = max(0, solicitado − finalizado); 0 si el pedido está cerrado (la merma es `productionGap`, no pendiente).
+ *  - Estado: LISTO PARA ENTREGAR si hay disponible; ENTREGADO si el cliente retiró todo lo producido y no hay fabricación pendiente
+ *    (o cierre manual de Producción). Ver `deriveProductStage`.
  * Sin cantidad de pedido conocida (histórico sin Q) se conserva la derivación anterior por trabajos.
  */
 export type PortalQuantities = {
@@ -29,11 +31,11 @@ export function pedidoQuantity(q: number | null | undefined): number | null {
 }
 
 /**
- * Entregas efectivas al cliente de un pedido-producto (fuente única de historial y de «entregado»): solo trabajos finales
+ * Entregas efectivas al cliente de un pedido-producto (finalización productiva del último sector): solo trabajos finales
  * (no Elaboración, ni tránsito, ni planificación). Sin duplicados (por clave y por trabajo+instante) y sin entradas sin
  * cantidad cuando el trabajo ya tiene entregas con cantidad (registro histórico/cierre sin renglón). Solo lectura.
  */
-export function clientDeliveriesOf(facts: readonly WorkFact[]): DeliveryFact[] {
+export function finalDeliveriesOf(facts: readonly WorkFact[]): DeliveryFact[] {
   const down = facts.filter((w) => w.sector !== "ELABORACION");
   const final = down.filter((w) => !isTransit(w) && !isPlanningStub(w, down));
   const out: DeliveryFact[] = [];
@@ -57,19 +59,37 @@ export function clientDeliveriesOf(facts: readonly WorkFact[]): DeliveryFact[] {
 
 export const sumDeliveries = (ds: readonly DeliveryFact[]): number => ds.reduce((s, d) => s + (d.quantity ?? 0), 0);
 
-export function resolvePortalQuantities(input: { pedidoQ: number | null | undefined; clientDelivered: boolean; deliveredQty?: number; fallback: PortalQuantities }): PortalQuantities & { productionGap: number } {
+export type ClientDeliveryFact = { id: string; quantity: number; at: string };
+export const sumClientDeliveries = (ds: readonly ClientDeliveryFact[]): number => ds.reduce((a, d) => a + (d.quantity > 0 ? d.quantity : 0), 0);
+
+/** Disponible para retirar = finalizado productivo − entregado al cliente (nunca negativo). */
+export const availableToPickUp = (produced: number, delivered: number): number => Math.max(0, produced - delivered);
+
+export function resolvePortalQuantities(input: {
+  pedidoQ: number | null | undefined;
+  /** Cierre definitivo por Producción (estado ENTREGADO manual). */
+  closed: boolean;
+  /** Finalización productiva real (entregas finales del último sector). */
+  produced: number;
+  /** Entregas efectivas registradas al cliente (suma de las vigentes). */
+  clientDelivered: number;
+  fallback: PortalQuantities;
+}): PortalQuantities & { productionGap: number } {
   const requested = pedidoQuantity(input.pedidoQ);
   if (requested == null) return { ...input.fallback, productionGap: 0 };
-  const delivered = input.clientDelivered ? Math.max(0, input.deliveredQty ?? 0) : 0;
-  // Pedido cerrado (ENTREGADO): lo no entregado es diferencia de producción, no pendiente.
-  const pending = input.clientDelivered ? 0 : Math.max(0, requested - delivered);
+  const produced = Math.max(0, input.produced);
+  const rec = Math.max(0, input.clientDelivered);
+  const delivered = input.closed ? Math.max(rec, produced) : rec;
   return {
     unit: PEDIDO_UNIT,
     requested,
     delivered,
-    pending,
-    available: input.fallback.available,
+    pending: input.closed ? 0 : Math.max(0, requested - produced),
+    available: input.closed ? 0 : availableToPickUp(produced, rec),
     mixedUnits: false,
-    productionGap: input.clientDelivered ? Math.max(0, requested - delivered) : 0,
+    productionGap: input.closed ? Math.max(0, requested - delivered) : 0,
   };
 }
+
+/** Alias histórico. */
+export const clientDeliveriesOf = finalDeliveriesOf;

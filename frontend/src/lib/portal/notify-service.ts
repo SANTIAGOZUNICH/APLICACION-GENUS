@@ -54,8 +54,10 @@ export async function scanPortalNotifications(now: Date = new Date(), db: SqlExe
     }
 
     // Entregas físicas registradas recientemente (solo aviso en el portal; la confirmación es del cliente).
+    // Solo de productos ya «Entregados»: una entrega PARCIAL al cliente (el resto sigue listo para retirar) no genera aviso.
+    const closedDeliveries = new Set(overview.products.filter((p) => p.commercial.id === 6).flatMap((p) => p.deliveries.map((d) => d.id)));
     for (const d of overview.deliveries) {
-      if (d.confirmation || now.getTime() - new Date(d.deliveredAt).getTime() > 14 * 86_400_000) continue;
+      if (!closedDeliveries.has(d.id) || d.confirmation || now.getTime() - new Date(d.deliveredAt).getTime() > 14 * 86_400_000) continue;
       const qty = fmtQty(d.quantity, d.unit);
       const ins = (await db.execute(sql`
         insert into portal_notifications (client_id, kind, dedupe_key, title, body, payload)

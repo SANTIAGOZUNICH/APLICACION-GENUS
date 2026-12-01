@@ -170,3 +170,33 @@ reprogramar a futuro no baja lo notificado y volver a la misma fecha no reenvía
 
 **Pruebas.** Nueva `src/lib/portal/estado-elaboracion-fecha.test.ts` (borde BA, PIELLE, lotes, reprogramación, worker simulado). Las pruebas del #278 que
 codificaban «asignado/enviado = en elaboración» siguen válidas solo para trabajos SIN fecha programada (regla heredada).
+
+## 10. Entregas parciales al cliente y cantidades disponibles para retirar (migración 0102)
+
+**Cuatro cantidades distintas** (una sola fuente: `src/lib/portal/quantities.ts`, vía `resolveProductGroup`; la usan tarjeta, detalle, historial, `/entregas/api/overview`, push, GENUS OS y Dashboard):
+
+| Cantidad | Fórmula |
+|---|---|
+| Solicitado | `production_pedidos.q` |
+| Finalizado productivo | entregas finales del último sector (`work_item_delivery_lines`/`work_item_deliveries`), sin tránsitos internos, sin Elaboración, sin duplicados |
+| Entregado (al cliente) | suma de `production_pedido_client_deliveries` no anuladas. Pedido cerrado por Producción (ENTREGADO manual) = `max(registradas, finalizado)` |
+| Disponible para retirar | `max(0, finalizado − entregado)`; 0 si el pedido está cerrado |
+| Pendiente de fabricación | `max(0, solicitado − finalizado)`; 0 si está cerrado (la merma no es pendiente) |
+
+**Estado.** LISTO PARA ENTREGAR cuando el último sector terminó y queda disponible (o aún no se retiró nada). ENTREGADO cuando el cliente retiró todo lo producido y no hay fabricación pendiente
+(disponible = 0 y pendiente = 0, con al menos una entrega registrada) o cuando Producción cierra el pedido (`estado = ENTREGADO`, con o sin merma). Un pedido puede tener unidades entregadas y listas a la vez.
+Las demás transiciones de #278/#279 no cambian.
+
+**Fuente de «entregado al cliente».** No existía un registro vinculado por ID: `deposito_despachos` solo se vincula por texto (`pedido_op`, cliente, producto) y `work_item_deliveries` son entregas entre sectores.
+Tabla nueva `production_pedido_client_deliveries` (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key único, voided_at/by/reason). No se migran ni inventan entregas históricas; no toca stock.
+Un pedido ENTREGADO histórico sin registros conserva lo que mostraba (entregas finales del último sector).
+
+**Registrar la entrega (GENUS OS).** Producción → Pedidos → «Entrega al cliente» (cantidad + fecha, nota opcional, historial y «Anular»). API: `GET/POST/DELETE /api/v1/production-pedidos/{id}/client-deliveries`
+(sectores PRODUCCION, ADMINISTRACION, DEPOSITO, DIRECCION y superadmin). Idempotente por clave, serializa por pedido (`for update`) y rechaza lo que supere el disponible. Anular es borrado lógico y devuelve lo disponible.
+
+**Cargar entregas ya hechas fuera del sistema (p. ej. 26492: 2.640 el 30/11).** Abrir «Entrega al cliente» del pedido, cantidad 2640, fecha 30/11, Registrar. El pedido queda 5.000 / 2.640 entregado / 2.360 listo / 0 pendiente de fabricación, LISTO PARA ENTREGAR.
+Equivalente por SQL (solo si hace falta; reemplazar el id del pedido y el usuario):
+`insert into production_pedido_client_deliveries (production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key) values ('<id pedido>', 2640, '2026-11-30T12:00:-03:00', '<email>', 'carga histórica', 'hist-26492-20261130');`
+
+**Notificaciones.** Sin cambios de motor: «LISTO» sale en la transición real del último sector; «ENTREGADO» cuando el estado pasa a ENTREGADO (una vez; el estado ya notificado nunca baja ni reenvía). Una entrega parcial no reenvía «listo» ni marca ENTREGADO, y no genera el aviso interno «Registramos una entrega»
+(solo productos ya Entregados). Recargar/desplegar no emite nada. Sin la migración 0102 aplicada, la lectura ignora las entregas al cliente (no rompe).

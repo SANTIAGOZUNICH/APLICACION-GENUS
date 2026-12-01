@@ -224,3 +224,25 @@ export async function patchProductionPedidoCellsApi(
   if (!res.ok) throw new PedidoCellsApiError(body.failures?.[0]?.message ?? body.error ?? "No se pudo guardar.", body.failures ?? [], res.status);
   return { items: body.items ?? [], changedCells: body.changedCells ?? 0 };
 }
+
+export type PedidoClientDelivery = { id: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null };
+export type PedidoQuantitiesView = { requested: number | null; delivered: number; available: number; pending: number | null; unit: string | null } | null;
+
+export async function fetchClientDeliveriesApi(session: OrdersClientSession, pedidoId: string): Promise<{ items: PedidoClientDelivery[]; quantities: PedidoQuantitiesView }> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { credentials: "include", headers: headers(session), cache: "no-store" });
+  const body = (await res.json()) as { items?: PedidoClientDelivery[]; quantities?: PedidoQuantitiesView; error?: string };
+  if (!res.ok) throw new Error(publicError(body, "No se pudieron leer las entregas al cliente"));
+  return { items: body.items ?? [], quantities: body.quantities ?? null };
+}
+
+export async function registerClientDeliveryApi(session: OrdersClientSession, pedidoId: string, input: { quantity: number; deliveredAt: string; note?: string; idempotencyKey: string }): Promise<void> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "POST", credentials: "include", headers: headers(session), body: JSON.stringify(input) });
+  const body = (await res.json()) as { error?: string };
+  if (!res.ok) throw new Error(publicError(body, "No se pudo registrar la entrega"));
+}
+
+export async function voidClientDeliveryApi(session: OrdersClientSession, pedidoId: string, deliveryId: string, reason: string): Promise<void> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "DELETE", credentials: "include", headers: headers(session), body: JSON.stringify({ deliveryId, reason }) });
+  const body = (await res.json()) as { error?: string };
+  if (!res.ok) throw new Error(publicError(body, "No se pudo anular la entrega"));
+}

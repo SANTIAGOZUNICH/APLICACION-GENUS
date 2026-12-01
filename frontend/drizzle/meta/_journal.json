@@ -687,6 +687,13 @@
       "when": 1793900030000,
       "tag": "0101_inv_sheet_drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1793900031000,
+      "tag": "0102_pedido_client_deliveries",
+      "breakpoints": true
     }
   ]
 }
