@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAutoSync } from "@/features/os/operational/lib/use-auto-sync";
+import { isUserBusy } from "@/features/os/operational/lib/use-auto-sync";
+import { PollScheduler, POLL_BASE_MS, type PollState } from "./poll-scheduler";
 import type { PortalDeliveryView, PortalOrderView, PortalOverviewData, PortalProductView } from "@/lib/portal/overview";
 import type { PortalNotificationView } from "@/lib/portal/data-service";
 import { fmtDate, fmtDateTime, fmtQty } from "./format";
@@ -66,16 +67,19 @@ export async function logout() {
 }
 
 /** Cada cuántos segundos se consulta si hubo novedades (solo con la pestaña visible; al volver a ella se consulta en el acto). 5 s: la consulta es un 304 sin cuerpo si nada cambió. */
-export const PORTAL_POLL_MS = 5_000;
+export const PORTAL_POLL_MS = POLL_BASE_MS;
 
 /**
- * Hook compartido: datos del cliente SIN recargar la página. Reutiliza `useAutoSync` de GENUS OS (solo lectura; pausado en segundo
- * plano; al volver a la pestaña, al recuperar conexión o al enfocar la ventana consulta enseguida; no pisa un diálogo abierto).
+ * Hook compartido: datos del cliente SIN recargar la página (solo lectura). Usa `PollScheduler`: pausa con la pestaña oculta,
+ * backoff exponencial ante errores (5→10→20→40→60 s), sin consultar sin red; al volver a primer plano, al evento `online`, al enfocar
+ * o al reabrir desde la caché de ida/vuelta consulta en el acto. No pisa un diálogo abierto. Mientras no hay red (o falla) queda el
+ * ÚLTIMO estado conocido en pantalla con la indicación «sin conexión», y se refresca solo al volver.
  * La consulta es liviana: manda `If-None-Match` con la firma de lo último recibido y el servidor responde 304 si nada cambió.
  * Solo se vuelve a renderizar si los datos cambiaron. Sesión vencida → login.
  */
 export function usePortalData(initial: ClientPayload) {
   const [data, setData] = useState(initial);
+  const [poll, setPoll] = useState<PollState>({ lastSyncAt: null, error: null, offline: false, syncing: false });
   const etag = useRef<string | null>(null);
   const run = useCallback(async () => {
     const res = await fetch("/entregas/api/overview", { credentials: "same-origin", cache: "no-store", headers: etag.current ? { "If-None-Match": etag.current } : {} });
@@ -89,13 +93,47 @@ export function usePortalData(initial: ClientPayload) {
     const next = (await res.json()) as ClientPayload;
     setData((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
   }, []);
-  const sync = useAutoSync({ intervalMs: PORTAL_POLL_MS, run });
-  const { syncNow } = sync;
+  const runRef = useRef(run);
+  useEffect(() => {
+    runRef.current = run;
+  });
+  const sched = useRef<PollScheduler | null>(null);
+  useEffect(() => {
+    const s = new PollScheduler(
+      () => runRef.current(),
+      {
+        isVisible: () => document.visibilityState === "visible",
+        isOnline: () => navigator.onLine !== false,
+        isBusy: () => isUserBusy(),
+        setTimer: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimer: (h) => window.clearTimeout(h as number),
+      },
+      setPoll
+    );
+    sched.current = s;
+    s.start();
+    const wake = () => s.wake();
+    const off = () => s.markOffline();
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
+    window.addEventListener("offline", off);
+    window.addEventListener("pageshow", wake);
+    return () => {
+      s.stop();
+      sched.current = null;
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("offline", off);
+      window.removeEventListener("pageshow", wake);
+    };
+  }, []);
   const refresh = useCallback(async () => {
     etag.current = null;
-    await syncNow(true);
-  }, [syncNow]);
-  return { data, refresh, lastSyncAt: sync.lastSyncAt, syncError: sync.error };
+    await sched.current?.syncNow(true);
+  }, []);
+  return { data, refresh, lastSyncAt: poll.lastSyncAt, syncError: poll.error, offline: poll.offline };
 }
 
 /** Tipo de aviso → ícono (los mismos de las etapas del camión; «prueba» y los desconocidos usan una campana/destello). */
@@ -202,7 +240,7 @@ function DeliveryRow({ d, onConfirm }: { d: PortalDeliveryView; onConfirm: (id: 
 }
 
 export function Dashboard({ initial, contact }: { initial: ClientPayload; contact: Contact }) {
-  const { data, refresh, lastSyncAt, syncError } = usePortalData(initial);
+  const { data, refresh, lastSyncAt, syncError, offline } = usePortalData(initial);
   const push = usePushState();
   const [dialog, setDialog] = useState<string | null>(null);
   const [localRead, setLocalRead] = useState(false);
@@ -255,7 +293,7 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
         </section>
 
         <p className="gp-note gp-sync" data-testid="sync-status" data-state={syncError ? "error" : lastSyncAt ? "ok" : "idle"} role="status" aria-live="polite">
-          {syncError ? `Sin conexión: mostramos lo último que recibimos (${syncError})` : lastSyncAt ? `Actualizado ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit" })} h · se actualiza solo` : "Se actualiza solo"}
+          {offline ? "Sin conexión: mostramos el último estado conocido y se actualiza solo al volver la red" : syncError ? `Sin conexión: mostramos lo último que recibimos (${syncError})` : lastSyncAt ? `Actualizado ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit" })} h · se actualiza solo` : "Se actualiza solo"}
         </p>
 
 <section className="gp-section" aria-labelledby="gp-prod">

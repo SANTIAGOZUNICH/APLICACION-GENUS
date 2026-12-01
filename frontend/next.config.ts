@@ -49,6 +49,11 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // Estados/cantidades de GENUS OS: jamás desde un caché intermedio o del navegador (las rutas que ya fijan su propio Cache-Control lo conservan).
+        source: "/api/v1/:path((?!live-sync/stream).*)",
+        headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }],
+      },
+      {
         source: "/offline",
         headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
       },

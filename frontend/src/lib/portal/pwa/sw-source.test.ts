@@ -134,4 +134,38 @@ describe("service worker del portal", () => {
     expect(JSON.parse(acks[0]!.body)).toEqual({ eventId: "e1", sid: "s1", token: "t1", endpoint: "https://push.test/e" });
     void sw;
   });
+  it("activate hace clients.claim() (seguro: solo tras limpiar caches viejas) y no falla si no existe", async () => {
+    const sw = boot();
+    const claim = vi.fn(async () => undefined);
+    (sw.self.clients as unknown as { claim: unknown }).claim = claim;
+    const waits: Promise<unknown>[] = [];
+    (sw.listeners.activate as never as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => waits.push(p) });
+    await Promise.all(waits);
+    expect(claim).toHaveBeenCalledTimes(1);
+    const sw2 = boot();
+    const w2: Promise<unknown>[] = [];
+    (sw2.listeners.activate as never as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => w2.push(p) });
+    await expect(Promise.all(w2)).resolves.toBeDefined();
+  });
+  it("la versión del build viaja en la caché y se informa a la página (GET_VERSION)", async () => {
+    const sw = boot();
+    await (sw.listeners.install as never as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => p });
+    expect([...sw.store.keys()]).toContain("genus-portal-static-1-test");
+    const posted: unknown[] = [];
+    (sw.listeners.message as never as (e: unknown) => void)({ data: { type: "GET_VERSION" }, source: { postMessage: (m: unknown) => posted.push(m) }, waitUntil: () => undefined });
+    expect(posted).toEqual([{ type: "VERSION", version: "1-test" }]);
+    expect(portalServiceWorkerSource("abc1234")).toContain("1-abc1234");
+    expect(portalServiceWorkerSource("abc1234")).not.toBe(portalServiceWorkerSource("def5678"));
+  });
+  it("una versión nueva reemplaza las caches de la anterior al activarse (sin estáticos viejos)", async () => {
+    const sw = boot();
+    sw.store.set("genus-portal-static-1-old", new Map([["https://x.test/_next/static/a.js", { stale: true }]]));
+    await (sw.listeners.activate as never as (e: unknown) => void)({ waitUntil: (p: Promise<unknown>) => p });
+    expect(sw.store.has("genus-portal-static-1-old")).toBe(false);
+  });
+  it("las APIs de /api/v1 (GENUS OS) tampoco se interceptan ni se cachean", () => {
+    const sw = boot();
+    for (const p of ["/api/v1/pedidos", "/api/v1/version", "/entregas/api/version"]) expect(sw.fetchEvent(`https://x.test${p}`)).toBeNull();
+    expect(sw.fetchMock).not.toHaveBeenCalled();
+  });
 });
