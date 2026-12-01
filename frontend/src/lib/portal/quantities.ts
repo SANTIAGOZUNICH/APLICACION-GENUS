@@ -93,3 +93,33 @@ export function resolvePortalQuantities(input: {
 
 /** Alias histórico. */
 export const clientDeliveriesOf = finalDeliveriesOf;
+
+/**
+ * Regularización de producción terminada (`production_pedido_production_adjustments`, 0103): unidades fabricadas que los registros
+ * productivos no reflejan. SUMAN al finalizado productivo; NO son entregas al cliente (no cuentan como entregadas).
+ */
+export type ProductionAdjustmentFact = { id: string; pedidoId?: string; quantity: number };
+export const sumAdjustments = (xs: readonly ProductionAdjustmentFact[]): number => xs.reduce((a, x) => a + (x.quantity > 0 ? x.quantity : 0), 0);
+
+/** Tope de una regularización: lo que falta para llegar a lo solicitado (finalizado + regularizaciones vigentes). Sin solicitado conocido, sin tope. */
+export function adjustmentHeadroom(requested: number | null | undefined, producedTotal: number): number {
+  const r = pedidoQuantity(requested);
+  return r == null ? Number.POSITIVE_INFINITY : Math.max(0, r - Math.max(0, producedTotal));
+}
+
+/**
+ * Al REABRIR un pedido cerrado por error: las entregas finales del último sector se reconocen como entregas al cliente históricas
+ * (fecha y cantidad originales, orden cronológico) hasta cubrir `produced − yaRegistrado`. Nunca duplica lo ya registrado.
+ */
+export function planHistoricalDeliveries(finals: readonly DeliveryFact[], produced: number, alreadyRecorded: number): Array<{ key: string; at: string; quantity: number }> {
+  let left = Math.max(0, produced - Math.max(0, alreadyRecorded));
+  const out: Array<{ key: string; at: string; quantity: number }> = [];
+  for (const d of [...finals].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))) {
+    const q = d.quantity ?? 0;
+    if (!(q > 0) || left <= 1e-9) continue;
+    const take = Math.min(q, left);
+    out.push({ key: d.key, at: d.at, quantity: take });
+    left -= take;
+  }
+  return out;
+}

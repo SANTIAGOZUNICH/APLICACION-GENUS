@@ -35,7 +35,7 @@ import {
   type ProductStage,
   type WorkFact,
 } from "./stage-rules";
-import { finalDeliveriesOf, pedidoQuantity, resolvePortalQuantities, sumClientDeliveries, sumDeliveries, type ClientDeliveryFact } from "./quantities";
+import { finalDeliveriesOf, pedidoQuantity, resolvePortalQuantities, sumAdjustments, sumClientDeliveries, sumDeliveries, type ClientDeliveryFact, type ProductionAdjustmentFact } from "./quantities";
 
 export type RawWorkRow = {
   id: string;
@@ -94,7 +94,9 @@ export type RawPedidoRow = {
 export type RawMarkRow = { id: string; workItemId: string; quantity: number; at: string; /** Entregado al confirmar (base). */ deliveredBefore?: number; retracted?: boolean };
 export type RawDeliveryRow = { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null };
 /** Entrega efectiva al cliente registrada (`production_pedido_client_deliveries`, no anulada). */
-export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null };
+export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null; origin?: string };
+/** Regularización de producción terminada vigente (`production_pedido_production_adjustments`). */
+export type RawProductionAdjustmentRow = { id: string; pedidoId: string; quantity: number };
 export type RawEventRow = { workItemId: string; type: string; at: string };
 export type ConfirmationInfo = { at: string; by: string };
 
@@ -277,16 +279,17 @@ export function toWorkFact(
  * (`buildOverview`) y GENUS OS (`resolvePedidoEstados`): ASIGNAR NO ES ENTREGAR y el estado persistido adelantado se ignora; solo
  * «ENTREGADO» (entrega efectiva registrada por Producción) y «EN ELABORACIÓN» (pedido enviado a Elaboración) cuentan como declaración.
  */
-export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string, clientDeliveries: readonly ClientDeliveryFact[] = []) {
+export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string, clientDeliveries: readonly ClientDeliveryFact[] = [], adjustments: readonly ProductionAdjustmentFact[] = []) {
   const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
   // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
   const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
   const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
   const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
-  const produced = sumDeliveries(finalDeliveriesOf(facts));
+  const adjustQty = sumAdjustments(adjustments);
+  const produced = sumDeliveries(finalDeliveriesOf(facts)) + adjustQty;
   const clientQty = sumClientDeliveries(clientDeliveries);
   const lastClientAt = clientDeliveries.map((d) => d.at).sort().at(-1) ?? null;
-  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today, producedQty: produced, clientDeliveredQty: clientQty, lastClientDeliveryAt: lastClientAt, pedidoQ: pedidoQuantity(pedidoQ) });
+  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today, producedQty: produced, producedAdjustQty: adjustQty, clientDeliveredQty: clientQty, lastClientDeliveryAt: lastClientAt, pedidoQ: pedidoQuantity(pedidoQ) });
   if (!derived) return null;
   // «En elaboración»: con fecha programada de Elaboración manda la FECHA (hoy >= fecha) o un avance real; asignar/enviar el pedido ya no alcanza.
   // Sin fecha programada se conserva la regla anterior (el pedido enviado a Elaboración cuenta desde que se asigna).
@@ -324,6 +327,7 @@ export function buildOverview(input: {
   pedidos?: RawPedidoRow[];
   /** Entregas efectivas al cliente (vigentes), vinculadas al pedido por ID. */
   clientDeliveries?: RawClientDeliveryRow[];
+  productionAdjustments?: RawProductionAdjustmentRow[];
   confirmations: ReadonlyMap<string, ConfirmationInfo>;
   now: Date;
   calendar?: BusinessCalendarOptions;
@@ -359,7 +363,8 @@ export function buildOverview(input: {
   for (const g of groups.values()) {
     const pedidoId = g.rows.find((r) => r.productionPedidoId)?.productionPedidoId ?? null;
     const myClientDels = pedidoId ? (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId) : [];
-    const resolved = resolveProductGroup(g.rows, g.facts, today, myClientDels);
+    const myAdjusts = pedidoId ? (input.productionAdjustments ?? []).filter((c) => c.pedidoId === pedidoId) : [];
+    const resolved = resolveProductGroup(g.rows, g.facts, today, myClientDels, myAdjusts);
     if (!resolved) continue;
     const { stage, commercial, cs, estadoAt } = resolved;
     const down = g.rows.filter((r) => r.sector !== "ELABORACION");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildOverview, type RawDeliveryRow, type RawEventRow, type RawWorkRow } from "./overview";
-import { resolvePortalQuantities } from "./quantities";
+import { adjustmentHeadroom, planHistoricalDeliveries, resolvePortalQuantities } from "./quantities";
 
 const NOW = new Date("2026-10-19T15:00:00Z");
 const CLIENT = "00000000-0000-4000-8000-0000000000c1";
@@ -126,5 +126,55 @@ describe("cantidades del Portal: pedido original de Producción", () => {
     expect(resolvePortalQuantities({ pedidoQ: 100, closed: false, produced: 90, clientDelivered: 40, fallback: fb })).toMatchObject({ delivered: 40, available: 50, pending: 10 });
     expect(resolvePortalQuantities({ pedidoQ: 100, closed: false, produced: 30, clientDelivered: 40, fallback: fb })).toMatchObject({ available: 0 });
     expect(resolvePortalQuantities({ pedidoQ: undefined, closed: false, produced: 0, clientDelivered: 0, fallback: fb })).toMatchObject(fb);
+  });
+
+  // ── Regularización del 26492: cerrado ENTREGADO con finalizado 2.640 de 5.000 ────────────────────────────────────────────
+  const flow = (estado: string, clients: Array<{ id: string; quantity: number; at: string }>, adjustments: Array<{ id: string; quantity: number }> = []) => {
+    const env = row({ id: "v1", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", plannedQuantity: "2640", productionPedidoId: "P-26492", pedidoOp: "26492", pedidoQ: 5000, pedidoEstado: estado, pedidoEstadoAt: "2026-11-30T12:00:00Z" });
+    const elab = row({ id: "e1", sector: "ELABORACION", operationalStatus: "completo", plannedQuantity: "100", unit: "kg", productionPedidoId: "P-26492", pedidoOp: "26492", pedidoQ: 5000, pedidoEstado: estado });
+    const deliveries: RawDeliveryRow[] = [{ key: "line:a", workItemId: "v1", at: "2026-11-30T15:00:00Z", unit: "un.", quantity: 2640 }];
+    return buildOverview({ clientId: CLIENT, works: [elab, env], deliveries, events: [ev("e1", "SENT_TO_ENVASADO"), ev("v1", "RECEIVED_FROM_ELABORACION")], marks: [], clientDeliveries: clients.map((c) => ({ ...c, pedidoId: "P-26492" })), productionAdjustments: adjustments.map((a) => ({ ...a, pedidoId: "P-26492" })), confirmations: new Map(), now: NOW });
+  };
+  const HIST = { id: "h1", quantity: 2640, at: "2026-11-30T15:00:00Z" };
+  it("26492 flujo: cerrado ENTREGADO (finalizado 2.640) → reabrir → regularizar 2.360 → 5.000/2.640/2.360/0 LISTO → retirar 2.360 → ENTREGADO", () => {
+    const closed = flow("ENTREGADO", []);
+    expect(st(closed)).toMatchObject({ key: "ENTREGADO", requested: 5000, delivered: 2640, available: 0, pending: 0 });
+    // Reabrir: las entregas finales pasan a históricas (fecha y cantidad originales).
+    const plan = planHistoricalDeliveries([{ key: "line:a", at: "2026-11-30T15:00:00Z", quantity: 2640, unit: "un." }], 2640, 0);
+    expect(plan).toEqual([{ key: "line:a", at: "2026-11-30T15:00:00Z", quantity: 2640 }]);
+    const reopened = flow("EN_ENVASADO", [HIST]);
+    expect(st(reopened)).toMatchObject({ requested: 5000, delivered: 2640, available: 0, pending: 2360 });
+    expect(reopened.products[0]!.stage).not.toBe("ENTREGADO");
+    const reg = flow("EN_ENVASADO", [HIST], [{ id: "a1", quantity: 2360 }]);
+    expect(st(reg)).toMatchObject({ requested: 5000, delivered: 2640, available: 2360, pending: 0 });
+    expect(reg.products[0]!.stage).toBe("LISTO");
+    expect(reg.products[0]!.deliveries.map((d) => [d.quantity, d.deliveredAt])).toEqual([[2640, "2026-11-30T15:00:00Z"]]); // historial unificado: sin las 2.360 como entregadas
+    const done = flow("EN_ENVASADO", [HIST, { id: "c2", quantity: 2360, at: "2026-12-02T15:00:00Z" }], [{ id: "a1", quantity: 2360 }]);
+    expect(st(done)).toMatchObject({ delivered: 5000, available: 0, pending: 0 });
+    expect(done.products[0]!.stage).toBe("ENTREGADO");
+    expect(done.products[0]!.deliveries).toHaveLength(2);
+  });
+  it("anular la regularización devuelve lo disponible a 0 y la fabricación pendiente a 2.360", () => {
+    expect(st(flow("EN_ENVASADO", [HIST], []))).toMatchObject({ available: 0, pending: 2360 });
+  });
+  it("la regularización NO cuenta como entregada y la validación de disponible sigue sobre la fuente corregida", () => {
+    const reg = flow("EN_ENVASADO", [HIST], [{ id: "a1", quantity: 2360 }]);
+    expect(qs(reg).delivered).toBe(2640);
+    expect(qs(reg).available).toBe(2360); // retirar más de 2.360 lo rechaza registerClientDelivery (quantity > available)
+  });
+  it("planHistoricalDeliveries: idempotente por clave, nunca duplica lo ya registrado y respeta fecha/cantidad originales", () => {
+    const finals = [{ key: "k2", at: "2026-11-30T10:00:00Z", quantity: 640, unit: "un." }, { key: "k1", at: "2026-11-20T10:00:00Z", quantity: 2000, unit: "un." }];
+    expect(planHistoricalDeliveries(finals, 2640, 0).map((d) => [d.key, d.quantity])).toEqual([["k1", 2000], ["k2", 640]]);
+    expect(planHistoricalDeliveries(finals, 2640, 2000).map((d) => [d.key, d.quantity])).toEqual([["k1", 640]]);
+    expect(planHistoricalDeliveries(finals, 2640, 2640)).toEqual([]);
+  });
+  it("tope de regularización: hasta lo solicitado; sin solicitado conocido no hay tope", () => {
+    expect(adjustmentHeadroom(5000, 2640)).toBe(2360);
+    expect(adjustmentHeadroom(5000, 5000)).toBe(0);
+    expect(adjustmentHeadroom(5000, 6000)).toBe(0);
+    expect(adjustmentHeadroom(null, 10)).toBe(Number.POSITIVE_INFINITY);
+  });
+  it("cerrado con MERMA legítima (no se reabre) sigue cerrado: pendiente 0, sin disponible ficticio", () => {
+    expect(st(flow("ENTREGADO", []))).toMatchObject({ key: "ENTREGADO", pending: 0, available: 0 });
   });
 });

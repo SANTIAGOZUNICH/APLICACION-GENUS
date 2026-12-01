@@ -225,14 +225,15 @@ export async function patchProductionPedidoCellsApi(
   return { items: body.items ?? [], changedCells: body.changedCells ?? 0 };
 }
 
-export type PedidoClientDelivery = { id: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null };
+export type PedidoClientDelivery = { id: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null; origin?: "registro" | "historico"; derived?: boolean };
+export type PedidoProductionAdjustment = { id: string; quantity: number; adjustedAt: string; registeredBy: string; reason: string; voidedAt: string | null };
 export type PedidoQuantitiesView = { requested: number | null; delivered: number; available: number; pending: number | null; unit: string | null } | null;
 
-export async function fetchClientDeliveriesApi(session: OrdersClientSession, pedidoId: string): Promise<{ items: PedidoClientDelivery[]; quantities: PedidoQuantitiesView }> {
+export async function fetchClientDeliveriesApi(session: OrdersClientSession, pedidoId: string): Promise<{ items: PedidoClientDelivery[]; adjustments: PedidoProductionAdjustment[]; closed: boolean; quantities: PedidoQuantitiesView }> {
   const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { credentials: "include", headers: headers(session), cache: "no-store" });
-  const body = (await res.json()) as { items?: PedidoClientDelivery[]; quantities?: PedidoQuantitiesView; error?: string };
+  const body = (await res.json()) as { items?: PedidoClientDelivery[]; adjustments?: PedidoProductionAdjustment[]; closed?: boolean; quantities?: PedidoQuantitiesView; error?: string };
   if (!res.ok) throw new Error(publicError(body, "No se pudieron leer las entregas al cliente"));
-  return { items: body.items ?? [], quantities: body.quantities ?? null };
+  return { items: body.items ?? [], adjustments: body.adjustments ?? [], closed: body.closed === true, quantities: body.quantities ?? null };
 }
 
 export async function registerClientDeliveryApi(session: OrdersClientSession, pedidoId: string, input: { quantity: number; deliveredAt: string; note?: string; idempotencyKey: string }): Promise<void> {
@@ -246,3 +247,13 @@ export async function voidClientDeliveryApi(session: OrdersClientSession, pedido
   const body = (await res.json()) as { error?: string };
   if (!res.ok) throw new Error(publicError(body, "No se pudo anular la entrega"));
 }
+
+async function regularizeCall(session: OrdersClientSession, pedidoId: string, method: "POST" | "DELETE", payload: unknown, fallback: string): Promise<void> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/regularize`, { method, credentials: "include", headers: headers(session), body: JSON.stringify(payload) });
+  const body = (await res.json()) as { error?: string };
+  if (!res.ok) throw new Error(publicError(body, fallback));
+}
+export const reopenPedidoApi = (session: OrdersClientSession, pedidoId: string, reason: string) => regularizeCall(session, pedidoId, "POST", { action: "reopen", reason }, "No se pudo reabrir el pedido");
+export const registerProductionAdjustmentApi = (session: OrdersClientSession, pedidoId: string, input: { quantity: number; reason: string; adjustedAt?: string; allowOverRequested?: boolean; idempotencyKey: string }) =>
+  regularizeCall(session, pedidoId, "POST", { action: "adjust", ...input }, "No se pudo regularizar la producción");
+export const voidProductionAdjustmentApi = (session: OrdersClientSession, pedidoId: string, adjustmentId: string, reason: string) => regularizeCall(session, pedidoId, "DELETE", { adjustmentId, reason }, "No se pudo anular la regularización");

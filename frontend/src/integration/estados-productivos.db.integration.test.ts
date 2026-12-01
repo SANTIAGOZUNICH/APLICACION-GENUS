@@ -579,4 +579,76 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
     }
     expect(compared).toBeGreaterThan(5);
   });
+
+  // ───────────────────────── Reabrir pedido cerrado por error + regularizar unidades (26492) ─────────────────────────
+  it("26492 · cerrado ENTREGADO con finalizado 2.640 de 5.000 → reabrir (idempotente/concurrente) → regularizar +2.360 → LISTO 5.000/2.640/2.360/0 → retirar 2.360 → ENTREGADO; sin avisos retroactivos", async () => {
+    const cl = await import("@/lib/production-pedidos/client-deliveries");
+    const c = await mkChain("REG", { qty: "5000" });
+    const env = await assign(c, "ENVASADO_MASIVO", "2640");
+    await sendToEnvasado(c, "2640");
+    await q("update work_items set finished_qty = '2640' where id = $1::uuid", [env]);
+    await deliverEnv(env, null); // finalizado productivo 2.640 (todo lo que registró el sistema)
+    await settle();
+    // Cierre incorrecto como ENTREGADO por Producción.
+    await pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: NAME_A, producto: c.product, q: 5000, estado: "ENTREGADO" } as never);
+    await settle();
+    expect((await product(c.product)).quantities).toMatchObject({ requested: 5000, delivered: 2640, available: 0, pending: 0 });
+    const finalQty = Number((await q("select coalesce(sum(quantity),0)::float8 as s from work_item_delivery_lines where work_item_id = $1::uuid and status = 'ACTIVA'", [env]))[0]!.s);
+    expect(finalQty).toBe(2640);
+    const typesBefore = await types(c.op);
+    const counts = async () => (await q("select (select count(*) from portal_push_outbox)::int as outbox, (select count(*) from portal_notifications)::int as portal_n, (select count(*) from os_notifications)::int as os_n")) [0]!;
+    const before = await counts();
+    const stock = async () => (await q("select count(*)::int as n, coalesce(sum(stock_qty),0)::float8 as s from inv_mp_stock").catch(() => [{ n: 0, s: 0 }]))[0];
+    const stockBefore = await stock();
+    // El historial YA muestra lo que reconoce (sin «no hay entregas»): derivado, solo lectura.
+    const pre = await cl.listClientDeliveries(produccion as never, c.pedidoId);
+    expect(pre.closed).toBe(true);
+    expect(pre.items.map((i) => [i.quantity, i.derived])).toEqual([[2640, true]]);
+    // Permisos y motivo obligatorio.
+    await expect(cl.reopenPedido(elab as never, { pedidoId: c.pedidoId, reason: "x" })).rejects.toThrow();
+    await expect(cl.reopenPedido(produccion as never, { pedidoId: c.pedidoId, reason: " " })).rejects.toThrow(/motivo/i);
+    // Reabrir dos veces en paralelo: una sola reapertura, una sola entrega histórica.
+    const [r1, r2] = await Promise.all([cl.reopenPedido(produccion as never, { pedidoId: c.pedidoId, reason: "Cerrado por error" }), cl.reopenPedido(direccion as never, { pedidoId: c.pedidoId, reason: "Cerrado por error" })]);
+    expect([r1.reopened, r2.reopened].filter(Boolean)).toHaveLength(1);
+    expect((await cl.reopenPedido(produccion as never, { pedidoId: c.pedidoId, reason: "otra vez" })).reopened).toBe(false);
+    const hist = await q("select quantity::float8 as quantity, origin, source_key, delivered_at from production_pedido_client_deliveries where production_pedido_id = $1::uuid and voided_at is null", [c.pedidoId]);
+    expect(hist).toHaveLength(1);
+    expect(hist[0]).toMatchObject({ quantity: 2640, origin: "historico" });
+    expect(await estado(c.pedidoId)).not.toBe("ENTREGADO");
+    expect((await product(c.product)).quantities).toMatchObject({ requested: 5000, delivered: 2640, available: 0, pending: 2360 });
+    // La validación de disponible sigue: no se puede entregar lo no fabricado.
+    await expect(cl.registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity: 100, deliveredAt: new Date().toISOString() })).rejects.toThrow(/disponible/i);
+    // Regularización: tope, motivo, idempotencia y anulación.
+    await expect(cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 2361, reason: "x" })).rejects.toThrow(/supera/i);
+    await expect(cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 10, reason: "" })).rejects.toThrow(/motivo/i);
+    const k = `adj-${RUN}`;
+    const a1 = await cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, reason: "Fabricadas listas para retirar", idempotencyKey: k });
+    expect((await cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, reason: "Fabricadas listas para retirar", idempotencyKey: k })).duplicate).toBe(true);
+    expect(await estado(c.pedidoId)).not.toBe("ENTREGADO");
+    let p = await product(c.product);
+    expect(p).toMatchObject({ stage: "LISTO", commercial: { id: 5 }, quantities: { requested: 5000, delivered: 2640, available: 2360, pending: 0 } });
+    expect(p.deliveries.map((d) => d.quantity)).toEqual([2640]); // historial unificado (histórica), sin las 2.360 como entregadas
+    expect((await cl.listClientDeliveries(produccion as never, c.pedidoId)).items.map((i) => [i.quantity, i.origin])).toEqual([[2640, "historico"]]);
+    expect(String((await pedidos.list(produccion as never, { op: c.op })).items.find((i) => i.id === c.pedidoId)!.estado)).toBe("LISTO_PARA_ENTREGAR"); // GENUS OS = Portal
+    // Anular la regularización vuelve a 0 disponible / 2.360 pendientes; re-regularizar.
+    await cl.voidProductionAdjustment(produccion as never, a1.record.id, "Error de carga");
+    expect((await product(c.product)).quantities).toMatchObject({ available: 0, pending: 2360 });
+    await cl.registerProductionAdjustment(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, reason: "Fabricadas listas para retirar" });
+    // El cliente retira 2.360 (más de lo disponible se rechaza) → ENTREGADO.
+    await expect(cl.registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity: 2361, deliveredAt: new Date().toISOString() })).rejects.toThrow(/disponible/i);
+    await cl.registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity: 2360, deliveredAt: new Date().toISOString() });
+    p = await product(c.product);
+    expect(p).toMatchObject({ stage: "ENTREGADO", commercial: { id: 6 }, quantities: { delivered: 5000, available: 0, pending: 0 } });
+    expect(p.deliveries.map((d) => d.quantity).sort((x, y) => (x ?? 0) - (y ?? 0))).toEqual([2360, 2640]);
+    // Auditoría, sin tocar stock/cantidades/fechas, sin avisos retroactivos por reabrir/regularizar.
+    const ev = (await q("select event from production_pedido_status_events where pedido_id = $1::uuid and event in ('PEDIDO_REABIERTO','PRODUCCION_REGULARIZADA','REGULARIZACION_ANULADA') order by created_at", [c.pedidoId])).map((r) => r.event);
+    expect(ev).toEqual(["PEDIDO_REABIERTO", "PRODUCCION_REGULARIZADA", "REGULARIZACION_ANULADA", "PRODUCCION_REGULARIZADA"]);
+    expect(Number((await q("select q::float8 as q from production_pedidos where id = $1::uuid", [c.pedidoId]))[0]!.q)).toBe(5000);
+    expect(await stock()).toEqual(stockBefore);
+    expect(Number((await q("select coalesce(sum(quantity),0)::float8 as s from work_item_delivery_lines where work_item_id = $1::uuid and status = 'ACTIVA'", [env]))[0]!.s)).toBe(finalQty);
+    await settle();
+    const newTypes = (await types(c.op)).filter((t) => !typesBefore.includes(t));
+    expect(newTypes).toEqual([]); // ya estaba notificado «entregado»: no baja ni se reenvía; «listo» no es retroactivo
+    void before; void counts;
+  }, 180_000);
 });

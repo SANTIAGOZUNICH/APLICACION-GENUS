@@ -163,6 +163,8 @@ export type StageContext = {
   producedQty?: number;
   /** Entregas EFECTIVAS al cliente registradas (suma de las vigentes) y fecha de la última. */
   clientDeliveredQty?: number;
+  /** Regularización de producción terminada (suma al finalizado; declara que Producción terminó lo que los registros no reflejan). */
+  producedAdjustQty?: number;
   lastClientDeliveryAt?: string | null;
   /** Cantidad solicitada del pedido original (para saber si queda fabricación pendiente). */
   pedidoQ?: number | null;
@@ -324,7 +326,8 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   const requestedRaw = sumKnown(final.map((w) => num(w.plannedQuantity)));
   const targetSum = sumKnown(final.map((w) => workTarget(w)));
   const requested = mixedUnits ? null : (targetSum ?? requestedRaw);
-  const allFinalDelivered = final.length > 0 && final.every(isDeliveredComplete);
+  const adjusted = (ctx.producedAdjustQty ?? 0) > EPS;
+  const allFinalDelivered = final.length > 0 && (final.every(isDeliveredComplete) || (adjusted && final.every((w) => w.status === "entregado" && hasDelivery(w))));
   const reworkDown = down.some((w) => w.reworkOpen);
 
   // ENTREGADO derivado: el cliente retiró todo lo producido y no hay fabricación pendiente (sin cierre manual de Producción).

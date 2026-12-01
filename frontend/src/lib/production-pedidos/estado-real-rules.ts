@@ -8,7 +8,7 @@
  */
 import type { ProductionPedidoStatus } from "./types";
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
-import { codificadoChildren, resolveProductGroup, toWorkFact, type RawClientDeliveryRow, type RawDeliveryRow, type RawEventRow, type RawWorkRow } from "@/lib/portal/overview";
+import { codificadoChildren, resolveProductGroup, toWorkFact, type RawClientDeliveryRow, type RawDeliveryRow, type RawEventRow, type RawProductionAdjustmentRow, type RawWorkRow } from "@/lib/portal/overview";
 
 const BY_INTERNAL: Record<string, ProductionPedidoStatus> = {
   ELABORACION: "EN_ELABORACION",
@@ -22,7 +22,7 @@ const BY_INTERNAL: Record<string, ProductionPedidoStatus> = {
  * Estado real por pedido (id → estado) a partir de los trabajos vivos y su evidencia. Un pedido SIN trabajos vivos no aparece en el
  * resultado (no hay evidencia que contradiga lo que Producción cargó: se conserva su estado guardado).
  */
-export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[] }, now: Date = new Date()): Map<string, ProductionPedidoStatus> {
+export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[]; productionAdjustments?: readonly RawProductionAdjustmentRow[] }, now: Date = new Date()): Map<string, ProductionPedidoStatus> {
   const children = codificadoChildren(input.works);
   const del = new Map<string, RawDeliveryRow[]>();
   for (const d of input.deliveries) del.set(d.workItemId, [...(del.get(d.workItemId) ?? []), d]);
@@ -34,7 +34,7 @@ export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRo
   const out = new Map<string, ProductionPedidoStatus>();
   for (const [pedidoId, rows] of groups) {
     const facts = rows.map((w) => toWorkFact(w, { events: ev.get(w.id), deliveries: del.get(w.id), hasCodificadoChild: children.has(w.id) }));
-    const r = resolveProductGroup(rows, facts, today, (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId));
+    const r = resolveProductGroup(rows, facts, today, (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId), (input.productionAdjustments ?? []).filter((c) => c.pedidoId === pedidoId));
     if (!r) continue;
     // Recibido / programado (todavía nadie arrancó ni Producción lo envió a Elaboración): sigue INGRESO.
     out.set(pedidoId, r.cs.id <= 2 ? "INGRESO" : (BY_INTERNAL[r.stage.internalStage] ?? "EN_ELABORACION"));
@@ -43,13 +43,13 @@ export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRo
 }
 
 /** Cantidades vigentes (solicitado/entregado/disponible/pendiente) de UN pedido: mismo cálculo que el Portal. null sin trabajos vivos. */
-export function pedidoQuantitiesFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[] }, pedidoId: string, now: Date = new Date()) {
+export function pedidoQuantitiesFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[]; productionAdjustments?: readonly RawProductionAdjustmentRow[] }, pedidoId: string, now: Date = new Date()) {
   const rows = input.works.filter((w) => w.productionPedidoId === pedidoId);
   if (!rows.length) return null;
   const children = codificadoChildren(input.works);
   const facts = rows.map((w) =>
     toWorkFact(w, { events: input.events.filter((e) => e.workItemId === w.id), deliveries: input.deliveries.filter((d) => d.workItemId === w.id), hasCodificadoChild: children.has(w.id) })
   );
-  const r = resolveProductGroup(rows, facts, buenosAiresToday(now), (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId));
+  const r = resolveProductGroup(rows, facts, buenosAiresToday(now), (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId), (input.productionAdjustments ?? []).filter((c) => c.pedidoId === pedidoId));
   return r ? r.stage.quantities : null;
 }
