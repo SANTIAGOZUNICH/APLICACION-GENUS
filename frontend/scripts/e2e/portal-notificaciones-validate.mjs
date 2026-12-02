@@ -249,6 +249,7 @@ try {
   // ───────── 5. Entrega PARCIAL y TOTAL AL CLIENTE (Producción, endpoint real de entregas al cliente, #284) ─────────
   const clientDeliver = (qty, key) => produccion.post(`/api/v1/production-pedidos/${ped.item.id}/client-deliveries`, { data: { quantity: qty, deliveredAt: new Date().toISOString(), idempotencyKey: `e2e-nt-cd-${RUN}-${key}` } });
   await must(await clientDeliver(150, "1"), "entrega parcial al cliente");
+  await portal.getByTestId("history").evaluate((e) => { e.open = true; });
   await portal.getByTestId("delivery-row").first().waitFor({ timeout: 30_000 }); // el portal abierto lo muestra solo (sondeo de 5 s)
   await sleep(1500);
   check("5a Entrega PARCIAL al cliente: el portal sigue «Listo para entregar», con la entrega en el historial, y NO hay push de «entregado»", (await apiStatus()) === "Listo para entregar" && received.filter((r) => r.message).length === 4 && (await portal.getByTestId("delivery-row").count()) === 1, `estado=${await apiStatus()} pushes=${received.filter((r) => r.message).length}`);
@@ -256,7 +257,7 @@ try {
   await step("5b Entrega TOTAL al cliente", { portal: "Entregado", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO,ENTREGADO", dbPedido: "LISTO_PARA_ENTREGAR", /* ENTREGADO se DERIVA de las entregas al cliente; lo persistido no se reescribe (Bloque E, opcional) */ push: { title: "¡Tu pedido fue entregado!", body: "Gracias por confiar en Laboratorio Genus." }, pushCount: 5 });
   await portal.getByTestId("tab-entregados").dispatchEvent("click");
   await portal.getByTestId("delivered-section").waitFor({ timeout: 15_000 });
-  check("el pedido entregado queda en la sección «Entregados» con su fecha", /Entregado el \d{2}\/\d{2}\/\d{4}/.test(await portal.getByTestId("delivered-section").innerText()));
+  check("el pedido entregado queda en la sección «Entregados» con su fecha", /Entregado \d{2}\/\d{2}\/\d{4}/.test(await portal.getByTestId("delivered-section").innerText()));
   await portal.screenshot({ path: `${OUT}/01-portal-entregado.png`, fullPage: true });
 
   // ───────── 6. Vía del ESTADO DEL PEDIDO (edición de Producción): Listo y Entregado ─────────

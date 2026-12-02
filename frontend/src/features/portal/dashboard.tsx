@@ -213,8 +213,8 @@ function DeliveryRow({ d, onConfirm }: { d: PortalDeliveryView; onConfirm: (id: 
     <li className="gp-row" data-testid="delivery-row">
       <div>
         <b>{d.product}</b>
-        <div className="gp-meta">{d.orderRef ? `Pedido ${d.orderRef} · ` : ""}{fmtQty(d.quantity, d.unit)} · entregado el {fmtDate(d.deliveredAt)}</div>
-        {d.confirmation ? <div className="gp-stamp" data-testid="delivery-confirmed">Recepción confirmada el {fmtDateTime(d.confirmation.at)}</div> : null}
+        <div className="gp-meta">{d.orderRef ? `Pedido ${d.orderRef} · ` : ""}{fmtQty(d.quantity, d.unit)} · {fmtDate(d.deliveredAt)}</div>
+        {d.confirmation ? <div className="gp-stamp" data-testid="delivery-confirmed">Recepción confirmada {fmtDateTime(d.confirmation.at)}</div> : null}
       </div>
       {d.canConfirm ? <button className="gp-btn gp-btn-primary gp-btn-sm" onClick={() => onConfirm(d.id)} data-testid="confirm-receipt">Confirmar recepción</button> : null}
     </li>
@@ -248,31 +248,24 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
         {data.demo ? <DemoBanner onReset={() => void refresh()} /> : null}
         <section className="gp-hero">
           <h1 data-testid="welcome">Hola, {data.client.name}</h1>
-          <p><span className="gp-tagline">Tu producción, en buenas manos.</span>{data.demo ? "" : ` Código de cliente ${data.client.code}`}</p>
+          <p className="gp-sync" data-testid="sync-status" data-state={syncError || offline ? "error" : lastSyncAt ? "ok" : "idle"} role="status" aria-live="polite" title={syncError ?? "Se actualiza solo"}>
+            {offline || syncError ? "Sin conexión" : lastSyncAt ? `Sincronizado ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit" })}` : ""}
+          </p>
         </section>
 
-        <p className="gp-note gp-sync" data-testid="sync-status" data-state={syncError ? "error" : lastSyncAt ? "ok" : "idle"} role="status" aria-live="polite">
-          {offline ? "Sin conexión: mostramos el último estado conocido y se actualiza solo al volver la red" : syncError ? `Sin conexión: mostramos lo último que recibimos (${syncError})` : lastSyncAt ? `Última sincronización ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })} h · se actualiza solo` : "Se actualiza solo"}
+        <OrdersPanel orders={data.orders} products={products} archivedOrderIds={data.archivedOrderIds ?? []} scope={data.client.code} canArchive={!data.demo} onChanged={() => void refresh()} />
+
+        <details className="gp-history" data-testid="history">
+          <summary>Historial de entregas{data.deliveries.length ? <span className="gp-tab-count">{data.deliveries.length}</span> : null}</summary>
+          {data.deliveries.length === 0 ? <div className="gp-empty">Sin entregas registradas.</div> : (
+            <ul className="gp-list">{data.deliveries.map((d) => <DeliveryRow key={d.id} d={d} onConfirm={setDialog} />)}</ul>
+          )}
+        </details>
+
+        <p className="gp-contact-line" data-testid="contact">
+          <a href={`mailto:${contact.email}`} data-testid="contact-email">{contact.email}</a>
+          <a href={contact.whatsappUrl} target="_blank" rel="noopener noreferrer">WhatsApp {contact.whatsappLabel}</a>
         </p>
-
-<OrdersPanel orders={data.orders} products={products} archivedOrderIds={data.archivedOrderIds ?? []} scope={data.client.code} canArchive={!data.demo} onChanged={() => void refresh()} />
-
-        <div className="gp-section gp-two">
-          <section aria-labelledby="gp-hist">
-            <h2 id="gp-hist" style={{ fontSize: 20, marginBottom: 14 }}>Historial de entregas</h2>
-            {data.deliveries.length === 0 ? <div className="gp-empty">Todavía no registramos entregas.</div> : (
-              <ul className="gp-list">{data.deliveries.map((d) => <DeliveryRow key={d.id} d={d} onConfirm={setDialog} />)}</ul>
-            )}
-          </section>
-          <section aria-labelledby="gp-contact">
-            <h2 id="gp-contact" style={{ fontSize: 20, marginBottom: 14 }}>Contacto</h2>
-            <div className="gp-card gp-contact">
-              <p style={{ margin: 0 }}>¿Querés coordinar una entrega o tenés una consulta? Escribinos:</p>
-              <a href={`mailto:${contact.email}`} data-testid="contact-email">{contact.email}</a>
-              <a href={contact.whatsappUrl} target="_blank" rel="noopener noreferrer">WhatsApp {contact.whatsappLabel}</a>
-            </div>
-          </section>
-        </div>
 
         {data.demo ? null : <div className="gp-section"><AppPanel push={push} /></div>}
         {data.demo ? null : <PushPrompt push={push} scope={data.client.code} />}

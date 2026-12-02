@@ -84,7 +84,7 @@ const pctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, 
 const pp = await pctx.newPage();
 await portalLogin(pp);
 const pcard = () => pp.getByTestId("product-card").filter({ hasText: PRODUCT });
-check("portal antes de confirmar: el producto está en Envasado (no «Listo»)", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado");
+check("portal antes de confirmar: el producto está en Envasado (no «Listo»)", (await pcard().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado");
 
 // ── GENUS OS: usuario de Envasado Masivo ──
 const ectx = await browser.newContext({ baseURL: BASE, viewport: { width: 1440, height: 900 } });
@@ -123,7 +123,7 @@ await ep.screenshot({ path: `${OUT}/03-genus-os-marcado.png` });
 // ── Portal DESPUÉS de marcar: la marca NO cambia el portal (#278: solo cuenta la ENTREGA FINAL del último sector) ──
 await pp.reload();
 const listoAvisos = async () => (await q("select body from portal_notifications where kind = 'LISTO_PARA_ENTREGAR' and client_id = $1::uuid order by created_at", [client.id]));
-check("portal tras marcar 2.000: sigue «En envasado», sin «disponible desde» y sin aviso de «listo» (la marca no es una entrega)", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado" && (await pcard().getByTestId("available-since").count()) === 0 && (await listoAvisos()).length === 0);
+check("portal tras marcar 2.000: sigue «En envasado», sin «disponible desde» y sin aviso de «listo» (la marca no es una entrega)", (await pcard().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado" && (await listoAvisos()).length === 0);
 await pp.screenshot({ path: `${OUT}/04-portal-marca-no-cambia.png`, fullPage: true });
 
 // ── El sector termina el resto y confirma las 3.000 nuevas ──
@@ -137,7 +137,7 @@ await ep.getByTestId("mark-ready-dialog").getByRole("button", { name: "Confirmar
 await ep.waitForFunction(() => document.querySelectorAll('[data-testid="mark-ready-marks"] > li').length >= 3, null, { timeout: 30000 });
 check("dos marcas (2.000 + 3.000), sin duplicar", (await q("select quantity from portal_availability_marks where work_item_id = $1 order by marked_at", [workId])).map((r) => r.quantity).join() === "2000,3000");
 await pp.reload();
-check("portal con las dos marcas: sigue «En envasado» (marcar no equivale a entregar)", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado");
+check("portal con las dos marcas: sigue «En envasado» (marcar no equivale a entregar)", (await pcard().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado");
 check("marcar NO creó entregas ni líneas de entrega", (await q("select count(*)::int n from work_item_deliveries where work_item_id = $1", [workId]))[0].n === 0 && (await q("select count(*)::int n from work_item_delivery_lines where work_item_id = $1", [workId]))[0].n === 0);
 
 // ── Entrega FINAL del último sector (Envasado) por la ruta real: parcial de 2.000 ──
@@ -147,9 +147,9 @@ const cronRun = async () => (await admin.get("/api/cron/portal-sync", { headers:
 const d1 = await deliverFinal(2000);
 check("Envasado registra su entrega final parcial de 2.000 (200)", d1.ok() && (await d1.json()).complete === false, String(d1.status()));
 await pp.reload();
-const pnote = await pcard().getByTestId("partial-note").innerText();
-check("portal: entrega final parcial → disponible 2.000 · pendiente 3.000 de 5.000, NO «Listo» todavía", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado" && /disponible para retirar 2\.000/.test(pnote) && /pendiente de fabricación 3\.000/.test(pnote) && /5\.000/.test(pnote), pnote);
-check("portal: fecha y hora de disponibilidad y mensaje de parte lista", (await pcard().getByTestId("available-since").count()) === 1 && (await pcard().getByTestId("stage-message").innerText()).includes("Una parte de tu pedido ya está lista"));
+const pf = pcard().getByTestId("facts"); const pnote = (await pf.innerText()).replace(/\n/g, " ");
+check("portal: entrega final parcial → disponible 2.000 · pendiente 3.000 de 5.000, NO «Listo» todavía", (await pcard().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado" && /Lista para retirar\s*2\.000/.test(pnote) && /Pendiente de fabricación\s*3\.000/.test(pnote) && /Solicitado\s*5\.000/.test(pnote), pnote);
+check("portal: cantidad parcial lista para retirar visible (2.000)", (await pcard().getByTestId("fact-available").innerText()).includes("2.000"));
 await pp.screenshot({ path: `${OUT}/05-portal-parcial.png`, fullPage: true });
 await cronRun();
 await cronRun();
@@ -213,7 +213,7 @@ for (const [name, opts] of [["tablet", { viewport: { width: 820, height: 1180 },
 const d2 = await deliverFinal(3000);
 check("Envasado registra el saldo de 3.000: entrega completa (200)", d2.ok() && (await d2.json()).complete === true, String(d2.status()));
 await pp.reload();
-check("portal: entrega final completa → «Listo para entregar» con 5.000 disponibles", (await pcard().getByTestId("stage-pill").innerText()) === "Listo para entregar" && (await pcard().getByTestId("stage-message").innerText()) === "¡Tu producto está listo! Podés coordinar la entrega con nuestro equipo." && (await pcard().getByTestId("fact-available").innerText()).includes("5.000"));
+check("portal: entrega final completa → «Listo para entregar» con 5.000 disponibles", (await pcard().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "Listo para entregar" && (await pcard().getByTestId("fact-available").innerText()).includes("5.000"));
 await pp.screenshot({ path: `${OUT}/06-portal-listo.png`, fullPage: true });
 await cronRun();
 await cronRun();

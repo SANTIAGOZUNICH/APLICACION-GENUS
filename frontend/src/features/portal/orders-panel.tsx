@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PortalOrderView, PortalProductView } from "@/lib/portal/overview";
-import { fmtDate, fmtNumber, fmtQty } from "./format";
-import { ProductCard } from "./product-card";
+import { fmtNumber, fmtQty } from "./format";
+import { LeanProductCard } from "./product-card";
 import {
   DEFAULT_PREFS, EMPTY_FILTERS, EXPORT_HEADERS, PAGE_SIZE, STATUS_OPTIONS, buildRows, daysAgo, exportRows, filtersActive, parsePrefs, summarize, todayBA, view,
   type OrderFilters, type OrderRow, type OrderTab, type Prefs, type SortKey,
@@ -22,9 +22,9 @@ const SORT_LABEL: Record<SortKey, string> = {
   retiro: "Prioridad de retiro",
 };
 const EMPTY_TEXT: Record<OrderTab, string> = {
-  proceso: "No tenés pedidos en proceso. Cuando haya novedades, las vas a ver acá.",
-  entregados: "Todavía no tenés pedidos entregados.",
-  archivados: "No archivaste ningún pedido. Podés archivar los pedidos entregados para despejar tu lista.",
+  proceso: "No hay pedidos en proceso.",
+  entregados: "No hay pedidos entregados.",
+  archivados: "No hay pedidos archivados.",
 };
 
 function Chevron({ open }: { open: boolean }) {
@@ -44,18 +44,8 @@ export function OrderCard({ row, expanded, onToggle, onArchive, busy }: { row: O
     <article className={`gp-order${expanded ? "" : " is-min"}`} id={`pedido-${o.id}`} data-testid="order" data-status={o.status.key} data-expanded={expanded ? "1" : "0"} aria-label={o.orderRef ? `Pedido ${o.orderRef}` : "Pedido"}>
       <header className="gp-order-head">
         <div className="gp-order-title">
-          <h3>{o.orderRef ? `Pedido ${o.orderRef}` : "Pedido sin número asignado"}</h3>
-          {expanded ? (
-            <>
-              <div className="gp-meta" data-testid="order-progress">{o.progress.total > 1 || o.partial ? o.progressText : `${row.products.length} ${row.products.length === 1 ? "producto" : "productos"}`}</div>
-              {o.deliveredAt ? <div className="gp-meta" data-testid="order-delivered-at">Entregado el {fmtDate(o.deliveredAt)}</div> : null}
-            </>
-          ) : (
-            <div className="gp-meta gp-min-line" data-testid="order-min-summary">
-              <span className="gp-min-prod">{names.join(" · ") || "Sin productos"}</span>
-              {row.available > 0 ? <span className="gp-min-ready" data-testid="order-min-ready">Listo para retirar: {availText(row)}</span> : null}
-            </div>
-          )}
+          <h3>{o.orderRef ? `Pedido ${o.orderRef}` : "Pedido sin número"}</h3>
+          {expanded ? null : <div className="gp-min-prod" data-testid="order-min-summary">{names.join(" · ") || "Sin productos"}</div>}
         </div>
         <div className="gp-order-right">
           <span className={`gp-pill s-${o.status.key}`} data-testid="order-status">{o.status.label}</span>
@@ -66,8 +56,7 @@ export function OrderCard({ row, expanded, onToggle, onArchive, busy }: { row: O
       </header>
       <div className={`gp-fold-body${expanded ? " is-open" : ""}`} id={bodyId} inert={!expanded}>
         <div className="gp-fold-in">
-          <p className="gp-message" data-testid="order-message">{o.message}</p>
-          <div className="gp-grid">{row.products.map((p: PortalProductView) => <ProductCard key={p.id} product={p} detailHref={`/entregas/producto/${p.id}`} />)}</div>
+          <div className="gp-grid">{row.products.map((p: PortalProductView) => <LeanProductCard key={p.id} product={p} detailHref={`/entregas/producto/${p.id}`} hidePill={row.products.length === 1} />)}</div>
           {onArchive ? (
             <div className="gp-order-actions">
               {row.tab === "archivados" ? (
@@ -194,8 +183,7 @@ export function OrdersPanel({ orders, products, archivedOrderIds, scope, canArch
         <div className="gp-tile"><b data-testid="sum-delivered">{sum.delivered}</b><span>Pedidos entregados</span></div>
       </section>
 
-      <section className="gp-section" aria-labelledby="gp-prod">
-        <h2 id="gp-prod">Tus pedidos</h2>
+      <section className="gp-section" aria-label="Tus pedidos">
         <div className="gp-tabs" role="tablist" aria-label="Estado de los pedidos">
           {TABS.map((t) => (
             <button key={t.id} role="tab" type="button" id={`gp-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="gp-tabpanel" className={`gp-tab${tab === t.id ? " is-on" : ""}`} onClick={() => setTab(t.id)} data-testid={`tab-${t.id}`}>
@@ -244,7 +232,7 @@ export function OrdersPanel({ orders, products, archivedOrderIds, scope, canArch
         </div>
 
         <div className="gp-viewbar">
-          <span className="gp-note" data-testid="results-count">{active ? `${list.length} de ${tabTotal(rows, tab)} pedidos` : `${list.length} ${list.length === 1 ? "pedido" : "pedidos"}`}</span>
+          <span className="gp-note" data-testid="results-count">{active ? `${list.length} de ${tabTotal(rows, tab)}` : ""}</span>
           <div className="gp-viewbar-btns" role="group" aria-label="Acciones de la lista">
             <button type="button" className="gp-act" onClick={() => setAll("collapsed")} data-testid="collapse-all" disabled={list.length === 0}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 11 5-5 5 5M7 18l5-5 5 5" /></svg>
@@ -265,9 +253,9 @@ export function OrdersPanel({ orders, products, archivedOrderIds, scope, canArch
 
         <div id="gp-tabpanel" role="tabpanel" aria-labelledby={`gp-tab-${tab}`} data-testid={tab === "entregados" ? "delivered-section" : `panel-${tab}`}>
           {total === 0 ? (
-            <div className="gp-empty" data-testid="no-products">Por ahora no tenés producciones en curso. Cuando haya novedades, las vas a ver acá.</div>
+            <div className="gp-empty" data-testid="no-products">Todavía no hay pedidos.</div>
           ) : list.length === 0 ? (
-            <div className="gp-empty" data-testid="empty-tab">{active ? "Ningún pedido coincide con los filtros." : EMPTY_TEXT[tab]}</div>
+            <div className="gp-empty" data-testid="empty-tab">{active ? "Sin resultados." : EMPTY_TEXT[tab]}</div>
           ) : (
             <div className="gp-orders">
               {shown.map((r) => <OrderCard key={r.order.id} row={r} expanded={isOpen(r.order.id)} onToggle={() => setOverrides((o) => ({ ...o, [r.order.id]: !isOpen(r.order.id) }))} onArchive={canArchive ? (a) => void archive(r.order.id, a) : undefined} busy={busyId === r.order.id} />)}

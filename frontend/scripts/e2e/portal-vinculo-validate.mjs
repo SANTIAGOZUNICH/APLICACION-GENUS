@@ -167,8 +167,8 @@ try {
   const card = portal.getByTestId("product-card").filter({ hasText: "SHAMPOO GENUS TEST" });
   await card.waitFor({ timeout: 60_000 });
   check("el pedido aparece SOLO en el portal abierto (auto-sync), sin recargar ni cerrar sesión", (await portal.evaluate(() => window.__marker)) === "vivo" && (await portal.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);
-  const txt = await card.innerText();
-  check("el cliente ve producto, OP, cantidad, fecha y estado «Pedido recibido»", txt.includes("SHAMPOO GENUS TEST") && txt.includes(`Pedido ${OP1}`) && /solicitado\s*250/i.test(txt.replace(/\n/g, " ")) && txt.includes(`Fecha del pedido: ${dmy(ped1.fecha)}`) && (await card.getByTestId("stage-pill").innerText()) === "Pedido recibido", txt.replace(/\s+/g, " ").slice(0, 160));
+  const txt = await card.locator("xpath=ancestor::*[@data-testid='order'][1]").innerText();
+  check("el cliente ve producto, OP, cantidad, fecha y estado «Pedido recibido»", txt.includes("SHAMPOO GENUS TEST") && txt.includes(`Pedido ${OP1}`) && /solicitado\s*250/i.test(txt.replace(/\n/g, " ")) && txt.includes(`Pedido ${dmy(ped1.fecha)}`) && (await card.locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "Pedido recibido", txt.replace(/\s+/g, " ").slice(0, 160));
   check("la fecha del formulario (DD/MM/AA) es la del pedido guardado", fechaForm.length > 0 && ped1.fecha === arToday(), `${fechaForm} → ${ped1.fecha}`);
   await portal.screenshot({ path: `${OUT}/03-portal-pedido-recibido.png`, fullPage: true });
   check("el cliente parecido «GENUS TEST 2» NO ve el pedido", !(await portal2.locator("body").innerText()).includes("SHAMPOO GENUS TEST") && (await portal2.getByTestId("product-card").count()) === 0);
@@ -185,7 +185,7 @@ try {
   await prod.page.waitForFunction(() => !document.querySelector("[data-testid=pedido-form-producto]"), null, { timeout: 30_000 });
   const cardCrema = portal.getByTestId("product-card").filter({ hasText: "CREMA GENUS TEST" });
   await cardCrema.waitFor({ timeout: 60_000 });
-  check("un pedido con estado manual «EN ELABORACIÓN» y sin trabajos también aparece (antes quedaba invisible)", (await cardCrema.getByTestId("stage-pill").innerText()) === "En elaboración");
+  check("un pedido con estado manual «EN ELABORACIÓN» y sin trabajos también aparece (antes quedaba invisible)", (await cardCrema.locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En elaboración");
 
   // ───────── 5. Movimientos entre sectores: el portal abierto se actualiza solo ─────────
   const production = await apiCtx(E2E_USERS.produccion);
@@ -202,7 +202,7 @@ try {
   const workId = asgJ.item?.id ?? asgJ.workItem?.id;
   if (!workId) throw new Error(`asignar: sin id de trabajo en la respuesta ${JSON.stringify(asgJ).slice(0, 200)}`);
   const t0 = Date.now();
-  await card.getByTestId("stage-pill").filter({ hasText: "En elaboración" }).waitFor({ timeout: 60_000 });
+  await card.locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").filter({ hasText: "En elaboración" }).waitFor({ timeout: 60_000 });
   const secs = (Date.now() - t0) / 1000;
   check(`al ENVIAR el pedido a Elaboración desde Producción (asignación real) el portal abierto pasa solo a «En elaboración» en ${secs.toFixed(1)} s (<10 s, sin recargar)`, secs < 10, `${secs.toFixed(1)} s`);
   const elabApi = await apiCtx(E2E_USERS.elaboracion);
@@ -211,7 +211,7 @@ try {
   if (toEnv.status() >= 300) throw new Error(`enviar a Envasado: ${toEnv.status()} ${await toEnv.text()}`);
   const destId = (await toEnv.json()).destinationWorkItem.id;
   const destDbId = String(destId).replace(/^native:/, "");
-  await card.getByTestId("stage-pill").filter({ hasText: "En envasado" }).waitFor({ timeout: 60_000 });
+  await card.locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").filter({ hasText: "En envasado" }).waitFor({ timeout: 60_000 });
   check("pasa a Envasado → «En envasado» sin recargar", true);
   sends += (await cron()).push.enviadas;
   await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [destDbId]);
@@ -221,7 +221,7 @@ try {
     const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO GENUS TEST',$2,'ENVASADO_MASIVO','250','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [destDbId, NAME]);
     await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,250,'un','FINAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),250)", [destDbId, wdF.id, `e2e-final-pv-${RUN}`]);
   }
-  await card.getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60_000 });
+  await card.locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60_000 });
   check("Envasado confirma «Listo para entregar» → el portal lo refleja sin recargar ni cerrar sesión", (await portal.evaluate(() => window.__marker)) === "vivo" && (await portal.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);
   await portal.screenshot({ path: `${OUT}/04-portal-listo.png`, fullPage: true });
   check("el cliente parecido sigue sin ver nada de «GENUS TEST»", (await portal2.getByTestId("product-card").count()) === 0);

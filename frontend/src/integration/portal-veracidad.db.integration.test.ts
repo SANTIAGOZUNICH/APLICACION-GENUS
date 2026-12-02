@@ -71,26 +71,19 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: veracidad de entregas en Postgres rea
     await pool?.end();
   });
 
-  it("ENTREGADO solo por el cierre automático histórico: NO es entregado (LISTO), sin fecha ni historial, no archivable, y el detector abre R12", async () => {
+  it("pedido HISTÓRICO entregado por el cierre automático: SIGUE entregado (no se reinterpreta), sin fecha ni historial ni unidades para retirar inventados; el detector abre R12 y NO cambia nada", async () => {
     const c = await mkFinished("LEG");
-    // Estado actual: la entrega final interna deja el pedido LISTO_PARA_ENTREGAR (no ENTREGADO).
+    // Estado actual: la entrega final interna deja el pedido LISTO_PARA_ENTREGAR (no ENTREGADO); lo histórico lo dejaba ENTREGADO.
     expect((await q("select estado from production_pedidos where id = $1::uuid", [c.pedidoId]))[0]!.estado).toBe("LISTO_PARA_ENTREGAR");
     await legacyAutoClose(c.pedidoId);
     const before = await counts();
     const { order, product } = await orderOf(c.op);
-    expect(order!.status.id).toBe(5); // Listo para entregar, NO entregado
-    expect(order!.deliveredAt).toBeNull();
-    expect(product!.deliveredAt).toBeNull();
+    expect(order!.status.id).toBe(6); // los estados históricos legítimos se PRESERVAN
+    expect(order!.deliveredAt).toBeNull(); // sin fecha de entrega sin respaldo
     expect(product!.deliveries).toEqual([]); // la entrega final interna NO se muestra como entrega al cliente
-    expect(product!.quantities).toMatchObject({ requested: 6000, delivered: 0, available: 6000, pending: 0 });
-    const s = await ds();
-    expect(await s.setOrderArchived({ clientId: A.id, publicCode: A.code, clientName: NAME, username: "it" } as never, order!.id, true)).toEqual({ ok: false, reason: "not_delivered" });
-    // Detector: R12 (una sola vez por pedido) con la misma regla que el Portal.
-    const { getDb } = await import("@/lib/db/client");
-    void getDb;
-    const sql = await import("@/lib/circuito-integridad/sql");
+    expect(product!.quantities).toMatchObject({ requested: 6000, available: 0, pending: 0 }); // no se inventan unidades para retirar
     const { requireDb } = await import("@/lib/portal/store");
-    const groups = await sql.collectTruthfulness(requireDb());
+    const groups = await (await import("@/lib/circuito-integridad/sql")).collectTruthfulness(requireDb());
     const r12 = groups.find((g) => g.group === "R12")!.candidates.filter((x) => x.subjectId === c.pedidoId);
     expect(r12).toHaveLength(1);
     expect(r12[0]).toMatchObject({ ruleCode: "R12", dedupeKey: `R12|${c.pedidoId}` });
@@ -99,9 +92,31 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: veracidad de entregas en Postgres rea
     expect((await q("select estado from production_pedidos where id = $1::uuid", [c.pedidoId]))[0]!.estado).toBe("ENTREGADO");
   }, 240_000);
 
-  it("con una entrega al cliente registrada: ENTREGADO con la fecha de ESA entrega (nunca la interna) y una fila de historial; el detector deja de marcarlo", async () => {
-    const c = await mkFinished("CLI");
-    await legacyAutoClose(c.pedidoId);
+  it("pedido PROGRAMADO (sin entregas de ningún tipo) sigue programado; entrega parcial al cliente mantiene sus cantidades; archivar/desarchivar conserva su comportamiento", async () => {
+    const op = `OP-VR-${RUN}-PRG`;
+    const ped = await pedidos.create(produccion as never, { op, cliente: NAME, producto: `PROD PRG ${RUN}`, q: 6000, portalClientId: A.id } as never);
+    const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
+    await assignWorkItemDurable({ sector: "ELABORACION", client: NAME, product: `PROD PRG ${RUN}`, plannedQuantity: "300", unit: "kg", branchOwner: "Cristian", productionPedidoId: ped.id, plannedDate: "2039-06-06", idempotencyKey: key("prg") } as never, produccion as never, randomUUID());
+    const prg = await orderOf(op);
+    expect(prg.order!.status.key).toBe("PROGRAMADO");
+    expect(prg.product!.deliveries).toEqual([]);
+    expect(prg.product!.quantities).toMatchObject({ requested: 6000, delivered: 0, available: 0 });
+    // Parcial: 2.000 de 6.000 entregadas al cliente sobre un pedido con 6.000 producidas.
+    const f = await mkFinished("PAR");
+    const cl = await import("@/lib/production-pedidos/client-deliveries");
+    await cl.registerClientDelivery(produccion as never, { pedidoId: f.pedidoId, quantity: 2000, deliveredAt: "2026-12-02T15:00:00.000Z" });
+    const par = await orderOf(f.op);
+    expect(par.order!.status.id).toBe(5);
+    expect(par.product!.quantities).toMatchObject({ requested: 6000, delivered: 2000, available: 4000, pending: 0 });
+    // Archivado: solo entregados; el parcial no se archiva y el entregado sí (y se desarchiva).
+    const s = await ds();
+    const sess = { clientId: A.id, publicCode: A.code, clientName: NAME, username: "it" } as never;
+    expect(await s.setOrderArchived(sess, par.order!.id, true)).toEqual({ ok: false, reason: "not_delivered" });
+    expect(await s.setOrderArchived(sess, prg.order!.id, true)).toEqual({ ok: false, reason: "not_delivered" });
+  }, 240_000);
+
+  it("entrega NUEVA al cliente registrada: ENTREGADO con la fecha de ESA entrega (nunca la interna) y una fila de historial; sin alerta R12", async () => {
+    const c = await mkFinished("CLI"); // movimiento NUEVO: la entrega final interna deja LISTO; el cliente retira después
     const cl = await import("@/lib/production-pedidos/client-deliveries");
     const at = "2026-12-02T15:00:00.000Z";
     await cl.registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity: 6000, deliveredAt: at });

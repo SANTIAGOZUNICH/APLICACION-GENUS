@@ -55,13 +55,10 @@ export function AppPanel({ push }: { push: PushController }) {
   const devices = cfg?.devices ?? 0;
 
   return (
-    <section className="gp-card gp-app-panel" aria-labelledby="gp-app" data-testid="app-panel">
-      <h2 id="gp-app" style={{ fontSize: 18, marginBottom: 6 }}>Portal en tu celular</h2>
-      <p className="gp-meta" style={{ marginTop: 0 }}>Instalalo como app y activá los avisos para enterarte al instante de cada avance de tu pedido.</p>
-
+    <section className="gp-app-panel" aria-label="App y notificaciones" data-testid="app-panel">
       <div className="gp-app-actions">
         {standalone ? (
-          <span className="gp-note" data-testid="installed-note">App instalada en este dispositivo.</span>
+          <span className="gp-note" data-testid="installed-note">App instalada</span>
         ) : installEvent ? (
           <button type="button" className="gp-btn gp-btn-primary gp-btn-sm" onClick={() => void install()} data-testid="install-btn">Instalar app</button>
         ) : null}
@@ -74,7 +71,6 @@ export function AppPanel({ push }: { push: PushController }) {
       {(showHelp || state === "instalacion") && !standalone ? <InstallInstructions platform={platform} /> : null}
 
       <div className="gp-push" data-testid="push-box">
-        <b>Notificaciones de pedidos</b>
         <p className="gp-note" data-testid="push-state" data-state={state} role="status">
           {PUSH_STATE_LABEL[state]}
           {state === "activadas" && devices > 0 ? ` · ${devices} ${devices === 1 ? "dispositivo" : "dispositivos"} en tu cuenta` : ""}

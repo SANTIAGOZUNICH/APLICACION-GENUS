@@ -110,9 +110,8 @@ try {
     await d.getByTestId("welcome").waitFor({ timeout: 20000 });
     const card = d.getByTestId("product-card").filter({ hasText: producto });
     if ((await card.count()) === 0) return null;
-    return (await card.first().getByTestId("stage-pill").innerText()).trim();
+    return (await card.first().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()).trim();
   };
-  const cardMsg = async (producto) => (await d.getByTestId("product-card").filter({ hasText: producto }).first().getByTestId("stage-message").innerText()).trim();
 
   // ═════════════ CIRCUITO A (sin Codificado) ═════════════
   const OP_A = `OP-EP-${RUN}-A`;

@@ -109,12 +109,13 @@ describe("vista del cliente", () => {
     expect(o.deliveries).toHaveLength(0);
   });
 
-  it("«ENTREGADO» SOLO por el cierre automático histórico (sin evidencia de entrega al cliente): no es entregado; queda LISTO y sin fecha ni entregas de cliente", () => {
+  it("«ENTREGADO» histórico por cierre AUTOMÁTICO (sin entregas al cliente): sigue ENTREGADO (no se reinterpreta), SIN fecha de entrega ni historial inventados y sin unidades para retirar", () => {
     const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO", pedidoEstadoAt: "2026-12-01T10:00:00Z", closureUnconfirmed: true });
     const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-12-01T10:00:00Z", quantity: 5000, unit: "un." };
     const o = build([v], { deliveries: [del] });
-    expect(o.products[0]).toMatchObject({ stage: "LISTO", deliveredAt: null, commercial: { id: 5 } });
-    expect(o.orders[0]!.status.id).toBe(5);
+    expect(o.products[0]).toMatchObject({ stage: "ENTREGADO", deliveredAt: null, commercial: { id: 6 } });
+    expect(o.products[0]!.quantities.available).toBe(0);
+    expect(o.orders[0]!.status.id).toBe(6);
     expect(o.deliveries).toHaveLength(0);
   });
 

@@ -73,13 +73,15 @@ check("indicación discreta «Modo demostración»", (await demoPage.getByTestId
 const cards = demoPage.getByTestId("product-card");
 check("seis productos ficticios: 4 en proceso y 2 entregados (pestañas)", (await cards.count()) === 4 && (await demoPage.getByTestId("count-proceso").innerText()) === "4" && (await demoPage.getByTestId("count-entregados").innerText()) === "2");
 const card = (name) => cards.filter({ hasText: name });
-check("crema facial en elaboración con 8 días hábiles restantes", (await card("Crema facial").getByTestId("stage-pill").innerText()) === "En elaboración" && /\b8 días hábiles/.test(await card("Crema facial").getByTestId("eta").innerText()));
-check("shampoo en envasado con 3 días hábiles restantes", (await card("Shampoo").getByTestId("stage-pill").innerText()) === "En envasado" && /\b3 días hábiles/.test(await card("Shampoo").getByTestId("eta").innerText()));
-check("sérum listo para entregar", (await card("Sérum").getByTestId("stage-pill").innerText()) === "Listo para entregar");
-const parcialNote = await card("Acondicionador").getByTestId("partial-note").innerText();
-check("entrega parcial del último sector: solicitado 5.000 · disponible para retirar 2.000 · pendiente de fabricación 3.000 (nada entregado al cliente todavía)", ["5.000", "2.000", "3.000"].every((n) => parcialNote.includes(n)) && /disponible para retirar 2\.000/.test(parcialNote) && /pendiente de fabricación 3\.000/.test(parcialNote) && /entregado 0/.test(parcialNote), parcialNote);
-check("la tarjeta muestra los cuatro datos y desde cuándo está disponible", (await card("Acondicionador").getByTestId("fact-available").innerText()).includes("2.000") && (await card("Acondicionador").getByTestId("fact-pending").innerText()).includes("3.000") && (await card("Acondicionador").getByTestId("available-since").count()) === 1);
-check("el pedido con solo una parte lista NO figura como «Listo para entregar»", (await card("Acondicionador").getByTestId("stage-pill").innerText()) === "En envasado");
+check("crema facial en elaboración con fecha estimada", (await card("Crema facial").locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En elaboración" && /Estimado/.test(await card("Crema facial").getByTestId("dates").innerText()));
+check("shampoo en envasado con fecha estimada", (await card("Shampoo").locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado" && /Estimado/.test(await card("Shampoo").getByTestId("dates").innerText()));
+check("sérum listo para entregar", (await card("Sérum").locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "Listo para entregar");
+const openHist = async (pg) => { if (!(await pg.getByTestId("history").evaluate((e) => e.open))) await pg.locator('[data-testid="history"] > summary').click(); };
+await openHist(demoPage);
+const parcialNote = (await card("Acondicionador").getByTestId("facts").innerText()).replace(/\n/g, " ");
+check("entrega parcial del último sector: solicitado 5.000 · disponible para retirar 2.000 · pendiente de fabricación 3.000 (nada entregado al cliente todavía)", ["5.000", "2.000", "3.000"].every((n) => parcialNote.includes(n)) && /Lista para retirar\s*2\.000/.test(parcialNote) && /Pendiente de fabricación\s*3\.000/.test(parcialNote) && /Entregado\s*0/.test(parcialNote), parcialNote);
+check("la tarjeta muestra los cuatro datos", (await card("Acondicionador").getByTestId("fact-available").innerText()).includes("2.000") && (await card("Acondicionador").getByTestId("fact-pending").innerText()).includes("3.000"));
+check("el pedido con solo una parte lista NO figura como «Listo para entregar»", (await card("Acondicionador").locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()) === "En envasado");
 check("entregado con recepción pendiente y entregado con recepción confirmada", (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" }).getByTestId("confirm-receipt").count()) === 1 && (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Mascarilla" }).getByTestId("delivery-confirmed").count()) === 1);
 check("camión GENUS en las tarjetas en proceso, con progreso", (await demoPage.getByTestId("truck").count()) === 4 && (await demoPage.getByTestId("truck-tracker").count()) === 4);
 check("historial de entregas y notificaciones", (await demoPage.locator('[data-testid="delivery-row"]').count()) === 2 && (await demoPage.getByTestId("bell-count").innerText()) === "2", `filas=${await demoPage.locator('[data-testid="delivery-row"]').count()} campana=${await demoPage.getByTestId("bell-count").innerText().catch(() => "-")}`);
@@ -95,6 +97,7 @@ await demoPage.getByTestId("back").click();
 await demoPage.getByTestId("welcome").waitFor();
 
 // confirmación simulada
+await openHist(demoPage);
 await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" }).getByTestId("confirm-receipt").click();
 const dlg = demoPage.getByTestId("receipt-dialog");
 await dlg.waitFor();
@@ -106,6 +109,7 @@ await demoPage.getByTestId("receipt-stamp").waitFor();
 await demoPage.screenshot({ path: `${OUT}/05-demo-recepcion-constancia.png` });
 await demoPage.getByTestId("receipt-dialog").getByRole("button", { name: "Cerrar" }).click();
 await demoPage.reload();
+await openHist(demoPage);
 const row = demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" });
 check("la recepción simulada persiste al recargar y no se puede repetir", (await row.getByTestId("delivery-confirmed").count()) === 1 && (await row.getByTestId("confirm-receipt").count()) === 0);
 check("la confirmación simulada NO crea constancias ni avisos reales ni toca nada de GENUS OS", (await fingerprint()) === before);
@@ -181,6 +185,7 @@ for (const [name, opts] of [
   await p.screenshot({ path: `${OUT}/08-demo-detalle-${name}.png`, fullPage: true });
   await p.goBack();
   await p.getByTestId("demo-badge").waitFor();
+  await openHist(p);
   await p.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" }).getByTestId("confirm-receipt").tap();
   await p.getByTestId("receipt-dialog").getByRole("button", { name: "CONFIRMAR RECEPCIÓN" }).tap();
   await p.getByTestId("receipt-stamp").waitFor();
