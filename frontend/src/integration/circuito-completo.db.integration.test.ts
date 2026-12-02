@@ -97,7 +97,7 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito completo de punta a punta en Postgre
     (await import("@/lib/planning/work-item-progress-repository")).deliverWorkDurable({ workItemId: id, codigo: null, sourceSector: "ENVASADO_MASIVO", plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: qty != null, deliverQuantity: qty, idempotencyKey: k } as never, envasado as never);
   // El sector informa lo REALMENTE producido/embalado: realizadas y total embalado (si no, la entrega tomaría lo asignado como objetivo).
   const finish = (id: string, qty: number) => q("update work_items set finished_qty = $2::text, packaging_total_units = $3::numeric where id = $1::uuid", [id, String(qty), qty]);
-  const withdraw = async (c: Chain, quantity: number, k = key("cd")) => (await cdl()).registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity, deliveredAt: new Date().toISOString(), idempotencyKey: k });
+  const withdraw = async (c: Chain, quantity: number, k = key("cd"), confirmExcess = false) => (await cdl()).registerClientDelivery(produccion as never, { pedidoId: c.pedidoId, quantity, deliveredAt: new Date().toISOString(), idempotencyKey: k, confirmExcess });
   const closeAs = async (c: Chain, requested: number, extra: Record<string, unknown> = {}) =>
     pedidos.update(produccion as never, c.pedidoId, { op: c.op, cliente: c.clientName, producto: c.product, q: requested, estado: "ENTREGADO", portalClientId: c.clientId, ...extra } as never);
 
@@ -227,7 +227,9 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito completo de punta a punta en Postgre
     await settle();
     await same(c, "LISTO", { requested, available: produced, pending: 0 });
     await expect(withdraw(c, produced + 1)).rejects.toThrow(/disponible/i); // no se retira más de lo disponible
-    await withdraw(c, produced);
+    // Superar lo solicitado exige confirmar el excedente (el límite es lo terminado y disponible).
+    await expect(withdraw(c, produced)).rejects.toMatchObject({ code: "EXCESS_REQUIRES_CONFIRMATION" });
+    await withdraw(c, produced, key("cd"), true);
     await settle();
     await same(c, "ENTREGADO", { delivered: produced, available: 0, pending: 0 });
     expect(await outbox(c)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
