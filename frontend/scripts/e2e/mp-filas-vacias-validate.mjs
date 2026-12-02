@@ -203,7 +203,8 @@ try {
   await typeDraft(ip, GI, 1, "Cantidad", "40", "desktop");
   await ip.waitForTimeout(3000);
   const offN = (await ingRows(`${TAG} Offline mp`)).length;
-  const offErr = (await ip.locator(`[data-testid=${GI}-drafts-error]`).count()) + (await ip.locator(`[data-testid=${GI}-failed]`).count()); // aviso de reintento: de la fila o de la cola sin conexión
+  const offInfo = await ip.locator(`[data-testid=${GI}-drafts-info]`).innerText().catch(() => "");
+  const offErr = (await ip.locator(`[data-testid=${GI}-drafts-error]`).count()) + (await ip.locator(`[data-testid=${GI}-failed]`).count()) + (/sin guardar en el servidor.*se reintenta solo/s.test(offInfo) ? 1 : 0); // aviso de reintento: de la fila, de la cola o del texto de borradores
   check("sin conexión: no se crea y la fila queda visible con aviso de reintento", offN === 0 && offErr >= 1, JSON.stringify({ offN, offErr, info: await ip.locator(`[data-testid=${GI}-drafts-info]`).innerText().catch(() => "") }));
   await iu.ctx.setOffline(false);
   await ip.evaluate(() => window.dispatchEvent(new Event("online")));

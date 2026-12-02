@@ -69,6 +69,18 @@ export function SearchCombobox({
   const [mounted, setMounted] = useState(false);
   const portalContainer = useDesignPreviewPortalContainer();
 
+  // Temporizadores propios. El foco tras elegir (rAF) se cancela al desmontar. El commit del texto al perder el foco (150 ms) NO se cancela
+  // (si el usuario pasa a otra fila y esta se desmonta, el texto escrito se conserva), pero se protege: si dispara con el entorno ya
+  // destruido (pruebas lentas) no hace nada en vez de lanzar «document is not defined» como error no capturado.
+  const pendingRef = useRef<{ blur: number | null; raf: number | null }>({ blur: null, raf: null });
+  useEffect(() => {
+    const pending = pendingRef.current;
+    return () => {
+      if (pending.raf != null && typeof window !== "undefined") window.cancelAnimationFrame(pending.raf);
+      pending.raf = null;
+    };
+  }, []);
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -122,7 +134,12 @@ export function SearchCombobox({
     (opt: ComboboxOption) => {
       onSelectOption(opt);
       setOpen(false);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
+      const pending = pendingRef.current;
+      if (pending.raf != null) window.cancelAnimationFrame(pending.raf);
+      pending.raf = window.requestAnimationFrame(() => {
+        pending.raf = null;
+        inputRef.current?.focus();
+      });
     },
     [onSelectOption]
   );
@@ -238,7 +255,11 @@ export function SearchCombobox({
             }
           }}
           onBlur={() => {
-            window.setTimeout(() => {
+            const pending = pendingRef.current;
+            if (pending.blur != null) window.clearTimeout(pending.blur);
+            pending.blur = window.setTimeout(() => {
+              pending.blur = null;
+              if (typeof document === "undefined") return; // entorno destruido (fin de la prueba)
               if (!rootRef.current?.contains(document.activeElement)) {
                 const listEl = document.getElementById(listId);
                 if (listEl?.contains(document.activeElement)) return;
