@@ -71,7 +71,7 @@ check("se abre el portal real en otra pestaña con la sesión demo (sin código 
 check("la URL final no conserva el token (ni en la consulta ni en el fragmento)", !/[#?]/.test(new URL(demoPage.url()).search + new URL(demoPage.url()).hash) && !demoPage.url().includes("t="));
 check("indicación discreta «Modo demostración»", (await demoPage.getByTestId("demo-badge").innerText()) === "Modo demostración" && (await demoPage.getByTestId("demo-banner").count()) === 1);
 const cards = demoPage.getByTestId("product-card");
-check("seis productos ficticios", (await cards.count()) === 6);
+check("seis productos ficticios: 4 en proceso y 2 entregados (pestañas)", (await cards.count()) === 4 && (await demoPage.getByTestId("count-proceso").innerText()) === "4" && (await demoPage.getByTestId("count-entregados").innerText()) === "2");
 const card = (name) => cards.filter({ hasText: name });
 check("crema facial en elaboración con 8 días hábiles restantes", (await card("Crema facial").getByTestId("stage-pill").innerText()) === "En elaboración" && /\b8 días hábiles/.test(await card("Crema facial").getByTestId("eta").innerText()));
 check("shampoo en envasado con 3 días hábiles restantes", (await card("Shampoo").getByTestId("stage-pill").innerText()) === "En envasado" && /\b3 días hábiles/.test(await card("Shampoo").getByTestId("eta").innerText()));
@@ -81,7 +81,7 @@ check("entrega parcial del último sector: solicitado 5.000 · disponible para r
 check("la tarjeta muestra los cuatro datos y desde cuándo está disponible", (await card("Acondicionador").getByTestId("fact-available").innerText()).includes("2.000") && (await card("Acondicionador").getByTestId("fact-pending").innerText()).includes("3.000") && (await card("Acondicionador").getByTestId("available-since").count()) === 1);
 check("el pedido con solo una parte lista NO figura como «Listo para entregar»", (await card("Acondicionador").getByTestId("stage-pill").innerText()) === "En envasado");
 check("entregado con recepción pendiente y entregado con recepción confirmada", (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" }).getByTestId("confirm-receipt").count()) === 1 && (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Mascarilla" }).getByTestId("delivery-confirmed").count()) === 1);
-check("camión GENUS en las seis tarjetas, con progreso", (await demoPage.getByTestId("truck").count()) === 6 && (await demoPage.getByTestId("truck-tracker").count()) === 6);
+check("camión GENUS en las tarjetas en proceso, con progreso", (await demoPage.getByTestId("truck").count()) === 4 && (await demoPage.getByTestId("truck-tracker").count()) === 4);
 check("historial de entregas y notificaciones", (await demoPage.locator('[data-testid="delivery-row"]').count()) === 2 && (await demoPage.getByTestId("bell-count").innerText()) === "2", `filas=${await demoPage.locator('[data-testid="delivery-row"]').count()} campana=${await demoPage.getByTestId("bell-count").innerText().catch(() => "-")}`);
 check("sin desborde horizontal (escritorio)", await noOverflow(demoPage));
 await demoPage.screenshot({ path: `${OUT}/02-demo-escritorio.png`, fullPage: true });
@@ -173,7 +173,7 @@ for (const [name, opts] of [
   const p = await ctx.newPage();
   await p.goto(l.url);
   await p.getByTestId("demo-badge").waitFor({ timeout: 20000 });
-  check(`${name}: demo con seis tarjetas, camión y sin desborde`, (await p.getByTestId("product-card").count()) === 6 && (await p.getByTestId("truck").first().isVisible()) && (await noOverflow(p)));
+  check(`${name}: demo con tarjetas en proceso, camión y sin desborde`, (await p.getByTestId("product-card").count()) === 4 && (await p.getByTestId("truck").first().isVisible()) && (await noOverflow(p)));
   await p.screenshot({ path: `${OUT}/07-demo-${name}.png`, fullPage: true });
   await p.getByTestId("product-card").nth(1).getByTestId("ver-detalles").tap();
   await p.getByTestId("timeline").waitFor();

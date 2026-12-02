@@ -185,6 +185,8 @@ try {
   /** Verifica toda la cadena tras una acción REAL (sin cron: el disparo inmediato tiene que hacerlo solo). */
   async function step(label, expect) {
     const gotPush = expect.push ? await waitPush(expect.pushCount, label) : true;
+    // El pedido entregado vive en la pestaña «Entregados»: se la abre para verlo.
+    if (expect.portal === "Entregado") await portal.getByTestId("tab-entregados").dispatchEvent("click");
     await portal.getByTestId("order").filter({ hasText: `Pedido ${OP}` }).getByTestId("order-status").filter({ hasText: expect.portal }).waitFor({ timeout: 30_000 });
     check(`${label} · portal ABIERTO sin recargar muestra «${expect.portal}»`, (await portal.evaluate(() => window.__marker)) === "vivo" && (await portal.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);
     check(`${label} · API del portal = «${expect.portal}»`, (await apiStatus()) === expect.portal);
@@ -252,6 +254,7 @@ try {
   check("5a Entrega PARCIAL al cliente: el portal sigue «Listo para entregar», con la entrega en el historial, y NO hay push de «entregado»", (await apiStatus()) === "Listo para entregar" && received.filter((r) => r.message).length === 4 && (await portal.getByTestId("delivery-row").count()) === 1, `estado=${await apiStatus()} pushes=${received.filter((r) => r.message).length}`);
   await must(await clientDeliver(250, "2"), "entrega total al cliente");
   await step("5b Entrega TOTAL al cliente", { portal: "Entregado", events: "RECIBIDO,ELABORACION,ENVASADO,LISTO,ENTREGADO", dbPedido: "LISTO_PARA_ENTREGAR", /* ENTREGADO se DERIVA de las entregas al cliente; lo persistido no se reescribe (Bloque E, opcional) */ push: { title: "¡Tu pedido fue entregado!", body: "Gracias por confiar en Laboratorio Genus." }, pushCount: 5 });
+  await portal.getByTestId("tab-entregados").dispatchEvent("click");
   await portal.getByTestId("delivered-section").waitFor({ timeout: 15_000 });
   check("el pedido entregado queda en la sección «Entregados» con su fecha", /Entregado el \d{2}\/\d{2}\/\d{4}/.test(await portal.getByTestId("delivered-section").innerText()));
   await portal.screenshot({ path: `${OUT}/01-portal-entregado.png`, fullPage: true });
@@ -269,6 +272,7 @@ try {
   const n0 = received.filter((r) => r.message).length;
   await waitPush(n0 + 1);
   const ord2 = () => portal.getByTestId("order").filter({ hasText: `Pedido ${OP2}` });
+  await portal.getByTestId("tab-proceso").dispatchEvent("click");
   // Declarar «LISTO PARA ENTREGAR» a mano SIN producción real NO mueve el portal ni avisa (el estado lo deciden los hechos, #278).
   await must(await upd("LISTO PARA ENTREGAR"), "estado listo manual");
   await sleep(1500);
@@ -282,6 +286,7 @@ try {
   // Producción cierra el pedido como ENTREGADO (entrega efectiva al cliente declarada por estado).
   await must(await upd("ENTREGADO"), "estado entregado");
   await waitPush(n0 + 3);
+  await portal.getByTestId("tab-entregados").dispatchEvent("click");
   await portal.getByTestId("delivered-section").getByTestId("order").filter({ hasText: `Pedido ${OP2}` }).waitFor({ timeout: 30_000 });
   check("6 vía estado del pedido: «Listo» llega por la entrega final real y «Entregado» por el cierre de Producción; el portal abierto lo refleja y llegan los pushes", received.filter((r) => r.message).slice(-2).map((r) => r.message.title).join("|") === "¡TU PEDIDO ESTÁ LISTO! 🎉|¡Tu pedido fue entregado!");
 
