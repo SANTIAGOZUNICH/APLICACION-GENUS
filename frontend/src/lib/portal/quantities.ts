@@ -23,6 +23,8 @@ export type PortalQuantities = {
   pending: number | null;
   available: number;
   mixedUnits: boolean;
+  /** Excedente legítimo: lo producido o entregado por encima de lo solicitado (0 si no existe). Nunca resta de lo pendiente. */
+  excess?: number;
 };
 
 export const PEDIDO_UNIT = "un";
@@ -71,6 +73,7 @@ export function resolvePortalQuantities(input: {
     available: input.closed ? 0 : availableToPickUp(produced, rec),
     mixedUnits: false,
     productionGap: input.closed ? remaining(requested, delivered) : 0,
+    excess: Math.max(0, Math.max(produced, delivered) - requested),
   };
 }
 

@@ -96,7 +96,7 @@ export type RawPedidoRow = {
 export type RawMarkRow = { id: string; workItemId: string; quantity: number; at: string; /** Entregado al confirmar (base). */ deliveredBefore?: number; retracted?: boolean };
 export type RawDeliveryRow = { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null };
 /** Entrega efectiva al cliente registrada (`production_pedido_client_deliveries`, no anulada). */
-export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null; origin?: string };
+export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null; origin?: string; partialNo?: number | null; lot?: string | null };
 /** Regularización de producción terminada vigente (`production_pedido_production_adjustments`). */
 export type RawProductionAdjustmentRow = { id: string; pedidoId: string; quantity: number };
 export type RawEventRow = { workItemId: string; type: string; at: string };
@@ -112,6 +112,9 @@ export type PortalDeliveryView = {
   confirmation: ConfirmationInfo | null;
   /** Se puede confirmar la recepción: hay una entrega física final registrada y todavía no se confirmó. */
   canConfirm: boolean;
+  /** Número de parcial correlativo dentro del pedido (solo entregas al cliente registradas) y lote, si aplica. */
+  partialNo?: number | null;
+  lot?: string | null;
 };
 
 export type PortalCountdownView = {
@@ -392,14 +395,14 @@ export function buildOverview(input: {
     // muestran como «entregas» (y puede confirmar recepción) recién cuando la entrega efectiva está registrada (ENTREGADO).
     // Historial: SOLO las entregas efectivas al cliente registradas (fecha y cantidad). Nunca se reinterpreta una entrega final interna
     // (último sector → Depósito/stock) como entrega al cliente: sin evidencia no hay fila ni fecha de entrega.
-    const histRows: Array<{ key: string; at: string; quantity: number | null; unit: string | null }> = myClientDels.length
-      ? myClientDels.map((c) => ({ key: `cd:${c.id}`, at: c.at, quantity: c.quantity, unit: c.unit ?? stage.quantities.unit }))
+    const histRows: Array<{ key: string; at: string; quantity: number | null; unit: string | null; partialNo?: number | null; lot?: string | null }> = myClientDels.length
+      ? myClientDels.map((c) => ({ key: `cd:${c.id}`, at: c.at, quantity: c.quantity, unit: c.unit ?? stage.quantities.unit, partialNo: c.partialNo ?? null, lot: c.lot ?? null }))
       : []; // sin entregas al cliente registradas NO se muestra nada: las entregas finales del último sector son movimientos INTERNOS
     const dels: PortalDeliveryView[] = histRows
-      .sort((a, b) => (a.at < b.at ? 1 : -1))
+      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : (a.partialNo ?? 0) - (b.partialNo ?? 0))) // cronológico: parcial 1, 2, 3…
       .map((d) => {
         const conf = input.confirmations.get(d.key) ?? null;
-        return { id: opaque(clientId, "delivery", d.key), product: label, orderRef, deliveredAt: d.at, quantity: d.quantity, unit: d.unit, confirmation: conf, canConfirm: !conf };
+        return { id: opaque(clientId, "delivery", d.key), product: label, orderRef, deliveredAt: d.at, quantity: d.quantity, unit: d.unit, confirmation: conf, canConfirm: !conf, partialNo: d.partialNo ?? null, lot: d.lot ?? null };
       });
     deliveriesAll.push(...dels);
 
@@ -541,6 +544,8 @@ const pickDelivery = (d: PortalDeliveryView): PortalDeliveryView => ({
   unit: d.unit,
   confirmation: d.confirmation ? { at: d.confirmation.at, by: d.confirmation.by } : null,
   canConfirm: d.canConfirm === true,
+  partialNo: d.partialNo ?? null,
+  lot: d.lot ?? null,
 });
 const pickProduct = (p: PortalProductView): PortalProductView => ({
   id: p.id,
@@ -554,7 +559,7 @@ const pickProduct = (p: PortalProductView): PortalProductView => ({
   substage: p.substage,
   stageIndex: p.stageIndex,
   message: p.message,
-  quantities: { unit: p.quantities.unit, requested: p.quantities.requested, delivered: p.quantities.delivered, pending: p.quantities.pending, available: p.quantities.available, mixedUnits: p.quantities.mixedUnits },
+  quantities: { unit: p.quantities.unit, requested: p.quantities.requested, delivered: p.quantities.delivered, pending: p.quantities.pending, available: p.quantities.available, mixedUnits: p.quantities.mixedUnits, excess: p.quantities.excess ?? 0 },
   partialDelivery: p.partialDelivery,
   countdown: p.countdown
     ? { totalDays: p.countdown.totalDays, remainingDays: p.countdown.remainingDays, elapsedDays: p.countdown.elapsedDays, estimatedDate: p.countdown.estimatedDate, overdue: p.countdown.overdue, progressPct: p.countdown.progressPct, startedDate: p.countdown.startedDate }

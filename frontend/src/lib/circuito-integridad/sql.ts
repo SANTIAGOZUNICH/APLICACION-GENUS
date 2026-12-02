@@ -10,8 +10,8 @@ import { pedidoQuantitiesFromFacts, resolvePedidoEstadosFromFacts } from "@/lib/
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
 import { isoOrNull, str, type Row, type SqlExec } from "@/lib/portal/store";
 import {
-  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, evaluatePedido,
-  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
+  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, ruleR15, evaluatePedido,
+  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type OrphanWorkRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
 } from "./rules";
 import type { Candidate, RuleCode } from "./types";
 
@@ -250,7 +250,16 @@ export async function collectTruthfulness(db: SqlExec): Promise<RuleGroupResult[
   const toArr = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : String(v ?? "").replace(/^\{|\}$/g, "").split(",").filter(Boolean));
   const r14 = ruleR14(dups.map((r): DuplicatePedidoRow => ({ ids: toArr(r.ids), op: String(r.op), cliente: str(r.cliente), producto: str(r.producto), q: r.q == null ? null : Number(r.q), estados: toArr(r.estados), clientId: r.cid ? String(r.cid) : null })));
 
+  // R15: trabajos vivos sin pedido o con pedido eliminado (los envasados/codificados y elaboración: todos los sectores).
+  const orph = (await db.execute(sql`
+    select w.id::text as id, w.sector::text as sector, w.client, w.product, w.operational_status as status, w.planned_quantity, w.production_pedido_id::text as pid, (p.id is null and w.production_pedido_id is not null) as pdel
+      from work_items w left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
+     where ${LIVE} and p.id is null and w.operational_status <> 'entregado'
+     order by (w.production_pedido_id is not null) desc, w.updated_at desc limit ${ROW_LIMIT}`)).rows as Row[];
+  const r15 = ruleR15(orph.map((r): OrphanWorkRow => ({ workId: String(r.id), sector: String(r.sector), client: str(r.client), product: str(r.product), status: String(r.status), plannedQuantity: str(r.planned_quantity), pedidoId: r.pid ? String(r.pid) : null, pedidoDeleted: r.pdel === true })));
+
   return [
+    { group: "R15", codes: ["R15"], candidates: r15, scope: { all: true }, truncated: orph.length >= ROW_LIMIT },
     { group: "R12", codes: ["R12"], candidates: r12, scope: { all: true }, truncated: cands.length >= ROW_LIMIT * 5 },
     { group: "R13", codes: ["R13"], candidates: r13, scope: { all: true }, truncated: cross.length >= 5000 },
     { group: "R14", codes: ["R14"], candidates: r14, scope: { all: true }, truncated: dups.length >= ROW_LIMIT },

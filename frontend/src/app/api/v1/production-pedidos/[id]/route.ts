@@ -2,9 +2,10 @@ import { withPortalPush } from "@/lib/portal/push/push-trigger";
 import { NextResponse } from "next/server";
 import { resolveOrdersActor } from "@/lib/orders/actor";
 import { ordersErrorResponse } from "@/lib/orders/http";
-import { OrdersValidationError } from "@/lib/orders/types";
+import { isSuperadminEmail } from "@/lib/auth/superadmin";
+import { OrdersForbiddenError, OrdersValidationError } from "@/lib/orders/types";
 import { getProductionPedidosService } from "@/lib/production-pedidos/service";
-import type { ProductionPedidoUpdateInput } from "@/lib/production-pedidos/types";
+import { canAccessProductionPedidos, type ProductionPedidoUpdateInput } from "@/lib/production-pedidos/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,8 @@ async function handlePatch(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     const { id } = await ctx.params;
+    // Permiso ANTES que cualquier validación del cuerpo: un sector sin edición recibe 403, no un error de formato.
+    if (!canAccessProductionPedidos({ email: actor.email, sector: actor.sector, roleId: actor.roleId, isSuperadmin: isSuperadminEmail(actor.email) })) throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Pedidos.");
     const body = (await request.json()) as ProductionPedidoUpdateInput;
     if (!String(body.expectedVersion ?? "").trim()) throw new OrdersValidationError("Falta la versión del pedido que estás editando: recargá el pedido e intentá de nuevo.");
     const item = await getProductionPedidosService().update(

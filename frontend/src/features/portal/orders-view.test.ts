@@ -104,7 +104,7 @@ describe("exportación y preferencias", () => {
   it("una fila por producto con las cantidades reales, respetando los filtros", () => {
     const rows = buildRows(orders, products);
     const { byTab } = view(rows, { ...EMPTY_FILTERS, q: "26492" }, "fecha_desc");
-    expect(exportRows(byTab)).toEqual([["26492", "Crema Hidratante", "Listo para entregar", "En proceso", "01/10/2026", "", 5000, 2640, 2360, 0, "u."]]);
+    expect(exportRows(byTab)).toEqual([["26492", "Crema Hidratante", "Listo para entregar", "En proceso", "01/10/2026", "", 5000, 2640, 2360, 0, "", "u."]]);
   });
   it("preferencias inválidas caen a los valores por defecto", () => {
     expect(parsePrefs(null)).toEqual({ sort: "fecha_desc", view: "expanded" });

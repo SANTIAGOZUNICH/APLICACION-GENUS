@@ -165,7 +165,7 @@ export function OrdersPanel({ orders, products, archivedOrderIds, scope, canArch
   async function exportXlsx() {
     const XLSX = await import("xlsx");
     const ws = XLSX.utils.aoa_to_sheet([[...EXPORT_HEADERS], ...exportRows(byTab)]);
-    ws["!cols"] = [10, 34, 22, 12, 14, 14, 12, 12, 22, 24, 10].map((wch) => ({ wch }));
+    ws["!cols"] = [10, 34, 22, 12, 14, 14, 12, 12, 22, 24, 12, 10].map((wch) => ({ wch }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Pedidos");
     XLSX.writeFile(wb, `pedidos-genus-${todayBA()}.xlsx`);

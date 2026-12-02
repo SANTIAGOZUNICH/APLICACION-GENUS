@@ -31,6 +31,8 @@ await assertMarkedDatabase(q);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await chromium.launch({ executablePath: process.env.GENUS_E2E_CHROMIUM_PATH || undefined });
 const json = async (res) => res.json().catch(() => ({}));
+// El PATCH de pedidos exige la versión (control optimista): se lee del listado de Producción.
+const versionOf = async (page, id) => (await json(await page.request.get("/api/v1/production-pedidos"))).items?.find((i) => i.id === id)?.updatedAt;
 
 async function openAs(user, viewport = { width: 1440, height: 900 }) {
   const ctx = await browser.newContext({ baseURL: BASE, viewport });
@@ -108,7 +110,10 @@ try {
   const pill = async (producto) => {
     await d.reload();
     await d.getByTestId("welcome").waitFor({ timeout: 20000 });
-    const card = d.getByTestId("product-card").filter({ hasText: producto });
+    let card = d.getByTestId("product-card").filter({ hasText: producto });
+    // Un pedido ENTREGADO vive en su pestaña «Entregados».
+    if ((await card.count()) === 0 && (await d.getByTestId("tab-entregados").count()) > 0) await d.getByTestId("tab-entregados").click();
+    card = d.getByTestId("product-card").filter({ hasText: producto });
     if ((await card.count()) === 0) return null;
     return (await card.first().locator("xpath=ancestor::*[@data-testid='order'][1]").getByTestId("order-status").innerText()).trim();
   };
@@ -155,10 +160,10 @@ try {
   const deliver = (qty) => live(masivo, { action: "deliver_work", workItemId: `native:${envAId}`, actorSectorId: "ENVASADO_MASIVO", idempotencyKey: randomUUID(), ...(qty ? { deliverQuantity: qty } : {}), sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString(), completion });
   const p1 = await deliver(200);
   check("7 · entrega parcial del último sector (200 de 500)", p1.ok(), String(p1.status()) + JSON.stringify(await json(p1)).slice(0, 120));
-  check("7 · el pedido NO está listo: GENUS OS sigue EN_ENVASADO y el Portal «En envasado» con 200 disponibles y 500 pendientes (solicitado - entregado al cliente)", (await estado(pedA)) === "EN_ENVASADO" && (await pill(PROD_A)) === "En envasado");
+  check("7 · el pedido NO está listo: GENUS OS sigue EN_ENVASADO y el Portal «En envasado» con 200 disponibles y 300 pendientes de fabricación (solicitado - finalizado)", (await estado(pedA)) === "EN_ENVASADO" && (await pill(PROD_A)) === "En envasado");
   const ov = await json(await dctx.request.get("/entregas/api/overview"));
   const pa = ov.products?.find((p) => p.product === PROD_A);
-  check("7 · cantidades conservadas (disponible 200, pendiente 500)", pa?.quantities?.available === 200 && pa?.quantities?.pending === 500 && ov.orders?.find((o) => o.orderRef === OP_A)?.todoListo === false);
+  check("7 · cantidades conservadas (disponible 200, pendiente de fabricación 300)", pa?.quantities?.available === 200 && pa?.quantities?.pending === 300 && ov.orders?.find((o) => o.orderRef === OP_A)?.todoListo === false);
   check("7 · sin aviso de «listo» por la parcial", await stillTypes(OP_A, [...base, "ENVASADO"], 3000));
 
   // 6) Envasado registra la ENTREGA FINAL (sin Codificado) → LISTO
@@ -173,7 +178,7 @@ try {
   check("6 · el cliente todavía no tiene «entregas» para confirmar", (await d.getByTestId("delivery-row").count()) === 0);
 
   // 9) Entrega efectiva al cliente (la registra PRODUCCION)
-  const ent = await json(await produccion.page.request.patch(`/api/v1/production-pedidos/${pedA}`, { data: { op: OP_A, cliente: NAME, producto: PROD_A, q: 500, estado: "ENTREGADO", portalClientId: created.id } }));
+  const ent = await json(await produccion.page.request.patch(`/api/v1/production-pedidos/${pedA}`, { data: { expectedVersion: await versionOf(produccion.page, pedA), op: OP_A, cliente: NAME, producto: PROD_A, q: 500, estado: "ENTREGADO", portalClientId: created.id } }));
   check("9 · Producción registra la entrega efectiva al cliente (ENTREGADO)", (await estado(pedA)) === "ENTREGADO", JSON.stringify(ent).slice(0, 100));
   check("9 · el Portal pasa a «Entregado» y GENUS OS coincide", (await pill(PROD_A)) === "Entregado");
   check("9 · notificación «¡Tu pedido fue entregado!»", await waitTypes(OP_A, [...base, "ENVASADO", "LISTO", "ENTREGADO"]));
@@ -253,7 +258,7 @@ try {
   check("PIELLE · 3 · Envasado entrega a Codificado: Producción EN_CODIFICADO; Portal «En envasado»", tp.ok() && (await pedidoApi(OP_P))?.estado === "EN_CODIFICADO" && (await pill(PROD_P)) === "En envasado", String(tp.status()));
   const dp = await post(cod, `/api/v1/work-items/${envPId}/codificado`, { action: "deliver", idempotencyKey: randomUUID() });
   check("PIELLE · 4 · último sector entrega: Producción y Portal «Listo para entregar»", dp.ok() && (await pedidoApi(OP_P))?.estado === "LISTO_PARA_ENTREGAR" && (await pill(PROD_P)) === "Listo para entregar", String(dp.status()));
-  await produccion.page.request.patch(`/api/v1/production-pedidos/${pedP}`, { data: { op: OP_P, cliente: NAME, producto: PROD_P, q: 6000, estado: "ENTREGADO", portalClientId: created.id } });
+  await produccion.page.request.patch(`/api/v1/production-pedidos/${pedP}`, { data: { expectedVersion: await versionOf(produccion.page, pedP), op: OP_P, cliente: NAME, producto: PROD_P, q: 6000, estado: "ENTREGADO", portalClientId: created.id } });
   check("PIELLE · 5 · entrega al cliente: Producción ENTREGADO y Portal «Entregado»", (await pedidoApi(OP_P))?.estado === "ENTREGADO" && (await pill(PROD_P)) === "Entregado");
   check("PIELLE · avisos solo en transiciones reales (sin retroactivos)", await waitTypes(OP_P, [...baseP, "ENVASADO", "LISTO", "ENTREGADO"]));
 

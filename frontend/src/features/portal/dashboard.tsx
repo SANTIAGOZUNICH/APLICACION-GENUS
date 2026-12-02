@@ -212,13 +212,25 @@ function DeliveryRow({ d, onConfirm }: { d: PortalDeliveryView; onConfirm: (id: 
   return (
     <li className="gp-row" data-testid="delivery-row">
       <div>
-        <b>{d.product}</b>
-        <div className="gp-meta">{d.orderRef ? `Pedido ${d.orderRef} · ` : ""}{fmtQty(d.quantity, d.unit)} · {fmtDate(d.deliveredAt)}</div>
+        <b>{d.partialNo ? `Parcial ${d.partialNo}` : d.product}</b>
+        <div className="gp-meta">{d.partialNo ? `${d.product} · ` : ""}{fmtQty(d.quantity, d.unit)} · {fmtDate(d.deliveredAt)}{d.lot ? ` · lote ${d.lot}` : ""}</div>
         {d.confirmation ? <div className="gp-stamp" data-testid="delivery-confirmed">Recepción confirmada {fmtDateTime(d.confirmation.at)}</div> : null}
       </div>
       {d.canConfirm ? <button className="gp-btn gp-btn-primary gp-btn-sm" onClick={() => onConfirm(d.id)} data-testid="confirm-receipt">Confirmar recepción</button> : null}
     </li>
   );
+}
+
+/** Historial agrupado por pedido; dentro de cada pedido los parciales van en orden cronológico (parcial 1, 2, 3…). */
+function groupByOrder(ds: PortalDeliveryView[]): Array<{ ref: string; items: PortalDeliveryView[] }> {
+  const groups = new Map<string, PortalDeliveryView[]>();
+  for (const d of ds) {
+    const k = d.orderRef ? `Pedido ${d.orderRef}` : "Pedido sin número";
+    groups.set(k, [...(groups.get(k) ?? []), d]);
+  }
+  return [...groups.entries()]
+    .map(([ref, items]) => ({ ref, items: [...items].sort((a, b) => (a.deliveredAt < b.deliveredAt ? -1 : a.deliveredAt > b.deliveredAt ? 1 : (a.partialNo ?? 0) - (b.partialNo ?? 0))) }))
+    .sort((a, b) => (b.items.at(-1)!.deliveredAt < a.items.at(-1)!.deliveredAt ? -1 : 1));
 }
 
 export function Dashboard({ initial, contact }: { initial: ClientPayload; contact: Contact }) {
@@ -258,7 +270,12 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
         <details className="gp-history" data-testid="history">
           <summary>Historial de entregas{data.deliveries.length ? <span className="gp-tab-count">{data.deliveries.length}</span> : null}</summary>
           {data.deliveries.length === 0 ? <div className="gp-empty">Sin entregas registradas.</div> : (
-            <ul className="gp-list">{data.deliveries.map((d) => <DeliveryRow key={d.id} d={d} onConfirm={setDialog} />)}</ul>
+            groupByOrder(data.deliveries).map((g) => (
+              <div key={g.ref} className="gp-hist-group" data-testid="history-group">
+                <div className="gp-hist-ref">{g.ref}</div>
+                <ul className="gp-list">{g.items.map((d) => <DeliveryRow key={d.id} d={d} onConfirm={setDialog} />)}</ul>
+              </div>
+            ))
           )}
         </details>
 
