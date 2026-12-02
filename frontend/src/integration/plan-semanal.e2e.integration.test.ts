@@ -32,7 +32,6 @@ const DAY = now.getDay() === 0 ? addDays(now, 1) : now.getDay() === 6 ? addDays(
 /** Trabajo histórico: mismo día de la semana anterior (siempre pasado y hábil → exige motivo). */
 const PAST = addDays(DAY, -7);
 const RUN_ID = `${Date.now().toString(36)}`;
-const REASON = `Ajuste E2E ${RUN_ID} de observación histórica`;
 
 describe.skipIf(Boolean(PROBLEM))(`E2E Plan semanal (planilla editable)${PROBLEM ? ` — saltado: ${PROBLEM}` : ""}`, () => {
   let pool: import("@neondatabase/serverless").Pool;
@@ -200,7 +199,9 @@ describe.skipIf(Boolean(PROBLEM))(`E2E Plan semanal (planilla editable)${PROBLEM
   }, STEP_TIMEOUT);
 
   it("7. protegida: el trabajo con decisión de Calidad muestra candados en todas sus celdas", async () => {
-    expect(await (await rowOf(CLIENT.protegido)).locator(".genus-cell-lock").count()).toBeGreaterThanOrEqual(9);
+    // 8 de las 9 columnas: la FECHA DE ENTREGA es programación logística y Producción la reprograma aunque Calidad haya decidido (work-item-cell-edit.ts).
+    expect(await (await rowOf(CLIENT.protegido)).locator(".genus-cell-lock").count()).toBe(8);
+    expect(await (await cell(CLIENT.protegido, "entrega")).locator(".genus-cell-lock").count()).toBe(0);
   }, STEP_TIMEOUT);
 
   it("8. protegida: escribir sobre la celda no modifica la base y avisa el motivo", async () => {
@@ -210,7 +211,7 @@ describe.skipIf(Boolean(PROBLEM))(`E2E Plan semanal (planilla editable)${PROBLEM
     await page.keyboard.press("Enter");
     await page.waitForTimeout(800);
     expect(await item(CLIENT.protegido)).toEqual(before);
-    expect(await notice()).toMatch(/Decisión de Calidad registrada/);
+    expect(await notice()).toMatch(/Calidad ya decidió/);
   }, STEP_TIMEOUT);
 
   // PR 4: Plan semanal usa el modo planilla (como Sheets): pegar sobre una celda protegida no abre un diálogo; la celda NO se
@@ -252,23 +253,25 @@ describe.skipIf(Boolean(PROBLEM))(`E2E Plan semanal (planilla editable)${PROBLEM
     expect((await item(CLIENT.editable)).notes).toBe("Obs pegada E2E");
   }, STEP_TIMEOUT);
 
-  it("14. fecha pasada: pide motivo y no deja aplicar sin él", async () => {
+  it("14. fecha pasada: organizar el trabajo (observación) NO pide motivo y se guarda directo", async () => {
     for (let i = 0; i < 7; i += 1) await page.locator("button", { hasText: "Ayer" }).click();
+    const before = await item(CLIENT.pasado);
     await (await cell(CLIENT.pasado, "obs")).click();
     await page.keyboard.type("corrección histórica");
     await page.keyboard.press("Enter");
-    await page.locator(`[data-testid="${GRID}-preview"]`).waitFor({ timeout: 5_000 });
-    expect(await page.locator(`[data-testid="${GRID}-reason"]`).count()).toBe(1);
-    expect(await page.locator(`[data-testid="${GRID}-preview-apply"]`).isDisabled()).toBe(true);
+    // Sin vista previa ni motivo: solo los campos de trazabilidad (lote, VTO, realizadas) piden motivo (work-item-cell-edit.ts).
+    expect(await saveState()).toBe("saved");
+    expect(await page.locator(`[data-testid="${GRID}-preview"]`).count()).toBe(0);
+    expect((await item(CLIENT.pasado)).notes).toBe("corrección histórica");
+    expect(Number((await item(CLIENT.pasado)).version)).toBeGreaterThan(Number(before.version));
   }, STEP_TIMEOUT);
 
-  it("15. fecha pasada: con motivo se guarda y el motivo queda auditado", async () => {
-    await page.locator(`[data-testid="${GRID}-reason"]`).fill(REASON);
-    await page.locator(`[data-testid="${GRID}-preview-apply"]`).click();
-    expect(await saveState()).toBe("saved");
-    expect((await item(CLIENT.pasado)).notes).toBe("corrección histórica");
-    const audit = await q("select count(*)::int as n from operational_events where note like $1", [`%${REASON}%`]);
-    expect(Number(audit[0]!.n)).toBeGreaterThanOrEqual(1);
+  it("15. fecha pasada: el cambio queda auditado (usuario, valor anterior y nuevo) aunque no pida motivo", async () => {
+    const it = await item(CLIENT.pasado);
+    const ev = await q("select from_status, to_status, actor_email from operational_events where work_item_id = $1::uuid and type = 'PLANNING_FIELDS_CORRECTED' order by created_at desc limit 1", [it.id]);
+    expect(ev).toHaveLength(1);
+    expect(String(ev[0]!.to_status)).toContain("corrección histórica"); // valor nuevo
+    expect(String(ev[0]!.actor_email)).toMatch(/Producci/); // usuario (la edición por celda guarda el nombre visible del actor en actor_email)
   }, STEP_TIMEOUT);
 
   it("16. otro sector (Envasado): todo bloqueado y sin escritura", async () => {
