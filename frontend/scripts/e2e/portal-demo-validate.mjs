@@ -77,12 +77,12 @@ check("crema facial en elaboración con 8 días hábiles restantes", (await card
 check("shampoo en envasado con 3 días hábiles restantes", (await card("Shampoo").getByTestId("stage-pill").innerText()) === "En envasado" && /\b3 días hábiles/.test(await card("Shampoo").getByTestId("eta").innerText()));
 check("sérum listo para entregar", (await card("Sérum").getByTestId("stage-pill").innerText()) === "Listo para entregar");
 const parcialNote = await card("Acondicionador").getByTestId("partial-note").innerText();
-check("disponibilidad y entrega parciales: solicitado 5.000 · disponible 1.500 · entregado 2.000 · pendiente 1.500", ["5.000", "1.500", "2.000"].every((n) => parcialNote.includes(n)) && /disponible 1\.500/.test(parcialNote) && /pendiente 1\.500/.test(parcialNote), parcialNote);
-check("la tarjeta muestra los cuatro datos y desde cuándo está disponible", (await card("Acondicionador").getByTestId("fact-available").innerText()).includes("1.500") && (await card("Acondicionador").getByTestId("fact-pending").innerText()).includes("1.500") && (await card("Acondicionador").getByTestId("available-since").count()) === 1);
+check("entrega parcial del último sector: solicitado 5.000 · disponible para retirar 2.000 · pendiente de fabricación 3.000 (nada entregado al cliente todavía)", ["5.000", "2.000", "3.000"].every((n) => parcialNote.includes(n)) && /disponible para retirar 2\.000/.test(parcialNote) && /pendiente de fabricación 3\.000/.test(parcialNote) && /entregado 0/.test(parcialNote), parcialNote);
+check("la tarjeta muestra los cuatro datos y desde cuándo está disponible", (await card("Acondicionador").getByTestId("fact-available").innerText()).includes("2.000") && (await card("Acondicionador").getByTestId("fact-pending").innerText()).includes("3.000") && (await card("Acondicionador").getByTestId("available-since").count()) === 1);
 check("el pedido con solo una parte lista NO figura como «Listo para entregar»", (await card("Acondicionador").getByTestId("stage-pill").innerText()) === "En envasado");
 check("entregado con recepción pendiente y entregado con recepción confirmada", (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Tónico" }).getByTestId("confirm-receipt").count()) === 1 && (await demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "Mascarilla" }).getByTestId("delivery-confirmed").count()) === 1);
 check("camión GENUS en las seis tarjetas, con progreso", (await demoPage.getByTestId("truck").count()) === 6 && (await demoPage.getByTestId("truck-tracker").count()) === 6);
-check("historial de entregas y notificaciones", (await demoPage.locator('[data-testid="delivery-row"]').count()) >= 3 && (await demoPage.getByTestId("bell-count").innerText()) === "2");
+check("historial de entregas y notificaciones", (await demoPage.locator('[data-testid="delivery-row"]').count()) === 2 && (await demoPage.getByTestId("bell-count").innerText()) === "2", `filas=${await demoPage.locator('[data-testid="delivery-row"]').count()} campana=${await demoPage.getByTestId("bell-count").innerText().catch(() => "-")}`);
 check("sin desborde horizontal (escritorio)", await noOverflow(demoPage));
 await demoPage.screenshot({ path: `${OUT}/02-demo-escritorio.png`, fullPage: true });
 
@@ -110,7 +110,7 @@ const row = demoPage.locator('[data-testid="delivery-row"]').filter({ hasText: "
 check("la recepción simulada persiste al recargar y no se puede repetir", (await row.getByTestId("delivery-confirmed").count()) === 1 && (await row.getByTestId("confirm-receipt").count()) === 0);
 check("la confirmación simulada NO crea constancias ni avisos reales ni toca nada de GENUS OS", (await fingerprint()) === before);
 await demoPage.getByTestId("demo-reset").click();
-await demoPage.waitForFunction(() => document.querySelectorAll('[data-testid="confirm-receipt"]').length === 2);
+await demoPage.waitForFunction(() => document.querySelectorAll('[data-testid="confirm-receipt"]').length === 1);
 check("«Reiniciar demostración» devuelve el estado inicial", true);
 
 // token de un solo uso

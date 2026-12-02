@@ -73,7 +73,10 @@ export function PortalPwaRuntime() {
     let cancelled = false;
     let reloading = false;
     // Solo recarga si esta página YA estaba controlada por un SW (es una actualización); el primer `clients.claim()` de una instalación nueva no recarga.
-    const hadController = Boolean(navigator.serviceWorker.controller);
+    // OJO: solo cuenta el SW del PORTAL. Un usuario de GENUS OS (SW de la app interna en «/») que abre el portal de prueba tiene un controlador previo
+    // que NO es el del portal; contarlo hacía recargar la página apenas el SW del portal tomaba el control y pisaba la entrada de la demo (token ya canjeado).
+    const isPortalController = (c: ServiceWorker | null) => Boolean(c && /\/entregas\/sw\.js(\?|$)/.test(c.scriptURL));
+    const hadController = isPortalController(navigator.serviceWorker.controller);
     const onControllerChange = () => {
       if (reloading || !hadController) return;
       reloading = true;
