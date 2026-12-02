@@ -113,6 +113,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     ids.benv = await mkWork(NAME_B, "GEL B SECRETO", "ENVASADO_MASIVO", { status: "entregado", pedido: pedB, qty: "1000" });
     await q("update production_pedidos set estado = 'ENTREGADO' where id = $1::uuid", [pedB]); // entrega EFECTIVA al cliente
     ids.bdelivery = await deliver(ids.benv, "GEL B SECRETO", NAME_B, 1000, "2026-10-14T15:00:00Z");
+    // La EVIDENCIA de la entrega al cliente (sin ella el Portal no muestra el pedido como entregado ni lista entregas).
+    await q("insert into production_pedido_client_deliveries (production_pedido_id, quantity, delivered_at, registered_by, idempotency_key) values ($1::uuid, 1000, $2, 'IT', $3)", [pedB, "2026-10-14T15:00:00Z", `it-pc-cd-${RUN}`]);
   }, 180_000);
 
   afterAll(async () => {
