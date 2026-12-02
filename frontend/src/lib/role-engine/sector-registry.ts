@@ -407,7 +407,20 @@ function withUbicaciones(definition: SectorDefinition): SectorDefinition {
   return defineSector({ ...definition, sidebarItems: [...items, UBICACIONES_SIDEBAR_ID] as SectorDefinition["sidebarItems"] });
 }
 
-export const SECTOR_DEFINITIONS: SectorDefinition[] = BASE_SECTOR_DEFINITIONS.map(withUbicaciones);
+/**
+ * PEDIDOS la ven TODOS los sectores: Producción la conserva como primera pestaña (vista completa) y el resto la recibe en SOLO LECTURA (el servidor
+ * impide cualquier escritura que no sea de Producción). Depósito pasa de «Pedidos (consulta mínima)» a esta misma pestaña única, sin duplicarla.
+ */
+function withPedidos(definition: SectorDefinition): SectorDefinition {
+  const raw = definition.sidebarItems as string[];
+  const dep = raw.indexOf("pedidos_deposito");
+  // Depósito: la pestaña «Pedidos» ocupa el lugar de la consulta mínima anterior (misma posición, sin duplicarla).
+  const items = raw.map((i) => (i === "pedidos_deposito" ? "pedidos" : i)).filter((i, idx, a) => i !== "pedidos" || a.indexOf("pedidos") === idx);
+  const next = definition.id === "PRODUCCION" ? ["pedidos", ...items.filter((i) => i !== "pedidos")] : dep >= 0 || items.includes("pedidos") ? items : [...items, "pedidos"];
+  return defineSector({ ...definition, sidebarItems: next as SectorDefinition["sidebarItems"] });
+}
+
+export const SECTOR_DEFINITIONS: SectorDefinition[] = BASE_SECTOR_DEFINITIONS.map(withUbicaciones).map(withPedidos);
 
 export const SECTOR_REGISTRY: ReadonlyMap<SectorId, SectorDefinition> = new Map(
   SECTOR_DEFINITIONS.map((definition) => [definition.id, definition])

@@ -6,7 +6,7 @@
 export type Severity = "BAJA" | "MEDIA" | "ALTA" | "CRITICA";
 
 export const RULE_CODES = [
-  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11", "R12", "R13", "R14",
+  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11", "R12", "R13", "R14", "R15",
 ] as const;
 export type RuleCode = (typeof RULE_CODES)[number];
 
@@ -37,8 +37,8 @@ export type Candidate = {
 
 export const RULE_CATALOG: Record<RuleCode, { label: string; severity: Severity; autofix: boolean }> = {
   R01: { label: "Pedido cerrado con producción sin registrar", severity: "ALTA", autofix: false },
-  R02: { label: "Entregado al cliente excede lo producido o solicitado", severity: "ALTA", autofix: false },
-  R03: { label: "Producido supera lo solicitado", severity: "MEDIA", autofix: false },
+  R02: { label: "Entregado al cliente excede lo producido", severity: "ALTA", autofix: false },
+  R03: { label: "Excedente: producido supera lo solicitado (legítimo)", severity: "BAJA", autofix: false },
   R04: { label: "Estado guardado incompatible con la evidencia", severity: "MEDIA", autofix: false },
   R05a: { label: "Entregas finales duplicadas", severity: "ALTA", autofix: false },
   R05b: { label: "Entregas al cliente duplicadas", severity: "MEDIA", autofix: true },
@@ -58,6 +58,7 @@ export const RULE_CATALOG: Record<RuleCode, { label: string; severity: Severity;
   R12: { label: "Pedido ENTREGADO sin evidencia de entrega al cliente", severity: "ALTA", autofix: false },
   R13: { label: "Trabajo asociado a un pedido de otro producto o cliente", severity: "MEDIA", autofix: false },
   R14: { label: "Pedidos duplicados (mismo cliente, OP, producto y cantidad)", severity: "ALTA", autofix: false },
+  R15: { label: "Trabajo huérfano (sin pedido o con pedido eliminado)", severity: "BAJA", autofix: false },
 };
 
 /** Sectores que reciben la alerta interna (`os_notifications`). BAJA queda solo en la tabla de hallazgos. */

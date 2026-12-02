@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { OrdersClientSession } from "@/lib/orders/orders-client";
-import { fetchClientDeliveriesApi, registerClientDeliveryApi, registerProductionAdjustmentApi, reopenPedidoApi, voidClientDeliveryApi, voidProductionAdjustmentApi, type PedidoClientDelivery, type PedidoProductionAdjustment, type PedidoQuantitiesView } from "@/lib/production-pedidos/client";
+import { correctClientDeliveryApi, ExcessConfirmationRequired, fetchClientDeliveriesApi, registerClientDeliveryApi, registerProductionAdjustmentApi, reopenPedidoApi, voidClientDeliveryApi, voidProductionAdjustmentApi, type PedidoClientDelivery, type PedidoProductionAdjustment, type PedidoQuantitiesView } from "@/lib/production-pedidos/client";
 
 const fmt = (n: number | null | undefined) => (n == null ? "—" : new Intl.NumberFormat("es-AR", { maximumFractionDigits: 2 }).format(n));
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date());
@@ -21,6 +21,7 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
   const [qty, setQty] = useState("");
   const [date, setDate] = useState(today());
   const [note, setNote] = useState("");
+  const [lot, setLot] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const key = useRef<string>(typeof crypto !== "undefined" ? crypto.randomUUID() : String(Math.random()));
@@ -42,13 +43,43 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
     const n = Number(qty.replace(",", "."));
     if (!Number.isFinite(n) || n <= 0) { setErr("La cantidad entregada debe ser mayor a 0."); return; }
     if (q && n > q.available + 1e-6) { setErr(`La cantidad (${n}) supera lo disponible para retirar (${q.available}).`); return; }
+    // Excedente legítimo (el límite es lo terminado y disponible, no lo solicitado): advertencia informativa y confirmación explícita.
+    const excess = q && q.requested != null ? Math.max(0, q.delivered + n - q.requested) : 0;
+    let confirmExcess = false;
+    if (excess > 1e-6) {
+      if (!window.confirm(`Con esta entrega el total supera lo solicitado en ${fmt(excess)} unidades (excedente). ¿Confirmás el excedente?`)) return;
+      confirmExcess = true;
+    }
     setBusy(true);
     setErr(null);
     try {
-      await registerClientDeliveryApi(session, pedidoId, { quantity: Number(qty.replace(",", ".")), deliveredAt: `${date}T12:00:00-03:00`, note, idempotencyKey: key.current });
+      await registerClientDeliveryApi(session, pedidoId, { quantity: n, deliveredAt: `${date}T12:00:00-03:00`, note, lot: lot.trim() || undefined, confirmExcess, idempotencyKey: key.current });
       key.current = crypto.randomUUID();
       setQty("");
       setNote("");
+      setLot("");
+      await load();
+      onChanged?.();
+    } catch (e) {
+      setErr(e instanceof ExcessConfirmationRequired ? `${e.message}` : e instanceof Error ? e.message : "Error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const correct = async (i: PedidoClientDelivery) => {
+    if (busy) return;
+    const nq = window.prompt(`Cantidad correcta del parcial ${i.partialNo ?? ""} (actual ${fmt(i.quantity)})`, String(i.quantity));
+    if (nq == null) return;
+    const n = Number(nq.replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0) { setErr("La cantidad entregada debe ser mayor a 0."); return; }
+    const why = window.prompt("Motivo de la corrección (obligatorio)");
+    if (!why?.trim()) return;
+    const excess = q && q.requested != null ? Math.max(0, q.delivered - i.quantity + n - q.requested) : 0;
+    if (excess > 1e-6 && !window.confirm(`Con esta corrección el total supera lo solicitado en ${fmt(excess)} unidades (excedente). ¿Confirmás?`)) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await correctClientDeliveryApi(session, pedidoId, { deliveryId: i.id, quantity: n, deliveredAt: i.deliveredAt, reason: why, confirmExcess: excess > 1e-6, idempotencyKey: crypto.randomUUID() });
       await load();
       onChanged?.();
     } catch (e) {
@@ -111,15 +142,15 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
         <p className="text-xs text-[var(--os-text-muted)]">{title}</p>
         {q ? (
           <p className="text-sm" data-testid="client-delivery-summary">
-            Solicitado {fmt(q.requested)} · Entregado {fmt(q.delivered)} · Disponible para retirar <b>{fmt(q.available)}</b> · Pendiente de fabricación {fmt(q.pending)}
+            Solicitado {fmt(q.requested)} · Entregado {fmt(q.delivered)} · Disponible para retirar <b>{fmt(q.available)}</b> · Pendiente de fabricación {fmt(q.pending)}{q.excess && q.excess > 0 ? <> · Excedente <b>{fmt(q.excess)}</b></> : null}
           </p>
         ) : null}
         <ul className="max-h-40 space-y-1 overflow-auto text-sm">
           {live.length === 0 ? <li className="text-[var(--os-text-muted)]">Todavía no hay entregas al cliente.</li> : null}
           {live.map((i) => (
             <li key={i.id} className="flex items-center justify-between gap-2" data-testid="client-delivery-row">
-              <span>{fmt(i.quantity)} · {new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(i.deliveredAt))}{i.origin === "historico" ? " · histórica" : ""}{i.note && i.origin !== "historico" ? ` · ${i.note}` : ""}</span>
-              {i.derived ? null : <button type="button" className="text-xs underline text-amber-300" onClick={() => void voidIt(i.id)}>Anular</button>}
+              <span>{i.partialNo ? `Parcial ${i.partialNo} · ` : ""}{fmt(i.quantity)} · {new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date(i.deliveredAt))}{i.origin === "historico" ? " · histórica" : ""}{i.lot ? ` · lote ${i.lot}` : ""}{i.note && i.origin !== "historico" ? ` · ${i.note}` : ""}</span>
+              {i.derived ? null : <span className="flex gap-2"><button type="button" className="text-xs underline text-amber-300" onClick={() => void correct(i)} data-testid="client-delivery-correct">Corregir</button><button type="button" className="text-xs underline text-amber-300" onClick={() => void voidIt(i.id)}>Anular</button></span>}
             </li>
           ))}
         </ul>
@@ -127,6 +158,7 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
           <label className="text-xs">Cantidad entregada<input data-testid="client-delivery-qty" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></label>
           <label className="text-xs">Fecha de entrega<input data-testid="client-delivery-date" type="date" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></label>
         </div>
+        <label className="block text-xs">Lote (opcional)<input data-testid="client-delivery-lot" className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={lot} maxLength={80} onChange={(e) => setLot(e.target.value)} /></label>
         <label className="block text-xs">Nota (opcional)<input className="mt-1 w-full rounded border border-[var(--os-border)] bg-transparent p-2 text-sm" value={note} onChange={(e) => setNote(e.target.value)} /></label>
         <details className="rounded border border-[var(--os-border)] p-2 text-xs" data-testid="regularize-section" open={closed}>
           <summary className="cursor-pointer font-medium">Regularizar pedido (reabrir / unidades fabricadas listas para retirar)</summary>

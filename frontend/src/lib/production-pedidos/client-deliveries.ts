@@ -22,6 +22,12 @@ export type ClientDeliveryRecord = {
   id: string; pedidoId: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null;
   /** «registro» (cargada con «Entrega al cliente») o «historico» (reconocida al reabrir el pedido, fecha/cantidad originales). */
   origin: "registro" | "historico";
+  /** Número de parcial correlativo dentro del pedido (1, 2, 3…); null en un parcial derivado todavía no materializado. */
+  partialNo: number | null;
+  /** OP del pedido al registrar el parcial (trazabilidad; el vínculo real es el ID del pedido) y lote, si aplica. */
+  pedidoOp: string | null;
+  lot: string | null;
+  replacesId: string | null;
   /** Entrega histórica DERIVADA (pedido cerrado que todavía no se reabrió): solo lectura, se materializa al reabrir. */
   derived?: boolean;
 };
@@ -47,6 +53,10 @@ const map = (r: Record<string, unknown>): ClientDeliveryRecord => ({
   id: String(r.id), pedidoId: String(r.production_pedido_id), quantity: Number(r.quantity), deliveredAt: iso(r.delivered_at), registeredBy: String(r.registered_by),
   note: r.note == null ? null : String(r.note), voidedAt: r.voided_at == null ? null : iso(r.voided_at),
   origin: String(r.origin ?? "registro") === "historico" ? "historico" : "registro",
+  partialNo: r.partial_no == null ? null : Number(r.partial_no),
+  pedidoOp: r.pedido_op == null ? null : String(r.pedido_op),
+  lot: r.lot == null ? null : String(r.lot),
+  replacesId: r.replaces_id == null ? null : String(r.replaces_id),
 });
 const mapAdj = (r: Record<string, unknown>): ProductionAdjustmentRecord => ({
   id: String(r.id), pedidoId: String(r.production_pedido_id), quantity: Number(r.quantity), adjustedAt: iso(r.adjusted_at), registeredBy: String(r.registered_by),
@@ -101,7 +111,7 @@ export async function listClientDeliveries(actor: ClientDeliveryActor, pedidoId:
   if (closed && !items.some((i) => !i.voidedAt)) {
     const { finals, produced } = await loadFinalDeliveries(db, pedidoId);
     const derived = planHistoricalDeliveries(finals, produced, 0).map((d): ClientDeliveryRecord => ({
-      id: `hist:${d.key}`, pedidoId, quantity: d.quantity, deliveredAt: iso(d.at), registeredBy: "Histórico", note: "Entrega histórica (último sector)", voidedAt: null, origin: "historico", derived: true,
+      id: `hist:${d.key}`, pedidoId, quantity: d.quantity, deliveredAt: iso(d.at), registeredBy: "Histórico", note: "Entrega histórica (último sector)", voidedAt: null, origin: "historico", partialNo: null, pedidoOp: null, lot: null, replacesId: null, derived: true,
     }));
     items = [...items, ...derived];
   }
@@ -110,8 +120,8 @@ export async function listClientDeliveries(actor: ClientDeliveryActor, pedidoId:
 
 export async function registerClientDelivery(
   actor: ClientDeliveryActor,
-  input: { pedidoId: string; quantity: number; deliveredAt: string; note?: string | null; idempotencyKey?: string | null }
-): Promise<{ record: ClientDeliveryRecord; duplicate: boolean }> {
+  input: { pedidoId: string; quantity: number; deliveredAt: string; note?: string | null; lot?: string | null; idempotencyKey?: string | null; /** Confirma un excedente legítimo (entregado acumulado > solicitado). */ confirmExcess?: boolean }
+): Promise<{ record: ClientDeliveryRecord; duplicate: boolean; excess: number }> {
   assertActor(actor);
   const quantity = Number(input.quantity);
   if (!Number.isFinite(quantity) || quantity <= 0) throw new OrdersValidationError("La cantidad entregada debe ser mayor a 0.");
@@ -122,22 +132,91 @@ export async function registerClientDelivery(
   const db = getDb();
   return db.transaction(async (tx) => {
     const t = tx as unknown as Tx;
-    const ped = (await t.execute(sql`select id from production_pedidos where id = ${input.pedidoId}::uuid and deleted_at is null for update`)).rows;
+    const ped = (await t.execute(sql`select id, op, q from production_pedidos where id = ${input.pedidoId}::uuid and deleted_at is null for update`)).rows as Array<{ id: string; op: string | null; q: unknown }>;
     if (!ped.length) throw new OrdersNotFoundError("Pedido no encontrado.");
     const dup = (await t.execute(sql`select * from production_pedido_client_deliveries where idempotency_key = ${key}`)).rows as Record<string, unknown>[];
-    if (dup[0]) return { record: map(dup[0]), duplicate: true };
+    if (dup[0]) {
+      // Reintento: misma clave, y SOLO del mismo pedido (una clave nunca puede devolver la entrega de otro pedido).
+      if (String(dup[0].production_pedido_id) !== input.pedidoId) throw new OrdersValidationError("La clave de la operación ya fue usada en otro pedido.");
+      return { record: map(dup[0]), duplicate: true, excess: 0 };
+    }
     const q = await loadPedidoQuantities(t, input.pedidoId);
     if (!q) throw new OrdersValidationError("El pedido todavía no tiene producción finalizada para entregar.");
+    // El LÍMITE es lo realmente terminado y disponible (producido − ya entregado), NO lo solicitado: se puede entregar más que lo pedido si existe.
     if (quantity > q.available + 1e-6) {
       throw new OrdersValidationError(`La cantidad (${quantity}) supera lo disponible para retirar (${q.available}).`);
     }
+    const requested = q.requested;
+    const after = (q.delivered ?? 0) + quantity;
+    const excess = requested != null && after > requested + 1e-6 ? after - requested : 0;
+    if (excess > 0 && input.confirmExcess !== true) {
+      throw new OrdersValidationError(`Con esta entrega el total (${after}) supera lo solicitado (${requested}) en ${excess}. Confirmá el excedente para registrarla.`, "EXCESS_REQUIRES_CONFIRMATION");
+    }
     const id = randomUUID();
     const note = (input.note ?? "").trim() || null;
+    const lot = (input.lot ?? "").trim().slice(0, 80) || null;
+    // Correlativo del pedido: MAX+1 sobre TODOS los parciales (anulados incluidos) bajo el bloqueo del pedido: nunca se reutiliza.
     const rows = (await t.execute(sql`
-      insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key)
-      values (${id}::uuid, ${input.pedidoId}::uuid, ${quantity}, ${when.toISOString()}::timestamptz, ${actor.email}, ${note}, ${key})
+      insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key, partial_no, pedido_op, lot)
+      values (${id}::uuid, ${input.pedidoId}::uuid, ${quantity}, ${when.toISOString()}::timestamptz, ${actor.email}, ${note}, ${key},
+              (select coalesce(max(partial_no), 0) + 1 from production_pedido_client_deliveries where production_pedido_id = ${input.pedidoId}::uuid), ${ped[0]!.op ?? null}, ${lot})
       returning *`)).rows as Record<string, unknown>[];
-    return { record: map(rows[0]!), duplicate: false };
+    return { record: map(rows[0]!), duplicate: false, excess };
+  });
+}
+
+/**
+ * CORRECCIÓN AUTORIZADA de un parcial (Producción/Administración/Dirección): anula el parcial vigente (con motivo) y crea su reemplazo con el MISMO
+ * número de parcial, en una sola transacción serializada por pedido. Mismas validaciones que el alta (límite = disponible, excedente confirmado).
+ * Idempotente por clave. No toca stock ni producción. Queda en `production_pedido_status_events`.
+ */
+export async function correctClientDelivery(
+  actor: ClientDeliveryActor,
+  input: { deliveryId: string; quantity: number; deliveredAt: string; reason: string; lot?: string | null; idempotencyKey: string; confirmExcess?: boolean }
+): Promise<{ record: ClientDeliveryRecord; duplicate: boolean; excess: number }> {
+  assertRegularize(actor);
+  const why = (input.reason ?? "").trim();
+  if (!why) throw new OrdersValidationError("Indicá el motivo de la corrección.");
+  const quantity = Number(input.quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new OrdersValidationError("La cantidad entregada debe ser mayor a 0.");
+  const when = new Date(input.deliveredAt);
+  if (!input.deliveredAt || Number.isNaN(when.getTime())) throw new OrdersValidationError("Indicá la fecha de la entrega.");
+  if (when.getTime() > Date.now() + 36 * 3600_000) throw new OrdersValidationError("La fecha de entrega no puede ser futura.");
+  const key = (input.idempotencyKey ?? "").trim();
+  if (!key) throw new OrdersValidationError("Falta la clave de idempotencia de la operación.");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.deliveryId ?? "")) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+  return getDb().transaction(async (tx) => {
+    const t = tx as unknown as Tx;
+    const cur = (await t.execute(sql`select * from production_pedido_client_deliveries where id = ${input.deliveryId}::uuid`)).rows as Record<string, unknown>[];
+    if (!cur[0]) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+    const pedidoId = String(cur[0].production_pedido_id);
+    const ped = await lockPedido(t, pedidoId);
+    const replay = (await t.execute(sql`select * from production_pedido_client_deliveries where idempotency_key = ${key}`)).rows as Record<string, unknown>[];
+    if (replay[0]) {
+      if (String(replay[0].production_pedido_id) !== pedidoId) throw new OrdersValidationError("La clave de la operación ya fue usada en otro pedido.");
+      return { record: map(replay[0]), duplicate: true, excess: 0 };
+    }
+    const old = (await t.execute(sql`select * from production_pedido_client_deliveries where id = ${input.deliveryId}::uuid for update`)).rows as Record<string, unknown>[];
+    if (!old[0] || old[0].voided_at != null) throw new OrdersNotFoundError("Entrega no encontrada o ya anulada.");
+    const oldQty = Number(old[0].quantity);
+    await t.execute(sql`update production_pedido_client_deliveries set voided_at = now(), voided_by = ${actor.email}, void_reason = ${`Corrección: ${why}`} where id = ${input.deliveryId}::uuid`);
+    const q = await loadPedidoQuantities(t, pedidoId);
+    if (!q) throw new OrdersValidationError("El pedido todavía no tiene producción finalizada para entregar.");
+    if (quantity > q.available + 1e-6) throw new OrdersValidationError(`La cantidad (${quantity}) supera lo disponible para retirar (${q.available}).`);
+    const after = (q.delivered ?? 0) + quantity;
+    const excess = q.requested != null && after > q.requested + 1e-6 ? after - q.requested : 0;
+    if (excess > 0 && input.confirmExcess !== true) {
+      throw new OrdersValidationError(`Con esta corrección el total (${after}) supera lo solicitado (${q.requested}) en ${excess}. Confirmá el excedente.`, "EXCESS_REQUIRES_CONFIRMATION");
+    }
+    const lot = (input.lot ?? "").trim().slice(0, 80) || (old[0].lot == null ? null : String(old[0].lot));
+    const rows = (await t.execute(sql`
+      insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key, partial_no, pedido_op, lot, replaces_id)
+      values (${randomUUID()}::uuid, ${pedidoId}::uuid, ${quantity}, ${when.toISOString()}::timestamptz, ${actor.email}, ${`Corrección del parcial ${old[0].partial_no ?? ""}: ${why}`}, ${key},
+              ${old[0].partial_no == null ? null : Number(old[0].partial_no)}, ${old[0].pedido_op == null ? null : String(old[0].pedido_op)}, ${lot}, ${input.deliveryId}::uuid)
+      returning *`)).rows as Record<string, unknown>[];
+    await audit(t, pedidoId, actor, ped.estado, String(ped.estado ?? ""), "ENTREGA_CLIENTE_CORREGIDA", `parcial ${old[0].partial_no ?? "?"}: ${oldQty} → ${quantity}: ${why} [clave:${key}]`);
+    await silencePush(t, pedidoId);
+    return { record: map(rows[0]!), duplicate: false, excess };
   });
 }
 
@@ -229,8 +308,9 @@ export async function reopenPedido(actor: ClientDeliveryActor, input: { pedidoId
     const plan = planHistoricalDeliveries(finals, produced, recorded);
     for (const d of plan) {
       await t.execute(sql`
-        insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key, origin, source_key)
-        values (${randomUUID()}::uuid, ${input.pedidoId}::uuid, ${d.quantity}, ${new Date(d.at).toISOString()}::timestamptz, ${actor.email}, ${"Entrega histórica reconocida al reabrir el pedido"}, ${`hist:${input.pedidoId}:${d.key}`}, 'historico', ${d.key})
+        insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key, origin, source_key, partial_no, pedido_op)
+        values (${randomUUID()}::uuid, ${input.pedidoId}::uuid, ${d.quantity}, ${new Date(d.at).toISOString()}::timestamptz, ${actor.email}, ${"Entrega histórica reconocida al reabrir el pedido"}, ${`hist:${input.pedidoId}:${d.key}`}, 'historico', ${d.key},
+                (select coalesce(max(partial_no), 0) + 1 from production_pedido_client_deliveries where production_pedido_id = ${input.pedidoId}::uuid), (select op from production_pedidos where id = ${input.pedidoId}::uuid))
         on conflict do nothing`);
     }
     // Estado persistido = el DERIVADO de la evidencia (con las históricas ya reconocidas): nunca un cierre manual ni un estado inventado.

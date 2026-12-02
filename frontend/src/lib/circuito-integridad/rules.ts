@@ -1,5 +1,5 @@
 /**
- * Catálogo de reglas del detector de inconsistencias (R01-R14) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
+ * Catálogo de reglas del detector de inconsistencias (R01-R15) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
  *
  * Cada regla recibe EVIDENCIA ya cargada (la arma `sql.ts` con las mismas funciones que el Portal y GENUS OS: `loadFacts`,
  * `resolvePedidoEstadosFromFacts`, `pedidoQuantitiesFromFacts`) y devuelve candidatos a hallazgo. No decide nada operativo:
@@ -104,21 +104,23 @@ export function ruleR01(ev: PedidoEvidence, ctx: PedidoRuleCtx): Candidate | nul
   return null;
 }
 
-/** R02 — entregado al cliente > producido (disponible negativo oculto por `max(0,…)`) o > solicitado. */
+/**
+ * R02 — entregado al cliente > PRODUCIDO (unidades que no existen: el disponible negativo lo oculta `max(0,…)`). Entregar más que lo SOLICITADO es
+ * un excedente LEGÍTIMO mientras exista producción que lo cubra (el límite de una entrega es lo terminado y disponible): no es un error ni alerta.
+ */
 export function ruleR02(ev: PedidoEvidence): Candidate | null {
   if (!(ev.clientDelivered > 0)) return null;
   const overProduced = ev.clientDelivered > ev.produced + EPS;
-  const overRequested = ev.q != null && ev.clientDelivered > ev.q + EPS;
-  if (!overProduced && !overRequested) return null;
+  if (!overProduced) return null;
   return cand("R02", {
     subjectType: "pedido", subjectId: ev.id, clientId: ev.portalClientId,
-    title: `Entregado al cliente excede ${overProduced ? "lo producido" : "lo solicitado"}: ${pedidoLabel(ev)}`,
+    title: `Entregado al cliente excede lo producido: ${pedidoLabel(ev)}`,
     dedupeKey: `R02|${ev.id}|${r3(ev.clientDelivered)}:${r3(ev.produced)}:${ev.q == null ? "-" : r3(ev.q)}`,
-    details: { op: ev.op, cliente: ev.cliente, producto: ev.producto, entregadoAlCliente: ev.clientDelivered, producido: ev.produced, solicitado: ev.q, excedeProducido: overProduced, excedeSolicitado: overRequested, accion: "Anular la entrega al cliente, regularizar la producción o corregir la cantidad solicitada." },
+    details: { op: ev.op, cliente: ev.cliente, producto: ev.producto, entregadoAlCliente: ev.clientDelivered, producido: ev.produced, solicitado: ev.q, excedeProducido: true, accion: "Anular la entrega al cliente o regularizar la producción: no se pueden entregar unidades que no existen." },
   });
 }
 
-/** R03 — producido > solicitado (+ tolerancia 0,5 % si la unidad es kg). Es válido (#243) pero debe ser visible. */
+/** R03 — producido > solicitado (+ tolerancia 0,5 % si la unidad es kg): EXCEDENTE legítimo (#243). Solo queda registrado (BAJA, sin alerta); el error es R02 (entregado > producido). */
 export function ruleR03(ev: PedidoEvidence): Candidate | null {
   if (ev.q == null || !(ev.produced > 0)) return null;
   const kg = /^(kg|kgs|kilo|kilos)$/i.test(String(ev.finalUnit ?? "").trim());
@@ -126,10 +128,10 @@ export function ruleR03(ev: PedidoEvidence): Candidate | null {
   if (ev.produced <= ev.q + tol + EPS) return null;
   return cand("R03", {
     subjectType: "pedido", subjectId: ev.id, clientId: ev.portalClientId,
-    severity: ev.adjustments > 0 ? "BAJA" : "MEDIA",
+    severity: "BAJA",
     title: `Producido supera lo solicitado: ${pedidoLabel(ev)}`,
     dedupeKey: `R03|${ev.id}|${r3(ev.produced)}:${r3(ev.q)}`,
-    details: { op: ev.op, cliente: ev.cliente, producto: ev.producto, producido: ev.produced, solicitado: ev.q, exceso: ev.produced - ev.q, regularizado: ev.adjustments > 0, tolerancia: tol },
+    details: { op: ev.op, cliente: ev.cliente, producto: ev.producto, producido: ev.produced, solicitado: ev.q, exceso: ev.produced - ev.q, legitimo: true, entregadoAlCliente: ev.clientDelivered, regularizado: ev.adjustments > 0, tolerancia: tol },
   });
 }
 
@@ -509,6 +511,22 @@ export function ruleR14(rows: readonly DuplicatePedidoRow[]): Candidate[] {
       details: { pedidos: ids, estados: r.estados, q: r.q, revisar: "Confirmá si es un alta repetida; si lo es, anulá el duplicado desde Pedidos (el Portal no deduplica por su cuenta)." },
     });
   });
+}
+
+export type OrphanWorkRow = { workId: string; sector: string; client: string | null; product: string | null; status: string; plannedQuantity: string | null; pedidoId: string | null; pedidoDeleted: boolean };
+/**
+ * R15 — trabajo VIVO sin pedido (se agrupa por nombre en el Portal) o colgado de un pedido ELIMINADO (MEDIA: sus movimientos no pertenecen a ningún pedido real).
+ * Sin pedido a secas queda solo registrado (BAJA): puede ser un trabajo manual legítimo. Nunca se vincula ni se borra automáticamente.
+ */
+export function ruleR15(rows: readonly OrphanWorkRow[]): Candidate[] {
+  return rows.map((r) =>
+    cand("R15", {
+      subjectType: "work", subjectId: r.workId,
+      severity: r.pedidoDeleted ? "MEDIA" : "BAJA",
+      title: r.pedidoDeleted ? `Trabajo de «${r.product ?? "?"}» (${r.client ?? "?"}) asociado a un pedido eliminado` : `Trabajo de «${r.product ?? "?"}» (${r.client ?? "?"}) sin pedido`,
+      dedupeKey: `R15|${r.workId}|${r.pedidoDeleted ? "del" : "none"}`,
+      details: { sector: r.sector, estado: r.status, cantidad: r.plannedQuantity, pedidoId: r.pedidoId, pedidoEliminado: r.pedidoDeleted, revisar: r.pedidoDeleted ? "Reasociar el trabajo al pedido correcto o cancelarlo: hoy no pertenece a ningún pedido vigente." : "Si corresponde a un pedido, asociarlo; si es un trabajo manual, ignorar este hallazgo." },
+    }));
 }
 
 /** Clave de orden `op:<clave>` del push (misma que `orderKeyOf` cuando hay OP). */

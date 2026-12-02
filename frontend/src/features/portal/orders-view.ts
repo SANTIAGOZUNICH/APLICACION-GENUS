@@ -179,7 +179,7 @@ export const STATUS_OPTIONS = (rows: OrderRow[]): { key: string; label: string }
   return [...m.entries()].map(([key, label]) => ({ key, label }));
 };
 
-export const EXPORT_HEADERS = ["Pedido", "Producto", "Estado", "Pestaña", "Fecha del pedido", "Fecha de entrega", "Solicitado", "Entregado", "Disponible para retirar", "Pendiente de fabricación", "Unidad"] as const;
+export const EXPORT_HEADERS = ["Pedido", "Producto", "Estado", "Pestaña", "Fecha del pedido", "Fecha de entrega", "Solicitado", "Entregado", "Disponible para retirar", "Pendiente de fabricación", "Excedente", "Unidad"] as const;
 const TAB_LABEL: Record<OrderTab, string> = { proceso: "En proceso", entregados: "Entregados", archivados: "Archivados" };
 const dmy = (d: string | null) => (d ? d.split("-").reverse().join("/") : "");
 
@@ -191,7 +191,7 @@ export function exportRows(byTab: Record<OrderTab, OrderRow[]>): (string | numbe
       for (const p of r.products) {
         const q = p.quantities;
         const n = (v: number | null) => (q.mixedUnits || v == null ? "" : v);
-        out.push([r.order.orderRef ?? "Sin número", p.product, r.order.status.label, TAB_LABEL[t], dmy(r.orderedDay), dmy(r.deliveryDay), n(q.requested), n(q.delivered), n(q.available), n(q.pending), q.mixedUnits ? "Varias" : q.unit ?? ""]);
+        out.push([r.order.orderRef ?? "Sin número", p.product, r.order.status.label, TAB_LABEL[t], dmy(r.orderedDay), dmy(r.deliveryDay), n(q.requested), n(q.delivered), n(q.available), n(q.pending), q.mixedUnits ? "" : q.excess && q.excess > 0 ? q.excess : "", q.mixedUnits ? "Varias" : q.unit ?? ""]);
       }
     }
   }

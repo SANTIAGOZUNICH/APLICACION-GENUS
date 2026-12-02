@@ -10,7 +10,7 @@ envía avisos retroactivos al cliente.
 | Pieza | Dónde |
 |---|---|
 | Cron | `src/app/api/cron/circuito-integridad/route.ts` (`Authorization: Bearer ${CRON_SECRET}`, igual que los otros crons). `vercel.json`: `7,22,37,52 * * * *`. `?mode=full\|light` fuerza la modalidad. |
-| Reglas puras (R01-R14) | `src/lib/circuito-integridad/rules.ts` (sin E/S; casos ± en `rules.test.ts`) y `types.ts` (catálogo, severidades) |
+| Reglas puras (R01-R15) | `src/lib/circuito-integridad/rules.ts` (sin E/S; casos ± en `rules.test.ts`) y `types.ts` (catálogo, severidades) |
 | Cargadores SQL (solo lectura, acotados) | `src/lib/circuito-integridad/sql.ts` — usan `loadFacts` / `resolvePedidoEstadosFromFacts` / `pedidoQuantitiesFromFacts` / `loadPortalOverview` / `loadNameIndex`: el detector **no reimplementa** el estado |
 | Orquestador | `runner.ts` (corrida, dedupe, resolución, autofix, alertas) |
 | Autocorrecciones | `autofix.ts` |
@@ -36,8 +36,8 @@ envía avisos retroactivos al cliente.
 | Regla | Qué detecta | Sev. | ¿Autocorrige (con bandera)? |
 |---|---|---|---|
 | **R01** | Pedido ENTREGADO guardado con producido < solicitado (a: caso «26492»), o producido > retirado registrado en cierres posteriores a `CIRCUITO_INTEGRIDAD_R01_SINCE` (b) | ALTA | No (merma vs error lo decide Producción: reabrir o IGNORAR) |
-| **R02** | Entregado al cliente > producido (disponible negativo oculto) o > solicitado | ALTA | No |
-| **R03** | Producido > solicitado (tolerancia 0,5 % si la unidad es kg) | MEDIA (BAJA si regularizado) | No |
+| **R02** | Entregado al cliente > **producido** (unidades inexistentes). Entregar más que lo solicitado con producción que lo cubra es excedente legítimo: no alerta | ALTA | No |
+| **R03** | Excedente legítimo: producido > solicitado (tolerancia 0,5 % si la unidad es kg); solo registro | BAJA | No |
 | **R04** | Estado guardado ≠ derivado (ADELANTADO / ATRASADO); INGRESO↔EN_ELABORACION se trata en R06b | MEDIA / BAJA | No (haría falta 0105) |
 | **R05a** | Entregas finales ACTIVAS idénticas (trabajo + instante + cantidad): inflan lo producido | ALTA | No (mueve stock/cajas/remitos) |
 | **R05b** | Entregas al cliente repetidas (doble clic de la API sin clave) | MEDIA | **Sí**: anula (borrado lógico) las posteriores si su clave empieza con `auto:`, mismo usuario, misma cantidad y minuto; la primera queda |
@@ -57,6 +57,7 @@ envía avisos retroactivos al cliente.
 | **R12** | Pedido ENTREGADO solo por el cierre automático histórico, sin entregas al cliente (el Portal no lo muestra como entregado; ver `portal-veracidad.md`) | ALTA | No |
 | **R13** | Trabajo asociado a un pedido de otro producto/cliente (sin palabras en común) | MEDIA | No |
 | **R14** | Pedidos duplicados: mismo cliente/ID, OP, producto y cantidad | ALTA | No |
+| **R15** | Trabajo huérfano: sin pedido (BAJA) o con pedido eliminado (MEDIA) | BAJA/MEDIA | No |
 
 Dedupe: `dedupe_key = regla|sujeto|huella` (la huella son los valores que definen el problema; si cambian, es otro hallazgo). El índice único
 parcial `(dedupe_key) WHERE status='ABIERTO'` hace imposible duplicar un hallazgo abierto aunque corran dos cron a la vez.

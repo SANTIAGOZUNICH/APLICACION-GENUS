@@ -715,6 +715,13 @@
       "when": 1793900034000,
       "tag": "0105_portal_pedidos_archivados",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1793900035000,
+      "tag": "0106_parciales_correlativos",
+      "breakpoints": true
     }
   ]
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNameIndex } from "@/lib/portal/client-link-rules";
 import {
   baMinutesSinceMidnight, commercialRankOfOs, evaluatePedido, isoWeekKey, pushOrderKeyOfOp, ruleR01, ruleR02, ruleR03, ruleR04, ruleR05a, ruleR05b, ruleR05c, ruleR06, ruleR06b, ruleR07a, ruleR07b, ruleR07c,
-  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
+  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR15, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
 } from "./rules";
 import { RULE_CATALOG, RULE_CODES, alertSectorsFor } from "./types";
 
@@ -15,7 +15,7 @@ const ctx = { now: NOW, since: "2026-11-30" };
 
 describe("catálogo", () => {
   it("define las 19 claves de regla con severidad y bandera de autocorrección", () => {
-    expect(RULE_CODES).toHaveLength(22);
+    expect(RULE_CODES).toHaveLength(23);
     for (const c of RULE_CODES) expect(RULE_CATALOG[c].label.length).toBeGreaterThan(3);
     // Solo estas cinco reglas autocorrigen (las demás nunca).
     expect(RULE_CODES.filter((c) => RULE_CATALOG[c].autofix).sort()).toEqual(["R05b", "R06", "R07a", "R09a", "R09c"]);
@@ -73,8 +73,10 @@ describe("R02 — entregado al cliente excede", () => {
     expect(c.severity).toBe("ALTA");
     expect(c.details).toMatchObject({ excedeProducido: true });
   });
-  it("entregado > solicitado aunque lo producido lo cubra", () => {
-    expect(ruleR02(ev({ produced: 6000, clientDelivered: 5500 }))?.details).toMatchObject({ excedeSolicitado: true, excedeProducido: false });
+  it("EXCEDENTE legítimo: entregado > solicitado pero cubierto por lo producido NO es error (pedido 5.000, producidas y entregadas 6.200)", () => {
+    expect(ruleR02(ev({ q: 5000, produced: 6200, clientDelivered: 6200 }))).toBeNull();
+    expect(ruleR02(ev({ q: 5000, produced: 6000, clientDelivered: 5500 }))).toBeNull();
+    expect(ruleR02(ev({ q: 5000, produced: 6000, clientDelivered: 6200 }))?.details).toMatchObject({ excedeProducido: true }); // 200 inexistentes sí
   });
   it("entregado ≤ producido y ≤ solicitado → nada; sin entregas → nada", () => {
     expect(ruleR02(ev({ produced: 3000, clientDelivered: 3000 }))).toBeNull();
@@ -83,8 +85,9 @@ describe("R02 — entregado al cliente excede", () => {
 });
 
 describe("R03 — producido supera lo solicitado", () => {
-  it("exceso en unidades sin regularizar → MEDIA; regularizado → BAJA", () => {
-    expect(ruleR03(ev({ produced: 5200 }))?.severity).toBe("MEDIA");
+  it("excedente legítimo: solo queda registrado (BAJA, sin alerta), con o sin regularización", () => {
+    expect(ruleR03(ev({ produced: 5200 }))?.severity).toBe("BAJA");
+    expect(ruleR03(ev({ produced: 5200 }))?.details).toMatchObject({ legitimo: true });
     expect(ruleR03(ev({ produced: 5200, adjustments: 200 }))?.severity).toBe("BAJA");
   });
   it("igual a lo pedido → nada; kg dentro de 0,5 % → nada; kg por encima → hallazgo", () => {
@@ -299,5 +302,13 @@ describe("R12/R13/R14 — veracidad de lo que ve el cliente", () => {
     const row = { ids: ["b", "a"], op: "26500", cliente: "ACME", producto: "Shampoo", q: 6000, estados: ["ENTREGADO", "INGRESO"], clientId: null };
     expect(ruleR14([row])[0]).toMatchObject({ ruleCode: "R14", subjectId: "a", dedupeKey: "R14|a,b" });
     expect(ruleR14([{ ...row, ids: ["a"] }])).toEqual([]);
+  });
+});
+
+describe("R15 — trabajos huérfanos", () => {
+  const w = { workId: "w1", sector: "ENVASADO_MASIVO", client: "ACME", product: "Crema", status: "en_curso", plannedQuantity: "100", pedidoId: null, pedidoDeleted: false };
+  it("sin pedido: BAJA (solo registro); con pedido eliminado: MEDIA", () => {
+    expect(ruleR15([w])[0]).toMatchObject({ ruleCode: "R15", severity: "BAJA", dedupeKey: "R15|w1|none" });
+    expect(ruleR15([{ ...w, pedidoId: "p9", pedidoDeleted: true }])[0]).toMatchObject({ severity: "MEDIA", dedupeKey: "R15|w1|del" });
   });
 });

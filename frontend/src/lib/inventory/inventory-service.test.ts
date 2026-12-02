@@ -118,7 +118,7 @@ describe("DEPOSITO acceso y navegación", () => {
       "me_envasado",
       "deposito_graneles",
       "entregas_produccion",
-      "pedidos_deposito",
+      "pedidos",
       "entregas",
       "avisos",
       "semanas_produccion",

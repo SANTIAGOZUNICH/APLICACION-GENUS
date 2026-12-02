@@ -30,6 +30,7 @@ import { EntregasInternasView } from "@/features/os/operational/views/entregas-i
 import { DepositoMeEnvasadoView } from "@/features/os/operational/views/deposito-me-envasado-view";
 import { ControlMeView } from "@/features/os/operational/views/control-me-view";
 import { PedidosDepositoView } from "@/features/os/operational/views/pedidos-deposito-view";
+import { PedidosReadonlyView } from "@/features/os/operational/views/pedidos-readonly-view";
 import { EntregasProduccionView } from "@/features/os/operational/views/entregas-produccion-view";
 import { InsumosView } from "@/features/os/operational/views/insumos-view";
 import { IngresoCajasGenusView } from "@/features/os/operational/views/ingreso-cajas-genus-view";
@@ -174,7 +175,8 @@ export function TwinRouter() {
     case "remitos":
       return <RemitosView />;
     case "pedidos":
-      return <ProductionPedidosView />;
+      // Producción mantiene la vista completa (crear/editar/asignar/entregas); el resto de los sectores ve la MISMA información en solo lectura.
+      return sectorId === "PRODUCCION" ? <ProductionPedidosView /> : <PedidosReadonlyView />;
     case "procedimientos":
       return <ProcedimientosView />;
     case "metricas":

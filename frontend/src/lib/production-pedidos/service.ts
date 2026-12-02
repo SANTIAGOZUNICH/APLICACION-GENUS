@@ -229,6 +229,25 @@ async function assertWrites(): Promise<"memory" | "db"> {
 }
 
 /** MAX(OP numérico)+1 sobre TODAS las filas (también eliminadas: un N° ya emitido no se reutiliza). Acepta `db` o `tx`. */
+/**
+ * Un OP + cliente + producto identifica UN pedido: no se aceptan dos pedidos vivos iguales (alta repetida / doble clic / carga duplicada). Un mismo OP con
+ * productos distintos SÍ es válido (un pedido con varias líneas) y dos pedidos del mismo cliente y producto con OP distintos también. Se evalúa dentro de la
+ * transacción, con el mismo bloqueo de numeración (altas concurrentes no se pisan). Los duplicados históricos no se tocan (los marca el detector, R14).
+ */
+async function assertNoDuplicatePedido(client: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: unknown[] }> }, f: { op: string | null; producto: string | null; cliente: string | null }, excludeId?: string): Promise<void> {
+  const norm = (v: string | null) => (v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  const op = norm(f.op);
+  if (!op) return;
+  const rows = (await client.execute(sql`
+    select id::text as id from production_pedidos
+     where deleted_at is null and lower(btrim(regexp_replace(coalesce(op, ''), '[[:space:]]+', ' ', 'g'))) = ${op}
+       and lower(btrim(regexp_replace(coalesce(producto, ''), '[[:space:]]+', ' ', 'g'))) = ${norm(f.producto)}
+       and lower(btrim(regexp_replace(coalesce(cliente, ''), '[[:space:]]+', ' ', 'g'))) = ${norm(f.cliente)}
+       ${excludeId ? sql`and id <> ${excludeId}::uuid` : sql``}
+     limit 1`)).rows;
+  if (rows.length) throw new OrdersValidationError(`Ya existe un pedido con el OP ${f.op}, el mismo cliente y el mismo producto. Si es otra línea del pedido, cambiá el producto; si es otro pedido, usá otro OP.`, "PEDIDO_DUPLICADO");
+}
+
 async function queryNextOp(client: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: unknown[] }> }): Promise<string | null> {
   const res = await client.execute(sql`
     select op from production_pedidos
@@ -269,6 +288,20 @@ export class ProductionPedidosService {
   ): Promise<{ items: ProductionPedidoRecord[]; schemaPending: boolean }> {
     assertAccess(actor);
     return this.listUnchecked(filters);
+  }
+
+  /**
+   * PEDIDOS de SOLO LECTURA para TODOS los sectores internos (cualquier actor autenticado con sector válido). Las escrituras (crear, editar, eliminar,
+   * asignar, entregas, regularizar) siguen exigiendo Producción/los roles ya definidos: esta función no expone ninguna.
+   */
+  async listReadOnly(actor: ProductionPedidosActor): Promise<{ items: import("./readonly-overview").PedidoReadonlyRow[]; schemaPending: boolean }> {
+    if (!String(actor.email ?? "").trim() || !String(actor.sector ?? "").trim()) throw new OrdersForbiddenError("Iniciá sesión para consultar Pedidos.");
+    const { items, schemaPending } = await this.listUnchecked({});
+    if (schemaPending || useMemory() || !isDatabaseConfigured()) {
+      return { schemaPending, items: items.map((p) => ({ id: p.id, op: p.op, fecha: p.fecha, cliente: p.cliente, producto: p.producto, estado: p.estado, quantities: p.q != null ? { requested: p.q, produced: 0, delivered: 0, available: 0, pending: p.q, excess: 0, unit: null } : null, adjustments: 0, works: [], partials: [] })) };
+    }
+    const { buildPedidosReadonly } = await import("./readonly-overview");
+    return { schemaPending: false, items: await buildPedidosReadonly(getDb() as never, items) };
   }
 
   /**
@@ -424,7 +457,10 @@ export class ProductionPedidosService {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext('genus-production-pedidos-op'))`);
         const next = await queryNextOp(tx);
         if (next != null) record.op = next;
+      } else if (record.op) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext('genus-production-pedidos-op'))`);
       }
+      await assertNoDuplicatePedido(tx as never, record);
       await tx.execute(sql`
       insert into production_pedidos (
         id, op, fecha, nro_oc, cliente, producto, s, q, ml, kg, estado,
@@ -505,6 +541,11 @@ export class ProductionPedidosService {
       const prev = (locked.rows as Record<string, unknown>[])[0];
       if (!prev) throw new OrdersNotFoundError("Pedido no encontrado.");
       const prevRecord = mapRow(prev);
+      const identityChanged = (fields.op ?? null) !== (prevRecord.op ?? null) || (fields.producto ?? null) !== (prevRecord.producto ?? null) || (fields.cliente ?? null) !== (prevRecord.cliente ?? null);
+      if (identityChanged && fields.op) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext('genus-production-pedidos-op'))`);
+        await assertNoDuplicatePedido(tx as never, { op: fields.op, producto: fields.producto, cliente: fields.cliente }, id);
+      }
       // CAS por versión (updated_at): dos usuarios no se pisan. Sin versión (llamada interna) no se compara; la API la exige.
       const expected = String(input.expectedVersion ?? "").trim();
       if (expected && !sameMs(prevRecord.updatedAt, expected)) throw new PedidoConflictError(VERSION_CONFLICT_MESSAGE);

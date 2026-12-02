@@ -235,9 +235,9 @@ export async function patchProductionPedidoCellsApi(
   return { items: body.items ?? [], changedCells: body.changedCells ?? 0 };
 }
 
-export type PedidoClientDelivery = { id: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null; origin?: "registro" | "historico"; derived?: boolean };
+export type PedidoClientDelivery = { id: string; quantity: number; deliveredAt: string; registeredBy: string; note: string | null; voidedAt: string | null; origin?: "registro" | "historico"; derived?: boolean; partialNo?: number | null; lot?: string | null; replacesId?: string | null };
 export type PedidoProductionAdjustment = { id: string; quantity: number; adjustedAt: string; registeredBy: string; reason: string; voidedAt: string | null };
-export type PedidoQuantitiesView = { requested: number | null; delivered: number; available: number; pending: number | null; unit: string | null } | null;
+export type PedidoQuantitiesView = { requested: number | null; delivered: number; available: number; pending: number | null; excess?: number; unit: string | null } | null;
 
 export async function fetchClientDeliveriesApi(session: OrdersClientSession, pedidoId: string): Promise<{ items: PedidoClientDelivery[]; adjustments: PedidoProductionAdjustment[]; closed: boolean; quantities: PedidoQuantitiesView }> {
   const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { credentials: "include", headers: headers(session), cache: "no-store" });
@@ -246,10 +246,27 @@ export async function fetchClientDeliveriesApi(session: OrdersClientSession, ped
   return { items: body.items ?? [], adjustments: body.adjustments ?? [], closed: body.closed === true, quantities: body.quantities ?? null };
 }
 
-export async function registerClientDeliveryApi(session: OrdersClientSession, pedidoId: string, input: { quantity: number; deliveredAt: string; note?: string; idempotencyKey: string }): Promise<void> {
+export class ExcessConfirmationRequired extends Error {
+  readonly code = "EXCESS_REQUIRES_CONFIRMATION";
+}
+
+export async function registerClientDeliveryApi(session: OrdersClientSession, pedidoId: string, input: { quantity: number; deliveredAt: string; note?: string; lot?: string; confirmExcess?: boolean; idempotencyKey: string }): Promise<void> {
   const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "POST", credentials: "include", headers: headers(session), body: JSON.stringify(input) });
-  const body = (await res.json()) as { error?: string };
-  if (!res.ok) throw new Error(publicError(body, "No se pudo registrar la entrega"));
+  const body = (await res.json()) as { error?: string; code?: string };
+  if (!res.ok) {
+    if (body.code === "EXCESS_REQUIRES_CONFIRMATION") throw new ExcessConfirmationRequired(publicError(body, "La entrega supera lo solicitado"));
+    throw new Error(publicError(body, "No se pudo registrar la entrega"));
+  }
+}
+
+/** Corrección autorizada de un parcial (anula el vigente y crea su reemplazo con el mismo número). */
+export async function correctClientDeliveryApi(session: OrdersClientSession, pedidoId: string, input: { deliveryId: string; quantity: number; deliveredAt: string; reason: string; lot?: string; confirmExcess?: boolean; idempotencyKey: string }): Promise<void> {
+  const res = await fetch(`/api/v1/production-pedidos/${pedidoId}/client-deliveries`, { method: "PATCH", credentials: "include", headers: headers(session), body: JSON.stringify(input) });
+  const body = (await res.json()) as { error?: string; code?: string };
+  if (!res.ok) {
+    if (body.code === "EXCESS_REQUIRES_CONFIRMATION") throw new ExcessConfirmationRequired(publicError(body, "La corrección supera lo solicitado"));
+    throw new Error(publicError(body, "No se pudo corregir la entrega"));
+  }
 }
 
 export async function voidClientDeliveryApi(session: OrdersClientSession, pedidoId: string, deliveryId: string, reason: string, idempotencyKey: string): Promise<void> {

@@ -31,6 +31,7 @@ export function LeanProductCard({ product: p, detailHref, hidePill }: { product:
               <div data-testid="fact-delivered"><span>Entregado</span><b>{fig(q.delivered)}</b></div>
               <div data-testid="fact-available" className={!mixed && q.available > 0 ? "is-ready" : ""}><span>Lista para retirar</span><b>{fig(q.available)}</b></div>
               <div data-testid="fact-pending"><span>Pendiente de fabricación</span><b>{fig(q.pending)}</b></div>
+              {!mixed && (q.excess ?? 0) > 0 ? <div data-testid="fact-excess" className="is-excess"><span>Excedente</span><b>{fmtQty(q.excess, q.unit)}</b></div> : null}
             </>
           ) : null}
         </div>

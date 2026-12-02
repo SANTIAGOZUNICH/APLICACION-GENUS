@@ -126,6 +126,8 @@ export type ProductStage = {
     pending: number | null;
     /** Lo que el último sector ya entregó (entrega final registrada) y todavía no se entregó al cliente. */
     available: number;
+    /** Excedente sobre lo solicitado (producido/entregado − solicitado); lo calcula `resolvePortalQuantities`. */
+    excess?: number;
     /** true si hay trabajos con unidades distintas: no se suma entre unidades. */
     mixedUnits: boolean;
   };

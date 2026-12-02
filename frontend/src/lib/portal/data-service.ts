@@ -205,7 +205,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
   if (pedidoIds.length) {
     try {
       cds = (await db.execute(sql`
-        select id::text as id, production_pedido_id::text as pedido_id, quantity::float8 as quantity, delivered_at from production_pedido_client_deliveries
+        select id::text as id, production_pedido_id::text as pedido_id, quantity::float8 as quantity, delivered_at, partial_no, lot from production_pedido_client_deliveries
          where production_pedido_id in (${inList(pedidoIds)}) and voided_at is null`)).rows as Row[];
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err; // migración 0102 pendiente: sin entregas al cliente registradas
@@ -228,7 +228,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
   return {
     pedidos: [],
     productionAdjustments: adj.map((r): RawProductionAdjustmentRow => ({ id: String(r.id), pedidoId: String(r.pedido_id), quantity: Number(r.quantity) })),
-    clientDeliveries: cds.map((r): RawClientDeliveryRow => ({ id: String(r.id), pedidoId: String(r.pedido_id), quantity: Number(r.quantity), at: isoOrNull(r.delivered_at)! })),
+    clientDeliveries: cds.map((r): RawClientDeliveryRow => ({ id: String(r.id), pedidoId: String(r.pedido_id), quantity: Number(r.quantity), at: isoOrNull(r.delivered_at)!, partialNo: r.partial_no == null ? null : Number(r.partial_no), lot: r.lot == null ? null : String(r.lot) })),
     marks: marks.map((r): RawMarkRow => ({ id: String(r.id), workItemId: String(r.work_item_id), quantity: Number(r.quantity), at: isoOrNull(r.marked_at)!, deliveredBefore: Number(r.delivered_before ?? 0), retracted: r.retracted_at != null })),
     works: works.map(
       (r): RawWorkRow => ({

@@ -1,4 +1,4 @@
-// E2E en Chromium real: Depósito → Pedidos (SOLO LECTURA). Base DESCARTABLE; login real con el usuario de Depósito.
+// E2E en Chromium real: PEDIDOS de SOLO LECTURA para todos los sectores (Depósito, Envasado…). Base DESCARTABLE; login real con el usuario de Depósito.
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium } from "playwright";
@@ -32,7 +32,7 @@ async function openAs(user) {
   return { ctx, page };
 }
 const nav = (page, label) => page.getByRole("button", { name: new RegExp(`^${label}$`) }).or(page.getByRole("link", { name: new RegExp(`^${label}$`) })).first().click({ timeout: 120_000 });
-const rowsText = async (page) => (await page.locator("[data-testid=pedidos-dep-row]").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+const rowsText = async (page) => (await page.locator("[data-testid=pedidos-ro-row]").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
 
 try {
   await cleanup();
@@ -50,38 +50,37 @@ try {
   await p.goto("/mi-trabajo");
   check("el menú de Depósito tiene la pestaña «Pedidos»", (await p.getByRole("button", { name: /^Pedidos$/ }).or(p.getByRole("link", { name: /^Pedidos$/ })).count()) >= 1);
   await nav(p, "Pedidos");
-  await p.locator("[data-testid=pedidos-dep-table]").waitFor({ timeout: 120_000 });
-  await p.locator("[data-testid=pedidos-dep-row]").first().waitFor({ timeout: 60_000 });
-  const heads = (await p.locator("[data-testid=pedidos-dep-table] thead th").allInnerTexts()).map((t) => t.trim().toLowerCase());
-  check("la tabla tiene EXACTAMENTE tres columnas: Producto | Cliente | Cantidad total", JSON.stringify(heads) === JSON.stringify(["producto", "cliente", "cantidad total"]), JSON.stringify(heads));
+  await p.locator("[data-testid=pedidos-ro-table]").waitFor({ timeout: 120_000 });
+  await p.locator("[data-testid=pedidos-ro-row]").first().waitFor({ timeout: 60_000 });
+  const heads = (await p.locator("[data-testid=pedidos-ro-table] thead th").allInnerTexts()).map((t) => t.trim().toLowerCase());
+  check("la tabla muestra OP, cliente, producto, estado, fecha y las cantidades (solicitado, terminado, entregado, disponible, pendiente, excedente)", JSON.stringify(heads) === JSON.stringify(["op", "cliente", "producto", "estado", "fecha", "solicitado", "terminado", "entregado", "disponible", "pendiente", "excedente"]), JSON.stringify(heads));
   const rows = await rowsText(p);
   const mine = rows.filter((r) => r.includes("PDEP"));
-  check("un pedido con tres productos aparece en TRES filas, cada una con su cantidad pedida", mine.length === 4 && mine.some((r) => /CREMA HIDRATANTE PDEP.*1\.000$/.test(r)) && mine.some((r) => /GEL LIMPIADOR PDEP.*250$/.test(r)) && mine.some((r) => /SERUM FACIAL PDEP.*40$/.test(r)) && mine.some((r) => /SHAMPOO PDEP.*5\.000$/.test(r)), mine.join(" | "));
-  check("no hay fechas, estados, OP ni responsables en la tabla", !/INGRESO|ENVASADO|ENTREGADO|PDEP-1|2026/.test((await p.locator("[data-testid=pedidos-dep-table]").innerText())));
+  check("un pedido con tres productos aparece en TRES filas con su OP y su cantidad solicitada", mine.length === 4 && mine.some((r) => /PDEP-1.*CREMA HIDRATANTE PDEP.*1\.000/.test(r)) && mine.some((r) => /PDEP-1.*GEL LIMPIADOR PDEP.*250/.test(r)) && mine.some((r) => /PDEP-1.*SERUM FACIAL PDEP.*40/.test(r)) && mine.some((r) => /PDEP-2.*SHAMPOO PDEP.*5\.000/.test(r)), mine.join(" | "));
   await p.screenshot({ path: `${OUT}/1-pedidos-deposito.png` });
 
   const body = await p.locator("main, body").first().innerText();
   check("sin botones «Nuevo pedido», «Asignar», «Editar» ni «Eliminar»", (await p.getByRole("button", { name: /nuevo pedido|asignar|editar|eliminar|importar|pegar/i }).count()) === 0 && !/Nuevo pedido/i.test(body));
-  await p.locator("[data-testid=pedidos-dep-row]").filter({ hasText: "CREMA HIDRATANTE PDEP" }).click();
-  await p.locator("[data-testid=pedidos-dep-row]").filter({ hasText: "CREMA HIDRATANTE PDEP" }).dblclick();
-  check("hacer clic en una fila no abre formularios ni diálogos de asignación", (await p.getByRole("dialog").count()) === 0 && (await p.locator("input:not([data-testid=pedidos-dep-search]):not([type=hidden])").count()) === 0);
-  check("las celdas no son editables (sin campos de edición)", (await p.locator("[data-testid=pedidos-dep-table] input, [data-testid=pedidos-dep-table] [contenteditable]").count()) === 0);
+  await p.locator("[data-testid=pedidos-ro-row]").filter({ hasText: "CREMA HIDRATANTE PDEP" }).click();
+  await p.locator("[data-testid=pedidos-ro-row]").filter({ hasText: "CREMA HIDRATANTE PDEP" }).dblclick();
+  check("hacer clic en una fila solo despliega el detalle (parciales y trabajos): sin formularios ni diálogos", (await p.locator("[data-testid=pedidos-ro-detail]").count()) >= 1 && (await p.getByRole("dialog").count()) === 0 && (await p.locator("input:not([data-testid=pedidos-ro-search]):not([type=hidden])").count()) === 0);
+  check("las celdas no son editables (sin campos de edición)", (await p.locator("[data-testid=pedidos-ro-table] input, [data-testid=pedidos-ro-table] [contenteditable]").count()) === 0);
 
   // Búsqueda
-  await p.locator("[data-testid=pedidos-dep-search]").fill("shampoo");
+  await p.locator("[data-testid=pedidos-ro-search]").fill("shampoo");
   check("buscar por producto filtra la tabla", (await rowsText(p)).filter((r) => r.includes("PDEP")).length === 1);
-  await p.locator("[data-testid=pedidos-dep-search]").fill("cliente pdep e2e dos");
+  await p.locator("[data-testid=pedidos-ro-search]").fill("cliente pdep e2e dos");
   check("buscar por cliente filtra la tabla", (await rowsText(p)).filter((r) => r.includes("PDEP")).length === 1 && /SHAMPOO/.test((await rowsText(p))[0] ?? ""));
-  await p.locator("[data-testid=pedidos-dep-search]").fill("zzz-no-existe");
-  check("sin coincidencias muestra el mensaje vacío", (await p.locator("[data-testid=pedidos-dep-empty]").count()) === 1);
-  await p.locator("[data-testid=pedidos-dep-search]").fill("");
+  await p.locator("[data-testid=pedidos-ro-search]").fill("zzz-no-existe");
+  check("sin coincidencias muestra el mensaje vacío", (await p.locator("[data-testid=pedidos-ro-empty]").count()) === 1);
+  await p.locator("[data-testid=pedidos-ro-search]").fill("");
 
   // Actualización automática: Producción registra y modifica; Depósito NO recarga la página.
   await mk({ op: "PDEP-3", cliente: CLI, producto: "TONICO NUEVO PDEP", q: 77, ml: 100, estado: "INGRESO" });
-  await p.locator("[data-testid=pedidos-dep-row]").filter({ hasText: "TONICO NUEVO PDEP" }).waitFor({ timeout: 60_000 });
+  await p.locator("[data-testid=pedidos-ro-row]").filter({ hasText: "TONICO NUEVO PDEP" }).waitFor({ timeout: 60_000 });
   check("un pedido nuevo de Producción aparece SIN recargar la página", true);
-  const up = await pr.page.request.patch(`/api/v1/production-pedidos/${p1.id}`, { data: { op: "PDEP-1", cliente: CLI, producto: "CREMA HIDRATANTE PDEP", q: 1200, ml: 50, estado: "INGRESO", fecha: "2026-10-01" } });
-  await p.waitForFunction(() => [...document.querySelectorAll("[data-testid=pedidos-dep-row]")].some((r) => /CREMA HIDRATANTE PDEP/.test(r.textContent ?? "") && /1\.200/.test(r.textContent ?? "")), null, { timeout: 60_000 });
+  const up = await pr.page.request.patch(`/api/v1/production-pedidos/${p1.id}`, { data: { expectedVersion: p1.updatedAt, op: "PDEP-1", cliente: CLI, producto: "CREMA HIDRATANTE PDEP", q: 1200, ml: 50, estado: "INGRESO", fecha: "2026-10-01" } });
+  await p.waitForFunction(() => [...document.querySelectorAll("[data-testid=pedidos-ro-row]")].some((r) => /CREMA HIDRATANTE PDEP/.test(r.textContent ?? "") && /1\.200/.test(r.textContent ?? "")), null, { timeout: 60_000 });
   check("una cantidad modificada por Producción se actualiza sola", up.ok());
 
   // Llamadas directas a la API como Depósito
@@ -109,6 +108,16 @@ try {
 
   // Otros sectores y Producción
   const env = await openAs(E2E_USERS.envasado);
+  const ro = await env.page.request.get("/api/v1/production-pedidos/readonly");
+  const roj = await ro.json();
+  check("Envasado (y todo sector) lee PEDIDOS por la ruta de solo lectura: 200 con cantidades y parciales", ro.status() === 200 && roj.items.some((i) => i.op === "PDEP-1" && i.quantities && Array.isArray(i.partials)));
+  const wr = await env.page.request.post("/api/v1/production-pedidos", { data: { cliente: `${CLI} HACK`, producto: "X", q: 1 } });
+  const wd = await env.page.request.post("/api/v1/production-pedidos/readonly", { data: {} });
+  check("Envasado NO puede escribir pedidos (POST → 403) y la ruta de lectura no admite escritura (405)", wr.status() === 403 && wd.status() === 405, `${wr.status()}/${wd.status()}`);
+  await env.page.goto("/mi-trabajo");
+  await nav(env.page, "Pedidos");
+  await env.page.locator("[data-testid=pedidos-ro-table]").waitFor({ timeout: 120_000 });
+  check("la pestaña «Pedidos» de Envasado muestra la tabla de solo lectura, sin botones de alta/edición", (await env.page.getByRole("button", { name: /nuevo pedido|asignar|editar|eliminar|importar|pegar/i }).count()) === 0);
   const e1 = await env.page.request.get("/api/v1/production-pedidos/deposito");
   check("un sector sin acceso (Envasado) no puede consultar la vista de Depósito (403)", e1.status() === 403, String(e1.status()));
   const prl = await pr.page.request.get("/api/v1/production-pedidos");
