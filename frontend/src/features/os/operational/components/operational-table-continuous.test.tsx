@@ -1,13 +1,16 @@
 /**
  * @vitest-environment happy-dom
  */
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { LIST_CHUNK, OperationalTable } from "./operational-ui";
 
 type R = { id: string; nombre: string };
 const rows = (n: number): R[] => Array.from({ length: n }, (_, i) => ({ id: `r${i}`, nombre: `MP ${n - i}` }));
 const columns = [{ key: "nombre", header: "Nombre", render: (r: R) => r.nombre }];
+
+// Sin globals de vitest, RTL no desmonta solo: se desmonta acá para que React no programe trabajo después de destruir el entorno (error intermitente en CI).
+afterEach(() => cleanup());
 
 describe("OperationalTable continua (hoja única de Materias Primas)", () => {
   it("sin paginación: pocas filas → todas, en el MISMO orden recibido (no ordena por nombre)", () => {
