@@ -189,10 +189,13 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: GENUS TEST con el flujo operativo rea
     expect(got[0]!.message).toMatchObject({ title: "¡Recibimos tu pedido!", url: expect.stringContaining("/entregas#pedido-") });
   });
 
+  // Tras #279 una fecha programada FUTURA sin avance es «Pedido programado» (sin aviso): se asigna para HOY (calendario de Buenos Aires).
+  const todayBA = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date());
+
   it("4 · REPRODUCCIÓN + CORRECCIÓN: asignar a Elaboración (flujo real) → «En elaboración» (antes quedaba «Pedido programado») y push ELABORACION", async () => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const e1 = await etag();
-    const r = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME, product: "SHAMPOO RF", plannedQuantity: "500", unit: "un", branchOwner: "Cristian", productionPedidoId: pedidoId, plannedDate: "2039-05-02", idempotencyKey: `rf-assign-${RUN}-1` } as never, produccion as never, randomUUID());
+    const r = await assignWorkItemDurable({ sector: "ELABORACION", client: NAME, product: "SHAMPOO RF", plannedQuantity: "500", unit: "un", branchOwner: "Cristian", productionPedidoId: pedidoId, plannedDate: todayBA(), idempotencyKey: `rf-assign-${RUN}-1` } as never, produccion as never, randomUUID());
     workId = r.item.id;
     const w = (await q("select operational_status, progress_updated_at from work_items where id = $1::uuid", [workId]))[0]!;
     expect(w.operational_status).toBe("pendiente"); // Producción NO registró avance: antes el portal mostraba «Pedido programado»

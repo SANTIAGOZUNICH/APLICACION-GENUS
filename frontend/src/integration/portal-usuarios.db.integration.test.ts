@@ -44,6 +44,12 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     await q("update work_items set operational_status = $2, production_pedido_id = $3::uuid, completed_at = $4::timestamptz where id = $1", [it.id, over.status ?? "pendiente", over.pedido ?? null, over.completedAt ?? null]);
     return it.id;
   }
+  /** Entrega FINAL de Envasado (único hito que vuelve «Listo para entregar»; la marca de disponibilidad ya no cuenta, #278). */
+  async function finalDeliver(workItemId: string, idempotencyKey: string) {
+    const { getDb } = await import("@/lib/db/client");
+    const { recordDeliveryInTx } = await import("@/lib/planning/circuit/delivery-core");
+    await getDb().transaction((tx) => recordDeliveryInTx(tx, { workItemId, actor: envasado as never, quantity: null, idempotencyKey } as never));
+  }
   async function login(username: string, password: string, ip = "203.0.113.50") {
     return (await uauth()).passwordLogin({ username, password, headers: hdr(ip) });
   }
@@ -74,8 +80,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     const pA2 = await mkPedido(`OP-A-${RUN}`, "ACONDICIONADOR A", NAME_A);
     ids.a1 = await mkWork(NAME_A, "SHAMPOO A", "ENVASADO_MASIVO", { status: "revision", pedido: pA1, qty: "5000", completedAt: HOURS(5) });
     ids.a2 = await mkWork(NAME_A, "ACONDICIONADOR A", "ENVASADO_MASIVO", { status: "en_curso", pedido: pA2, qty: "3000" });
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    await markReadyForDelivery(envasado as never, { workItemId: ids.a1, idempotencyKey: `it-pu-${RUN}-a1` });
+    await finalDeliver(ids.a1, `it-pu-${RUN}-a1`);
     await mkPedido(`OP-A-REC-${RUN}`, "JABON RECIBIDO A", NAME_A, "INGRESO");
     // Cliente B: producto con datos propios que A jamás debe ver.
     const pB = await mkPedido(`OP-B-${RUN}`, "GEL SECRETO B", NAME_B);
@@ -219,10 +224,9 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
   });
 
   it("al confirmar el segundo producto el pedido pasa a «Listo para entregar»; con un trabajo cancelado no se bloquea", async () => {
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
     const { loadPortalOverview } = await data();
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [ids.a2]);
-    await markReadyForDelivery(envasado as never, { workItemId: ids.a2, idempotencyKey: `it-pu-${RUN}-a2` });
+    await finalDeliver(ids.a2, `it-pu-${RUN}-a2`);
     const { overview } = await loadPortalOverview(A.id);
     const order = overview.orders.find((o) => o.orderRef === `OP-A-${RUN}`)!;
     expect(order).toMatchObject({ status: { id: 5 }, todoListo: true, partial: false });
@@ -249,8 +253,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     expect(await same.text()).toBe("");
     // cambio real en GENUS OS: el envasado de B termina y se confirma como listo
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [ids.b1]);
-    const { markReadyForDelivery } = await import("@/lib/portal/availability-service");
-    await markReadyForDelivery(envasado as never, { workItemId: ids.b1, idempotencyKey: `it-pu-${RUN}-b1` });
+    await finalDeliver(ids.b1, `it-pu-${RUN}-b1`);
     (await import("@/lib/portal/data-service")).resetPortalDataSignatureCache(); // la firma compartida se reutiliza hasta 2 s (así se mide el cambio al instante)
     const changed = await get(tag);
     expect(changed.status).toBe(200);
@@ -351,7 +354,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
   it("límite persistente por IP: demasiados intentos desde la misma IP se frenan aunque cambie el usuario", async () => {
     const ip = "203.0.113.200";
     let limited = false;
-    for (let i = 0; i < 40 && !limited; i++) {
+    // Ventana FIJA de 600 s (30 intentos): si la corrida cruza el borde de la ventana los intentos se reparten en dos; con 2×max+1 siempre alguna supera el máximo (determinista).
+    for (let i = 0; i < 61 && !limited; i++) {
       const r = await login(`ip-limit-${RUN.toLowerCase()}-${i}`, "x-clave-cualquiera-1", ip);
       if (!r.ok && r.reason === "rate_limited") limited = true;
     }
@@ -362,16 +366,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
   it("la recepción confirmada por un usuario sin correo queda a nombre de «usuario:<nombre>»", async () => {
     const { resolvePortalSession } = await auth();
     const d = await data();
-    const [wd] = await q(
-      `insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status)
-       values ($1, 'GEL SECRETO B', $2, 'ENVASADO_MASIVO', '900', 'un', now(), 'IT', 'ENVASADO_MASIVO', 'ENTREGADO') returning id::text as id`,
-      [ids.b1, NAME_B]
-    );
-    await q(
-      `insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after)
-       values ($1, $2, $3, 1, 900, 'un', 'FINAL', 'ACTIVA', 'ENVASADO_MASIVO', 'IT', 'ENVASADO_MASIVO', now(), 900)`,
-      [ids.b1, wd!.id, `it-pu-${randomUUID()}`]
-    );
+    // «Entrega» visible para el cliente = entrega efectiva al cliente (#284): la final de b1 ya se registró en el test del 304; acá Producción entrega los 900.
+    const [pw] = await q("select production_pedido_id::text as id from work_items where id = $1", [ids.b1]);
+    const { registerClientDelivery } = await import("@/lib/production-pedidos/client-deliveries");
+    await registerClientDelivery(produccion as never, { pedidoId: String(pw!.id), quantity: 900, deliveredAt: new Date().toISOString(), idempotencyKey: `it-pu-${RUN}-cd` });
     const rb = await login(`compras.b-${RUN}`, "Nueva-Clave-9876", "198.51.100.19");
     if (!rb.ok) throw new Error("login");
     const s = (await resolvePortalSession(rb.token))!;

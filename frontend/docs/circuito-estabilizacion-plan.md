@@ -200,6 +200,8 @@ Orden de merge recomendado: **B** (da visibilidad primero) → **D** → **C** �
 
 ### 6.2b Clasificación de los E2E pendientes (sin ejecutar; evidencia en parentesis)
 
+> **Actualización Bloque G:** todas las suites de esta tabla se ejecutaron de a una; el estado real, la clasificación con evidencia y el resultado final están en `docs/ci-circuito.md` («Estado de las suites pendientes»). Hallazgos nuevos: bug en `PortalPwaRuntime` (demo), `mp-filas-vacias` (Stock exige `LOTE` pero la columna guarda `CÓDIGO`, sin corregir) y D12 caracterizado en `circuito-completo`.
+
 | E2E / suite | ¿Bug real u obsoleta? | Causa |
 |---|---|---|
 | `portal-disponibilidad` (E2E Chromium) | **Expectativa obsoleta (2 causas)** | (1) integridad final compara `os_notifications` antes/después (`scripts/e2e/portal-disponibilidad-validate.mjs:53-60,193-194`) pero «Marcar listo» avisa a Administración **por diseño** (`availability-service.ts:257`, `emitBillingNotification`): falla desde antes de #278 (la prueba DB equivalente ya lo excluye, `portal-disponibilidad.db.integration.test.ts:58`; el log del 27/11 mostraba `273 vs 274` en `os_notifications`). (2) `:141` espera «marca ⇒ Listo para entregar», pero desde #278 la marca no cuenta (solo entrega final). |

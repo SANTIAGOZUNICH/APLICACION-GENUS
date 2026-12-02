@@ -158,7 +158,7 @@ await q("update work_items set operational_status = 'revision', completed_at = n
 // «Listo para entregar» = el último sector registra su ENTREGA FINAL (la marca de disponibilidad ya no cambia el estado).
 {
   await q("update work_items set operational_status = 'entregado' where id = $1", [wA1]);
-  const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO REPARADOR',NAME_A,'ENVASADO_MASIVO','5000','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [wA1]);
+  const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO REPARADOR',$2,'ENVASADO_MASIVO','5000','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [wA1, NAME_A]);
   await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,5000,'un','FINAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),5000)", [wA1, wdF.id, `e2e-final-pu-${RUN}`]);
 }
 await cardOf("SHAMPOO REPARADOR").getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60000 });

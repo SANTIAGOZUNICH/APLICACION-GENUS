@@ -68,7 +68,7 @@ try {
   await dir.page.getByText("Portal de Clientes").first().click();
   await dir.page.getByTestId("portal-users").waitFor({ timeout: 60_000 });
   await dir.page.getByLabel("Nombre del cliente").fill(NAME);
-  await dir.page.getByRole("button", { name: "Crear cliente y generar código" }).click();
+  await dir.page.getByRole("button", { name: "Crear cliente", exact: true }).click();
   await dir.page.locator("text=/Cliente creado/").first().waitFor({ timeout: 30_000 });
   const client = (await q("select id::text as id, public_code from portal_clients where display_name = $1", [NAME]))[0];
   check("Dirección crea el cliente «GENUS TEST» desde el panel (alias = nombre comercial)", Boolean(client) && (await q("select 1 from portal_client_aliases where client_id = $1::uuid and removed_at is null and name_key = $2", [client.id, NAME.toLowerCase()])).length === 1);
@@ -218,7 +218,7 @@ try {
   // «Listo para entregar» = el último sector registra su ENTREGA FINAL (la marca de disponibilidad ya no cambia el estado).
   {
     await q("update work_items set operational_status = 'entregado' where id = $1", [destDbId]);
-    const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO GENUS TEST',NAME,'ENVASADO_MASIVO','250','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [destDbId]);
+    const [wdF] = await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,'SHAMPOO GENUS TEST',$2,'ENVASADO_MASIVO','250','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO') returning id::text as id", [destDbId, NAME]);
     await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,250,'un','FINAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),250)", [destDbId, wdF.id, `e2e-final-pv-${RUN}`]);
   }
   await card.getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60_000 });

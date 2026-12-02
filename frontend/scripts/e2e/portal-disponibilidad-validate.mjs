@@ -120,12 +120,11 @@ check("confirmación con doble clic: UNA sola marca de 2.000", (await q("select 
 check("con todo lo terminado ya marcado el botón desaparece (no se duplica)", (await ep.getByTestId("mark-ready-btn").count()) === 0);
 await ep.screenshot({ path: `${OUT}/03-genus-os-marcado.png` });
 
-// ── Portal DESPUÉS: parcial ──
+// ── Portal DESPUÉS de marcar: la marca NO cambia el portal (#278: solo cuenta la ENTREGA FINAL del último sector) ──
 await pp.reload();
-const pnote = await pcard().getByTestId("partial-note").innerText();
-check("portal: disponibilidad parcial (solicitado 5.000 · disponible 2.000 · pendiente 3.000), NO «Listo» todavía", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado" && /disponible 2\.000/.test(pnote) && /pendiente 3\.000/.test(pnote) && /5\.000/.test(pnote), pnote);
-check("portal: fecha y hora de disponibilidad y mensaje de parte lista", (await pcard().getByTestId("available-since").count()) === 1 && (await pcard().getByTestId("stage-message").innerText()).includes("Una parte de tu pedido ya está lista"));
-await pp.screenshot({ path: `${OUT}/04-portal-parcial.png`, fullPage: true });
+const listoAvisos = async () => (await q("select body from portal_notifications where kind = 'LISTO_PARA_ENTREGAR' and client_id = $1::uuid order by created_at", [client.id]));
+check("portal tras marcar 2.000: sigue «En envasado», sin «disponible desde» y sin aviso de «listo» (la marca no es una entrega)", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado" && (await pcard().getByTestId("available-since").count()) === 0 && (await listoAvisos()).length === 0);
+await pp.screenshot({ path: `${OUT}/04-portal-marca-no-cambia.png`, fullPage: true });
 
 // ── El sector termina el resto y confirma las 3.000 nuevas ──
 await q("update work_items set finished_qty = '5000', operational_status = 'revision', completed_at = now() where id = $1", [workId]);
@@ -138,40 +137,36 @@ await ep.getByTestId("mark-ready-dialog").getByRole("button", { name: "Confirmar
 await ep.waitForFunction(() => document.querySelectorAll('[data-testid="mark-ready-marks"] > li').length >= 3, null, { timeout: 30000 });
 check("dos marcas (2.000 + 3.000), sin duplicar", (await q("select quantity from portal_availability_marks where work_item_id = $1 order by marked_at", [workId])).map((r) => r.quantity).join() === "2000,3000");
 await pp.reload();
-check("portal: todo confirmado → «Listo para entregar» con 5.000 disponibles", (await pcard().getByTestId("stage-pill").innerText()) === "Listo para entregar" && (await pcard().getByTestId("stage-message").innerText()) === "¡Tu producto está listo! Podés coordinar la entrega con nuestro equipo." && (await pcard().getByTestId("fact-available").innerText()).includes("5.000"));
-await pp.screenshot({ path: `${OUT}/05-portal-listo.png`, fullPage: true });
+check("portal con las dos marcas: sigue «En envasado» (marcar no equivale a entregar)", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado");
+check("marcar NO creó entregas ni líneas de entrega", (await q("select count(*)::int n from work_item_deliveries where work_item_id = $1", [workId]))[0].n === 0 && (await q("select count(*)::int n from work_item_delivery_lines where work_item_id = $1", [workId]))[0].n === 0);
 
-// ── Aviso interno del portal (sin correo): solo por la confirmación, sin duplicados ──
+// ── Entrega FINAL del último sector (Envasado) por la ruta real: parcial de 2.000 ──
+const deliverFinal = (qty) =>
+  ep.request.post("/api/v1/live-sync/operations", { data: { action: "deliver_work", workItemId: `native:${workId}`, actorSectorId: "ENVASADO_MASIVO", idempotencyKey: `e2e-fin-${RUN}-${Math.random().toString(36).slice(2)}`, deliverQuantity: qty, sourceSector: "ENVASADO_MASIVO", actualDeliveredAt: new Date().toISOString(), completion: { finishedQty: "5000", packingGroups: [{ cajas: 50, unidadesPorCaja: 100 }], packagingTotalUnits: 5000 } } });
 const cronRun = async () => (await admin.get("/api/cron/portal-sync", { headers: { authorization: "Bearer e2e-cron-secret" } })).json();
+const d1 = await deliverFinal(2000);
+check("Envasado registra su entrega final parcial de 2.000 (200)", d1.ok() && (await d1.json()).complete === false, String(d1.status()));
+await pp.reload();
+const pnote = await pcard().getByTestId("partial-note").innerText();
+check("portal: entrega final parcial → disponible 2.000 · pendiente 3.000 de 5.000, NO «Listo» todavía", (await pcard().getByTestId("stage-pill").innerText()) === "En envasado" && /disponible para retirar 2\.000/.test(pnote) && /pendiente de fabricación 3\.000/.test(pnote) && /5\.000/.test(pnote), pnote);
+check("portal: fecha y hora de disponibilidad y mensaje de parte lista", (await pcard().getByTestId("available-since").count()) === 1 && (await pcard().getByTestId("stage-message").innerText()).includes("Una parte de tu pedido ya está lista"));
+await pp.screenshot({ path: `${OUT}/05-portal-parcial.png`, fullPage: true });
 await cronRun();
 await cronRun();
-const mails = await q("select body from portal_notifications where kind = 'LISTO_PARA_ENTREGAR' and client_id = $1::uuid order by created_at", [client.id]);
-check("aviso «Tu producto está listo» una vez por confirmación (2) y sin duplicar al repetir el cron", mails.length === 2 && mails.some((m) => /2\.000/.test(m.body)) && mails.some((m) => /3\.000/.test(m.body)));
+check("aviso «Tu producto está listo» UNA vez por la entrega final de 2.000, sin duplicar al repetir el cron", (await listoAvisos()).length === 1 && /2\.000/.test((await listoAvisos())[0].body));
 check("no se encola ningún correo", (await q("select 1 from portal_email_outbox where kind = 'LISTO_PARA_ENTREGAR'")).length === 0);
 
-// ── Entrega física: mecanismo existente, aparte ──
-await q("insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status) values ($1,$2,$3,'ENVASADO_MASIVO','2000','un',now(),'E2E','ENVASADO_MASIVO','ENTREGADO')", [workId, PRODUCT, NAME]);
-const [wd] = await q("select id::text as id from work_item_deliveries where work_item_id = $1", [workId]);
-await q("insert into work_item_delivery_lines (work_item_id, delivery_id, idempotency_key, sequence, quantity, unit, kind, status, source_sector, delivered_by, delivered_by_sector, actual_delivered_at, cumulative_after) values ($1,$2,$3,1,2000,'un','PARCIAL','ACTIVA','ENVASADO_MASIVO','E2E','ENVASADO_MASIVO',now(),2000)", [workId, wd.id, `e2e-del-${RUN}`]);
-await pp.reload();
-const dnote = await pcard().getByTestId("fact-available").innerText();
-check("entrega parcial posterior: el portal muestra 3.000 disponibles y 2.000 entregados (la disponibilidad no es entrega)", dnote.includes("3.000") && (await pcard().getByTestId("fact-delivered").innerText()).includes("2.000"));
+// ── Rectificación: lo entregado consume primero la marca más antigua ──
 await ep.reload();
 await openDrawer(ep, true);
 await ep.getByTestId("mark-ready-marks").waitFor();
-const retractBtns = await ep.getByTestId("retract-mark-btn").count();
-check("rectificar: solo queda la marca de 3.000 (la de 2.000 ya fue entregada: sin «Retirar»)", retractBtns === 1);
+check("rectificar: solo queda la marca de 3.000 (la de 2.000 ya fue entregada: sin «Retirar»)", (await ep.getByTestId("retract-mark-btn").count()) === 1);
 await ep.getByTestId("retract-mark-btn").click();
 await ep.getByTestId("retract-reason").fill("Error de conteo de cajas");
 await ep.getByTestId("retract-confirm").click();
 await ep.getByTestId("mark-ready-btn").waitFor();
 check("rectificación auditada: la marca queda retirada con motivo y NADA se borra", (await q("select retract_reason, retracted_by from portal_availability_marks where work_item_id = $1 and retracted_at is not null", [workId]))[0]?.retract_reason === "Error de conteo de cajas" && (await q("select action from portal_availability_audit where work_item_id = $1 order by created_at", [workId])).map((r) => r.action).join() === "MARCAR,MARCAR,RETIRAR");
-await pp.reload();
-const afterNote = await pcard().getByTestId("stage-pill").innerText();
-const corr = await pp.getByTestId("bell").click().then(() => pp.getByRole("region", { name: "Notificaciones" }).innerText());
-check("portal tras rectificar: ya no figura «Listo» y el cliente ve la corrección del aviso anterior", afterNote !== "Listo para entregar" && /corregimos un aviso anterior/i.test(corr));
-await pp.screenshot({ path: `${OUT}/06-portal-rectificado.png` });
-check("la entrega física registrada NO se alteró", (await q("select quantity, status from work_item_delivery_lines where work_item_id = $1", [workId])).length === 1);
+check("la entrega final registrada NO se alteró con la rectificación", (await q("select quantity, status from work_item_delivery_lines where work_item_id = $1", [workId])).length === 1);
 
 // ── Permisos en el servidor ──
 const post = (ctx, data) => ctx.post("/api/v1/disponibilidad", { data });
@@ -191,8 +186,9 @@ check("el botón no aparece para un sector que no es el dueño del trabajo", (aw
 
 // ── Integridad ──
 const after = JSON.parse(await fingerprint());
-const b = JSON.parse(before);
-check("no se alteraron stock, movimientos, avisos internos ni el estado operativo del trabajo (solo lo que simula la prueba)", after[2][0].n === b[2][0].n && after[3][0].n === b[3][0].n);
+const b0 = JSON.parse(before);
+// «Marcar listo» avisa a Administración POR DISEÑO (os_notifications, emitBillingNotification) y la entrega final a Producción: no se compara ese conteo.
+check("no se alteró el stock ni los movimientos (marcar/entregar desde Envasado no consume MP)", after[2][0].n === b0[2][0].n);
 
 // ── Tablet y móvil ──
 for (const [name, opts] of [["tablet", { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }], ["movil", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }]]) {
@@ -212,6 +208,17 @@ for (const [name, opts] of [["tablet", { viewport: { width: 820, height: 1180 },
   await page.screenshot({ path: `${OUT}/07-genus-os-${name}.png` });
   await ctx.close();
 }
+
+// ── Entrega final del saldo (3.000): recién ahí «Listo para entregar» ──
+const d2 = await deliverFinal(3000);
+check("Envasado registra el saldo de 3.000: entrega completa (200)", d2.ok() && (await d2.json()).complete === true, String(d2.status()));
+await pp.reload();
+check("portal: entrega final completa → «Listo para entregar» con 5.000 disponibles", (await pcard().getByTestId("stage-pill").innerText()) === "Listo para entregar" && (await pcard().getByTestId("stage-message").innerText()) === "¡Tu producto está listo! Podés coordinar la entrega con nuestro equipo." && (await pcard().getByTestId("fact-available").innerText()).includes("5.000"));
+await pp.screenshot({ path: `${OUT}/06-portal-listo.png`, fullPage: true });
+await cronRun();
+await cronRun();
+const avisos = await listoAvisos();
+check("un aviso por cada entrega final (2.000 y 3.000), sin duplicar al repetir el cron", avisos.length === 2 && avisos.some((m) => /2\.000/.test(m.body)) && avisos.some((m) => /3\.000/.test(m.body)));
 
 await browser.close();
 await pool.end();

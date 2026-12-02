@@ -16,3 +16,10 @@ entrega-parcial-envasado
 circuito-invariantes
 circuito-integridad
 portal-vinculo-silencio
+circuito-completo
+portal-real-flow
+portal-usuarios
+portal-demo
+portal-disponibilidad
+delivery-packing
+produccion-edicion
