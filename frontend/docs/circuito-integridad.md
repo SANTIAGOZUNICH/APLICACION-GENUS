@@ -10,7 +10,7 @@ envía avisos retroactivos al cliente.
 | Pieza | Dónde |
 |---|---|
 | Cron | `src/app/api/cron/circuito-integridad/route.ts` (`Authorization: Bearer ${CRON_SECRET}`, igual que los otros crons). `vercel.json`: `7,22,37,52 * * * *`. `?mode=full\|light` fuerza la modalidad. |
-| Reglas puras (R01-R11) | `src/lib/circuito-integridad/rules.ts` (sin E/S; casos ± en `rules.test.ts`) y `types.ts` (catálogo, severidades) |
+| Reglas puras (R01-R14) | `src/lib/circuito-integridad/rules.ts` (sin E/S; casos ± en `rules.test.ts`) y `types.ts` (catálogo, severidades) |
 | Cargadores SQL (solo lectura, acotados) | `src/lib/circuito-integridad/sql.ts` — usan `loadFacts` / `resolvePedidoEstadosFromFacts` / `pedidoQuantitiesFromFacts` / `loadPortalOverview` / `loadNameIndex`: el detector **no reimplementa** el estado |
 | Orquestador | `runner.ts` (corrida, dedupe, resolución, autofix, alertas) |
 | Autocorrecciones | `autofix.ts` |
@@ -54,6 +54,9 @@ envía avisos retroactivos al cliente.
 | **R09c** | `work_items.portal_client_id` ≠ el de su pedido (prevalece el del pedido) | BAJA | **Sí**: alinea solo `work_items.portal_client_id` |
 | **R10** | Guardado LISTO_PARA_ENTREGAR cuyo derivado es anterior (cierre por estado, no por cantidad) | MEDIA | No |
 | **R11** | `packaging_total_units < finished_qty` (los dos «objetivos» difieren) | BAJA | No |
+| **R12** | Pedido ENTREGADO solo por el cierre automático histórico, sin entregas al cliente (el Portal no lo muestra como entregado; ver `portal-veracidad.md`) | ALTA | No |
+| **R13** | Trabajo asociado a un pedido de otro producto/cliente (sin palabras en común) | MEDIA | No |
+| **R14** | Pedidos duplicados: mismo cliente/ID, OP, producto y cantidad | ALTA | No |
 
 Dedupe: `dedupe_key = regla|sujeto|huella` (la huella son los valores que definen el problema; si cambian, es otro hallazgo). El índice único
 parcial `(dedupe_key) WHERE status='ABIERTO'` hace imposible duplicar un hallazgo abierto aunque corran dos cron a la vez.

@@ -245,10 +245,20 @@ export function OrdersPanel({ orders, products, archivedOrderIds, scope, canArch
 
         <div className="gp-viewbar">
           <span className="gp-note" data-testid="results-count">{active ? `${list.length} de ${tabTotal(rows, tab)} pedidos` : `${list.length} ${list.length === 1 ? "pedido" : "pedidos"}`}</span>
-          <div className="gp-viewbar-btns">
-            <button type="button" className="gp-link-btn" onClick={() => setAll("expanded")} data-testid="expand-all">Expandir todos</button>
-            <button type="button" className="gp-link-btn" onClick={() => setAll("collapsed")} data-testid="collapse-all">Minimizar todos</button>
-            <button type="button" className="gp-link-btn" onClick={() => void exportXlsx()} disabled={total === 0} data-testid="export-xlsx">Exportar a Excel</button>
+          <div className="gp-viewbar-btns" role="group" aria-label="Acciones de la lista">
+            <button type="button" className="gp-act" onClick={() => setAll("collapsed")} data-testid="collapse-all" disabled={list.length === 0}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 11 5-5 5 5M7 18l5-5 5 5" /></svg>
+              <span>Minimizar todos</span>
+            </button>
+            <button type="button" className="gp-act" onClick={() => setAll("expanded")} data-testid="expand-all" disabled={list.length === 0}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 6 5 5 5-5M7 13l5 5 5-5" /></svg>
+              <span>Expandir todos</span>
+            </button>
+            <button type="button" className="gp-act gp-act-xls" onClick={() => void exportXlsx()} disabled={total === 0} data-testid="export-xlsx">
+              <svg className="gp-act-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M8 13h8M8 17h8M12 11v8" /></svg>
+              <span>Exportar Excel</span>
+              <svg className="gp-act-dl" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" /></svg>
+            </button>
           </div>
         </div>
         {error ? <div className="gp-error" role="alert" data-testid="archive-error">{error}</div> : null}

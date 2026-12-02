@@ -6,7 +6,7 @@
 export type Severity = "BAJA" | "MEDIA" | "ALTA" | "CRITICA";
 
 export const RULE_CODES = [
-  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11",
+  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11", "R12", "R13", "R14",
 ] as const;
 export type RuleCode = (typeof RULE_CODES)[number];
 
@@ -55,6 +55,9 @@ export const RULE_CATALOG: Record<RuleCode, { label: string; severity: Severity;
   R09c: { label: "ID de cliente del trabajo distinto al del pedido", severity: "BAJA", autofix: true },
   R10: { label: "Pedido guardado «listo» sin evidencia de cierre", severity: "MEDIA", autofix: false },
   R11: { label: "Objetivo de cantidad divergente (embaladas < finalizadas)", severity: "BAJA", autofix: false },
+  R12: { label: "Pedido ENTREGADO sin evidencia de entrega al cliente", severity: "ALTA", autofix: false },
+  R13: { label: "Trabajo asociado a un pedido de otro producto o cliente", severity: "MEDIA", autofix: false },
+  R14: { label: "Pedidos duplicados (mismo cliente, OP, producto y cantidad)", severity: "ALTA", autofix: false },
 };
 
 /** Sectores que reciben la alerta interna (`os_notifications`). BAJA queda solo en la tabla de hallazgos. */

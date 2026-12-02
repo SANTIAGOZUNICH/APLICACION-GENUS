@@ -79,6 +79,7 @@ export function buildRows(orders: PortalOrderView[], products: PortalProductView
       }
     }
     const ordered = ps.map((p) => p.orderedAt).filter((d): d is string => !!d).sort()[0] ?? null;
+    // Fecha de entrega = SOLO entregas al cliente registradas (nunca un movimiento interno entre sectores).
     const lastDelivery = ps.map((p) => p.lastDeliveryAt).filter((d): d is string => !!d).sort().pop() ?? null;
     return {
       order,

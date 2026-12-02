@@ -48,12 +48,13 @@ describe("cantidades del Portal: pedido original de Producción", () => {
   it("26492: la entrada duplicada SIN cantidad no se muestra ni se cuenta (historial incluido)", () => {
     const o = entregado("26492", 5000, [{ quantity: 2000 }, { quantity: 640 }, { quantity: null, key: "delivery:dup" }, { quantity: null, key: "delivery:dup2" }]);
     expect(qs(o).delivered).toBe(2640);
-    expect(o.products[0]!.deliveries.map((d) => d.quantity).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([640, 2000]);
-    expect(o.deliveries).toHaveLength(2);
+    // Sin entregas AL CLIENTE registradas no se muestra historial: las entregas finales del último sector son internas.
+    expect(o.products[0]!.deliveries).toEqual([]);
+    expect(o.deliveries).toHaveLength(0);
   });
   it("entregas históricas solo sin cantidad se conservan (una por instante)", () => {
     const o = entregado("1", 100, [{ quantity: null, key: "delivery:a", at: "2026-10-10T10:00:00Z" }, { quantity: null, key: "delivery:b", at: "2026-10-10T10:00:00Z" }]);
-    expect(o.products[0]!.deliveries).toHaveLength(1);
+    expect(o.products[0]!.deliveries).toHaveLength(0); // movimientos internos: nunca entregas al cliente
   });
   it("26396: 3.000 solicitado, 2.905 entregado", () => {
     expect(qs(entregado("26396", 3000, [{ quantity: 2905 }]))).toMatchObject({ requested: 3000, delivered: 2905, pending: 0 });
@@ -70,7 +71,7 @@ describe("cantidades del Portal: pedido original de Producción", () => {
     const dels: RawDeliveryRow[] = [{ key: "line:t", workItemId: "v1", at: "2026-10-09T10:00:00Z", quantity: 5000, unit: "un." }, { key: "line:f", workItemId: "c1", at: "2026-10-10T10:00:00Z", quantity: 4900, unit: "un." }];
     const o = build([env, cod], [ev("v1", "RECEIVED_FROM_ELABORACION")], dels);
     expect(o.products[0]!.quantities.delivered).toBe(4900);
-    expect(o.deliveries.map((d) => d.quantity)).toEqual([4900]);
+    expect(o.deliveries).toHaveLength(0); // el tránsito y la entrega final son internos: sin entrega al cliente no hay historial
   });
   // Pedido ABIERTO (sin cierre de Producción): disponible = finalización productiva − entregas efectivas al cliente registradas.
   const abierto = (op: string, q: number, finals: number[], client: Array<{ id: string; quantity: number; at: string }> = [], estado = "LISTO_PARA_ENTREGAR") => {

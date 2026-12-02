@@ -232,3 +232,40 @@ export const remaining = (requested: number, done: number): number => Math.max(0
  */
 export const availableToPickUp = (produced: number, delivered: number): number => remaining(produced, delivered);
 export const overDelivered = (produced: number, delivered: number): number => Math.max(0, delivered - produced);
+
+// ───────────────────────────── Evidencia de entrega al cliente (veracidad del Portal) ─────────────────────────────
+
+/** Datos guardados de un pedido que permiten decidir si su «ENTREGADO» tiene evidencia de entrega al cliente. */
+export type ClosureEvidenceInput = {
+  /** `production_pedidos.estado` guardado. */
+  estado: string | null;
+  /** `production_pedidos.updated_at` (ISO). */
+  updatedAt: string | null;
+  /** Instante del último evento automático «todo entregado» (`ALL_WORK_DELIVERED`) que dejó el pedido en ENTREGADO; null = no hubo. */
+  autoClosedAt: string | null;
+  /** Entregas al cliente vigentes (no anuladas), regularizaciones vigentes y cierres con merma autorizados (evento PEDIDO_CERRADO_CON_MERMA). */
+  clientDeliveries: number;
+  adjustments: number;
+  authorizedClosures: number;
+};
+
+/** Ventana tras el evento automático dentro de la cual el pedido se considera «sin tocar por una persona». */
+export const AUTO_CLOSURE_UNTOUCHED_MS = 5_000;
+
+/**
+ * «ENTREGADO» SIN evidencia de entrega al cliente: el pedido quedó ENTREGADO únicamente por el cierre AUTOMÁTICO histórico
+ * (antes de separar «Listo» de «Entregado», `closePedidoIfAllDelivered` lo marcaba ENTREGADO al registrar la entrega final del último
+ * sector, que es un movimiento INTERNO). Sin entregas al cliente, sin regularización, sin cierre con merma autorizado y sin que nadie
+ * lo haya editado después, no hay evidencia de que el cliente lo haya recibido: no se muestra como entregado ni se le inventa fecha.
+ * Un cierre manual de Producción (estado editado a mano) o cualquier registro de entrega al cliente SÍ es evidencia.
+ */
+export function isClosureWithoutEvidence(e: ClosureEvidenceInput): boolean {
+  if (String(e.estado ?? "").trim().toUpperCase() !== "ENTREGADO") return false;
+  if (!e.autoClosedAt) return false;
+  if (e.clientDeliveries > 0 || e.adjustments > 0 || e.authorizedClosures > 0) return false;
+  const auto = Date.parse(e.autoClosedAt);
+  const upd = e.updatedAt ? Date.parse(e.updatedAt) : NaN;
+  if (!Number.isFinite(auto)) return false;
+  if (Number.isFinite(upd) && upd > auto + AUTO_CLOSURE_UNTOUCHED_MS) return false; // alguien lo tocó después: decisión humana
+  return true;
+}

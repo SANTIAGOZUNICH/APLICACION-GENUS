@@ -1,5 +1,5 @@
 /**
- * Catálogo de reglas del detector de inconsistencias (R01-R11) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
+ * Catálogo de reglas del detector de inconsistencias (R01-R14) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
  *
  * Cada regla recibe EVIDENCIA ya cargada (la arma `sql.ts` con las mismas funciones que el Portal y GENUS OS: `loadFacts`,
  * `resolvePedidoEstadosFromFacts`, `pedidoQuantitiesFromFacts`) y devuelve candidatos a hallazgo. No decide nada operativo:
@@ -457,6 +457,58 @@ export function ruleR11(rows: readonly TargetRow[]): Candidate[] {
     }));
   }
   return out;
+}
+
+// ───────────────────────── R12 / R13 / R14 — veracidad de lo que ve el cliente ─────────────────────────
+
+export type UnconfirmedClosureRow = { pedidoId: string; op: string | null; cliente: string | null; producto: string | null; q: number | null; autoClosedAt: string | null; clientId: string | null };
+/** R12 — pedido ENTREGADO únicamente por el cierre automático histórico: el Portal NO lo muestra como entregado; Producción debe confirmarlo o regularizarlo. */
+export function ruleR12(rows: readonly UnconfirmedClosureRow[]): Candidate[] {
+  return rows.map((r) =>
+    cand("R12", {
+      subjectType: "pedido", subjectId: r.pedidoId, clientId: r.clientId,
+      title: `${pedidoLabel(r)}: figura ENTREGADO sin entregas al cliente registradas`,
+      dedupeKey: `R12|${r.pedidoId}`,
+      details: { op: r.op, cliente: r.cliente, producto: r.producto, q: r.q, cierreAutomaticoAt: r.autoClosedAt, revisar: "Si el cliente ya lo retiró, registrá la entrega (o regularizá las unidades históricas); si no, el pedido sigue disponible para retirar. El Portal no lo muestra como entregado." },
+    }));
+}
+
+export type WorkCrossRow = { workId: string; pedidoId: string; op: string | null; workClient: string | null; pedidoClient: string | null; workProduct: string | null; pedidoProduct: string | null };
+const words = (v: string | null): Set<string> => new Set((v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3));
+/** «Distintos»: ambos tienen palabras y no comparten NINGUNA (evita falsos positivos por presentaciones o abreviaturas). */
+const unrelated = (a: string | null, b: string | null): boolean => {
+  const A = words(a), B = words(b);
+  if (!A.size || !B.size) return false;
+  for (const w of A) if (B.has(w)) return false;
+  return true;
+};
+/** R13 — un trabajo apunta a un pedido cuyo producto o cliente (nombre) no se parece al del trabajo: posible cruce de pedidos. */
+export function ruleR13(rows: readonly WorkCrossRow[]): Candidate[] {
+  const out: Candidate[] = [];
+  for (const r of rows) {
+    if (!unrelated(r.workProduct, r.pedidoProduct) && !unrelated(r.workClient, r.pedidoClient)) continue;
+    out.push(cand("R13", {
+      subjectType: "work", subjectId: r.workId,
+      title: `${r.op ? `OP ${r.op}: ` : ""}trabajo de «${r.workProduct ?? "?"}» (${r.workClient ?? "?"}) asociado al pedido de «${r.pedidoProduct ?? "?"}» (${r.pedidoClient ?? "?"})`,
+      dedupeKey: `R13|${r.workId}|${r.pedidoId}`,
+      details: { pedidoId: r.pedidoId, op: r.op, trabajoProducto: r.workProduct, pedidoProducto: r.pedidoProduct, trabajoCliente: r.workClient, pedidoCliente: r.pedidoClient, revisar: "Verificá que el trabajo esté asociado al pedido correcto; si es un cruce, el Portal puede mostrar cantidades o estados de otro pedido." },
+    }));
+  }
+  return out;
+}
+
+export type DuplicatePedidoRow = { ids: string[]; op: string; cliente: string | null; producto: string | null; q: number | null; estados: (string | null)[]; clientId: string | null };
+/** R14 — dos o más pedidos vivos con el mismo cliente, OP, producto y cantidad: el Portal mostraría el mismo pedido más de una vez. */
+export function ruleR14(rows: readonly DuplicatePedidoRow[]): Candidate[] {
+  return rows.filter((r) => r.ids.length > 1).map((r) => {
+    const ids = [...r.ids].sort();
+    return cand("R14", {
+      subjectType: "pedido", subjectId: ids[0]!, clientId: r.clientId,
+      title: `${pedidoLabel({ op: r.op, cliente: r.cliente, producto: r.producto })}: ${ids.length} pedidos idénticos${r.q != null ? ` (${r.q})` : ""}`,
+      dedupeKey: `R14|${ids.join(",")}`,
+      details: { pedidos: ids, estados: r.estados, q: r.q, revisar: "Confirmá si es un alta repetida; si lo es, anulá el duplicado desde Pedidos (el Portal no deduplica por su cuenta)." },
+    });
+  });
 }
 
 /** Clave de orden `op:<clave>` del push (misma que `orderKeyOf` cuando hay OP). */

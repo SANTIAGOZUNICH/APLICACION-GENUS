@@ -418,3 +418,27 @@
   .gp-tab { padding: 9px 4px; font-size: 13.5px; gap: 5px; }
   .gp-order-head h3 { font-size: 17px; }
 }
+
+/* Acciones de la lista: botones (no enlaces) con iconos, estados hover/active/disabled y animaciones sutiles. */
+.gp-viewbar-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.gp-act { appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 8px 14px; border-radius: 12px; border: 1.5px solid var(--gp-line); background: #fff; color: var(--gp-navy); font: inherit; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer; box-shadow: var(--gp-shadow-sm); transition: background .15s, border-color .15s, box-shadow .15s, transform .12s, color .15s; -webkit-tap-highlight-color: transparent; }
+.gp-act svg { flex: none; transition: transform .18s ease; }
+.gp-act:hover:not(:disabled) { background: var(--gp-sky-soft); border-color: var(--gp-sky); box-shadow: 0 4px 12px rgba(10, 53, 86, .10); transform: translateY(-1px); }
+.gp-act:hover:not(:disabled) svg { transform: translateY(-1px); }
+.gp-act[data-testid="expand-all"]:hover:not(:disabled) svg { transform: translateY(1px); }
+.gp-act:active:not(:disabled) { transform: translateY(0) scale(.97); box-shadow: var(--gp-shadow-sm); }
+.gp-act:focus-visible { outline: 3px solid #0064AE; outline-offset: 2px; }
+.gp-act:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+.gp-act-xls { background: linear-gradient(180deg, #25b27c, #1f9d6b); border-color: #1a8b5d; color: #fff; }
+.gp-act-xls:hover:not(:disabled) { background: linear-gradient(180deg, #2bbd86, #1f9d6b); border-color: #17805a; box-shadow: 0 6px 16px rgba(31, 157, 107, .30); }
+.gp-act-xls .gp-act-dl { opacity: .9; }
+.gp-act-xls:hover:not(:disabled) .gp-act-dl { transform: translateY(2px); }
+.gp-act-xls:disabled { background: #cfe9de; border-color: #cfe9de; color: #fff; }
+@media (max-width: 560px) {
+  .gp-viewbar { flex-direction: column; align-items: stretch; }
+  .gp-viewbar-btns { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .gp-act { padding: 8px 10px; font-size: 13.5px; min-width: 0; }
+  .gp-act span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gp-act-xls { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) { .gp-act, .gp-act svg { transition: none !important; transform: none !important; } }

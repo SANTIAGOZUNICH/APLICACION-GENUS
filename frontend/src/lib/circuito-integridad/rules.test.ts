@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNameIndex } from "@/lib/portal/client-link-rules";
 import {
   baMinutesSinceMidnight, commercialRankOfOs, evaluatePedido, isoWeekKey, pushOrderKeyOfOp, ruleR01, ruleR02, ruleR03, ruleR04, ruleR05a, ruleR05b, ruleR05c, ruleR06, ruleR06b, ruleR07a, ruleR07b, ruleR07c,
-  ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
+  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
 } from "./rules";
 import { RULE_CATALOG, RULE_CODES, alertSectorsFor } from "./types";
 
@@ -15,7 +15,7 @@ const ctx = { now: NOW, since: "2026-11-30" };
 
 describe("catálogo", () => {
   it("define las 19 claves de regla con severidad y bandera de autocorrección", () => {
-    expect(RULE_CODES).toHaveLength(19);
+    expect(RULE_CODES).toHaveLength(22);
     for (const c of RULE_CODES) expect(RULE_CATALOG[c].label.length).toBeGreaterThan(3);
     // Solo estas cinco reglas autocorrigen (las demás nunca).
     expect(RULE_CODES.filter((c) => RULE_CATALOG[c].autofix).sort()).toEqual(["R05b", "R06", "R07a", "R09a", "R09c"]);
@@ -279,5 +279,25 @@ describe("R11 — objetivo divergente", () => {
     expect(ruleR11([{ workId: "w1", pedidoId: null, packagingTotalUnits: 5000, finishedQty: "5000", sector: "ENVASADO_MASIVO" }])).toEqual([]);
     expect(ruleR11([{ workId: "w1", pedidoId: null, packagingTotalUnits: 10, finishedQty: "abc", sector: "ENVASADO_MASIVO" }])).toEqual([]);
     expect(ruleR11([{ workId: "w1", pedidoId: null, packagingTotalUnits: null, finishedQty: "5000", sector: "ENVASADO_MASIVO" }])).toEqual([]);
+  });
+});
+
+describe("R12/R13/R14 — veracidad de lo que ve el cliente", () => {
+  it("R12: un pedido ENTREGADO solo por el cierre automático genera hallazgo (ALTA, una vez por pedido)", () => {
+    const c = ruleR12([{ pedidoId: "p1", op: "26500", cliente: "ACME", producto: "Shampoo", q: 6000, autoClosedAt: "2026-12-01T10:00:00Z", clientId: "c1" }]);
+    expect(c).toHaveLength(1);
+    expect(c[0]).toMatchObject({ ruleCode: "R12", severity: "ALTA", subjectId: "p1", dedupeKey: "R12|p1", clientId: "c1" });
+  });
+  it("R13: producto o cliente sin ninguna palabra en común = cruce; presentaciones parecidas no", () => {
+    const base = { workId: "w1", pedidoId: "p1", op: "1", workClient: "ACME SA", pedidoClient: "ACME", workProduct: "Shampoo Plus 500 ml", pedidoProduct: "Shampoo Plus" };
+    expect(ruleR13([base])).toEqual([]);
+    expect(ruleR13([{ ...base, workProduct: "Crema nutritiva" }])[0]).toMatchObject({ ruleCode: "R13", dedupeKey: "R13|w1|p1" });
+    expect(ruleR13([{ ...base, workClient: "Otro Cliente SRL" }])).toHaveLength(1);
+    expect(ruleR13([{ ...base, workProduct: null }])).toEqual([]);
+  });
+  it("R14: pedidos idénticos = un hallazgo estable por grupo; uno solo no", () => {
+    const row = { ids: ["b", "a"], op: "26500", cliente: "ACME", producto: "Shampoo", q: 6000, estados: ["ENTREGADO", "INGRESO"], clientId: null };
+    expect(ruleR14([row])[0]).toMatchObject({ ruleCode: "R14", subjectId: "a", dedupeKey: "R14|a,b" });
+    expect(ruleR14([{ ...row, ids: ["a"] }])).toEqual([]);
   });
 });
