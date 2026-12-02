@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  availableToPickUp, closureState, duplicateFinalDeliveries, finalDeliveries, finalWorks, isDeliveredComplete, isPlanningStub, isTransit, overDelivered,
+  availableToPickUp, closureState, isClosureWithoutEvidence, duplicateFinalDeliveries, finalDeliveries, finalWorks, isDeliveredComplete, isPlanningStub, isTransit, overDelivered,
   parseQuantity, parseQuantityByUnit, readByUnit, remaining, workTarget, type RuleWork,
 } from "./rules";
 import { deriveProductStage, type WorkFact } from "@/lib/portal/stage-rules";
@@ -127,5 +127,24 @@ describe("pendiente / disponible (D6, D10)", () => {
     expect(availableToPickUp(100, 150)).toBe(0);
     expect(overDelivered(100, 150)).toBe(50);
     expect(overDelivered(150, 100)).toBe(0);
+  });
+});
+
+describe("isClosureWithoutEvidence — «ENTREGADO» solo por el cierre automático histórico", () => {
+  const base = { estado: "ENTREGADO", updatedAt: "2026-12-01T10:00:02Z", autoClosedAt: "2026-12-01T10:00:00Z", clientDeliveries: 0, adjustments: 0, authorizedClosures: 0 };
+  it("sin entregas al cliente, sin regularización, sin cierre autorizado y sin edición posterior: SIN evidencia", () => {
+    expect(isClosureWithoutEvidence(base)).toBe(true);
+  });
+  it("cualquier evidencia lo valida: entrega al cliente, regularización o cierre con merma autorizado", () => {
+    expect(isClosureWithoutEvidence({ ...base, clientDeliveries: 1 })).toBe(false);
+    expect(isClosureWithoutEvidence({ ...base, adjustments: 1 })).toBe(false);
+    expect(isClosureWithoutEvidence({ ...base, authorizedClosures: 1 })).toBe(false);
+  });
+  it("si una persona lo editó después del evento automático, es decisión humana (con evidencia)", () => {
+    expect(isClosureWithoutEvidence({ ...base, updatedAt: "2026-12-01T10:05:00Z" })).toBe(false);
+  });
+  it("sin evento automático (cierre manual de Producción) o con otro estado: nunca se cuestiona", () => {
+    expect(isClosureWithoutEvidence({ ...base, autoClosedAt: null })).toBe(false);
+    expect(isClosureWithoutEvidence({ ...base, estado: "LISTO_PARA_ENTREGAR" })).toBe(false);
   });
 });

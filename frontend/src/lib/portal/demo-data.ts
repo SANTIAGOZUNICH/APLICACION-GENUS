@@ -50,7 +50,7 @@ function baseWork(over: Partial<RawWorkRow> & Pick<RawWorkRow, "id" | "product" 
 export type DemoState = { confirmations: Record<string, string> };
 
 /** Claves (internas, solo de la demo) de las entregas ficticias. */
-export const DEMO_DELIVERY_KEYS = { parcial: "line:demo-d1", pendiente: "line:demo-d2", confirmada: "line:demo-d3" } as const;
+export const DEMO_DELIVERY_KEYS = { parcial: "line:demo-d1", pendiente: "cd:demo-d2", confirmada: "cd:demo-d3" } as const;
 
 export function buildDemoOverview(sessionId: string, now: Date, state: DemoState, calendar: BusinessCalendarOptions = {}) {
   const clientId = `${D}:${sessionId}`;
@@ -75,12 +75,17 @@ export function buildDemoOverview(sessionId: string, now: Date, state: DemoState
   const deliveries: RawDeliveryRow[] = [
     { key: "line:demo-d0", workItemId: "demo-w3", at: ago(now, 5), quantity: 1500, unit: "un." },
     { key: DEMO_DELIVERY_KEYS.parcial, workItemId: "demo-w4", at: ago(now, 72), quantity: 2000, unit: "un." },
-    { key: DEMO_DELIVERY_KEYS.pendiente, workItemId: "demo-w5", at: ago(now, 48), quantity: 800, unit: "un." },
-    { key: DEMO_DELIVERY_KEYS.confirmada, workItemId: "demo-w6", at: ago(now, 216), quantity: 1200, unit: "un." },
+    { key: "line:demo-d2f", workItemId: "demo-w5", at: ago(now, 48), quantity: 800, unit: "un." },
+    { key: "line:demo-d3f", workItemId: "demo-w6", at: ago(now, 216), quantity: 1200, unit: "un." },
+  ];
+  // Entregas EFECTIVAS al cliente (las que se muestran y se confirman): solo de los dos pedidos entregados de la demostración.
+  const clientDeliveries = [
+    { id: "demo-d2", pedidoId: "demo-p5", quantity: 800, at: ago(now, 48) },
+    { id: "demo-d3", pedidoId: "demo-p6", quantity: 1200, at: ago(now, 216) },
   ];
   const confirmations = new Map<string, ConfirmationInfo>([[DEMO_DELIVERY_KEYS.confirmada, { at: ago(now, 192), by: "demostracion@genus.demo" }]]);
   for (const [key, at] of Object.entries(state.confirmations)) confirmations.set(key, { at, by: "demostracion@genus.demo" });
-  const overview = buildOverview({ clientId, works, deliveries, events, confirmations, now, calendar });
+  const overview = buildOverview({ clientId, works, deliveries, events, clientDeliveries, confirmations, now, calendar });
 
   const sorted = (id: string) => overview.products.find((p) => p.product === id);
   const ready = sorted("Sérum antiedad");

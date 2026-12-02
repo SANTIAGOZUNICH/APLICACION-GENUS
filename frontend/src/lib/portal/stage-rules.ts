@@ -322,7 +322,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
         quantities: { unit, requested, delivered: ctx.clientDelivered ? Math.max(clientQty, produced) : clientQty, pending: 0, available: 0, mixedUnits },
         partialDelivery: false,
         lastDeliveryAt,
-        milestones: milestonesOf(elab, entry.at, listoAt, (ctx.clientDelivered ? ctx.clientDeliveredAt : null) ?? ctx.lastClientDeliveryAt ?? ctx.clientDeliveredAt ?? lastDeliveryAt),
+        milestones: milestonesOf(elab, entry.at, listoAt, ctx.lastClientDeliveryAt ?? ctx.clientDeliveredAt ?? null), // NUNCA la fecha de una entrega final INTERNA (lastDeliveryAt): solo entregas al cliente o la fecha del cierre de Producción,
         readyWorks: [],
         availableSince: null,
         scheduleReached: null,

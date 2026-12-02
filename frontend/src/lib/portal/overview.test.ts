@@ -29,8 +29,8 @@ function row(over: Partial<RawWorkRow> = {}): RawWorkRow {
   };
 }
 const assigned = (id: string, at = "2026-10-05T13:00:00Z"): RawEventRow => ({ workItemId: id, type: "ITEM_ASSIGNED", at });
-const build = (works: RawWorkRow[], extra: { deliveries?: RawDeliveryRow[]; events?: RawEventRow[]; marks?: RawMarkRow[]; confirmations?: Map<string, { at: string; by: string }> } = {}) =>
-  buildOverview({ clientId: CLIENT, works, deliveries: extra.deliveries ?? [], events: extra.events ?? [], marks: extra.marks ?? [], confirmations: extra.confirmations ?? new Map(), now: NOW });
+const build = (works: RawWorkRow[], extra: { deliveries?: RawDeliveryRow[]; events?: RawEventRow[]; marks?: RawMarkRow[]; clientDeliveries?: Array<{ id: string; pedidoId: string; quantity: number; at: string }>; confirmations?: Map<string, { at: string; by: string }> } = {}) =>
+  buildOverview({ clientId: CLIENT, works, deliveries: extra.deliveries ?? [], events: extra.events ?? [], marks: extra.marks ?? [], clientDeliveries: extra.clientDeliveries ?? [], confirmations: extra.confirmations ?? new Map(), now: NOW });
 
 describe("vista del cliente", () => {
   it("un pedido con varios productos: una tarjeta por producto, cada una con su propia etapa", () => {
@@ -96,9 +96,26 @@ describe("vista del cliente", () => {
   it("entrega efectiva al cliente (estado del pedido ENTREGADO): las entregas se listan y se puede confirmar recepción", () => {
     const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO", pedidoEstadoAt: "2026-10-20T10:00:00Z" });
     const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
+    const o = build([v], { deliveries: [del], clientDeliveries: [{ id: "CD1", pedidoId: "PEDIDO-UUID-A", quantity: 5000, at: "2026-10-20T09:00:00Z" }] });
+    expect(o.products[0]).toMatchObject({ stage: "ENTREGADO", deliveredAt: "2026-10-20T09:00:00Z" });
+    expect(o.deliveries[0]).toMatchObject({ quantity: 5000, deliveredAt: "2026-10-20T09:00:00Z", canConfirm: true, confirmation: null });
+  });
+
+  it("ENTREGADO por cierre de Producción SIN entregas al cliente: se muestra entregado con la fecha del CIERRE; nunca la de la entrega final interna ni filas de historial", () => {
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO", pedidoEstadoAt: "2026-10-20T10:00:00Z" });
+    const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
     const o = build([v], { deliveries: [del] });
     expect(o.products[0]).toMatchObject({ stage: "ENTREGADO", deliveredAt: "2026-10-20T10:00:00Z" });
-    expect(o.deliveries[0]).toMatchObject({ quantity: 5000, canConfirm: true, confirmation: null });
+    expect(o.deliveries).toHaveLength(0);
+  });
+
+  it("«ENTREGADO» SOLO por el cierre automático histórico (sin evidencia de entrega al cliente): no es entregado; queda LISTO y sin fecha ni entregas de cliente", () => {
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO", pedidoEstadoAt: "2026-12-01T10:00:00Z", closureUnconfirmed: true });
+    const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-12-01T10:00:00Z", quantity: 5000, unit: "un." };
+    const o = build([v], { deliveries: [del] });
+    expect(o.products[0]).toMatchObject({ stage: "LISTO", deliveredAt: null, commercial: { id: 5 } });
+    expect(o.orders[0]!.status.id).toBe(5);
+    expect(o.deliveries).toHaveLength(0);
   });
 
   it("entrega final del último sector SIN entrega efectiva: LISTO (no entregado) y sin entregas confirmables", () => {
@@ -112,7 +129,7 @@ describe("vista del cliente", () => {
   it("recepción ya confirmada: no se puede confirmar de nuevo", () => {
     const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "entregado", pedidoEstado: "ENTREGADO" });
     const del: RawDeliveryRow = { key: "line:L1", workItemId: "w-v", at: "2026-10-19T12:00:00Z", quantity: 5000, unit: "un." };
-    const o = build([v], { deliveries: [del], confirmations: new Map([["line:L1", { at: "2026-10-19T14:00:00Z", by: "ana@acme.com" }]]) });
+    const o = build([v], { deliveries: [del], clientDeliveries: [{ id: "CD1", pedidoId: "PEDIDO-UUID-A", quantity: 5000, at: "2026-10-19T12:00:00Z" }], confirmations: new Map([["cd:CD1", { at: "2026-10-19T14:00:00Z", by: "ana@acme.com" }]]) });
     expect(o.products[0]!.stage).toBe("ENTREGADO");
     expect(o.deliveries[0]).toMatchObject({ canConfirm: false, confirmation: { by: "ana@acme.com" } });
   });

@@ -13,6 +13,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { parseQuantity } from "@/lib/entregas/rules";
+import { isClosureWithoutEvidence } from "@/lib/circuito/rules";
 import { getDb } from "@/lib/db/client";
 import { isMissingSchemaError } from "@/lib/db/missing-schema";
 import { osNotifications } from "@/lib/db/schema";
@@ -137,6 +138,35 @@ export async function loadClientPedidos(db: SqlExec, clientId: string, nameIndex
     }));
 }
 
+/**
+ * Pedidos (de la lista) cuyo «ENTREGADO» NO tiene evidencia de entrega al cliente (`isClosureWithoutEvidence`): quedaron ENTREGADO solo por
+ * el cierre automático histórico de la entrega final interna. Solo lectura; sin las tablas 0102/0103 no hay evidencia propia y se
+ * considera la lista vacía de entregas.
+ */
+export async function loadUnconfirmedClosures(db: SqlExec, pedidoIds: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!pedidoIds.length) return out;
+  const run = async <T,>(f: () => Promise<T>, fallback: T): Promise<T> => {
+    try { return await f(); } catch (err) { if (isMissingSchemaError(err)) return fallback; throw err; }
+  };
+  const base = (await db.execute(sql`
+    select p.id::text as id, p.estado, p.updated_at,
+           (select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = 'ENTREGADO' and e.event = 'ALL_WORK_DELIVERED') as auto_at,
+           (select count(*)::int from production_pedido_status_events e where e.pedido_id = p.id and e.event = 'PEDIDO_CERRADO_CON_MERMA') as authorized
+      from production_pedidos p where p.id in (${inList(pedidoIds)}) and upper(coalesce(p.estado, '')) = 'ENTREGADO'`)).rows as Row[];
+  if (!base.length) return out;
+  const ids = base.map((r) => String(r.id));
+  const cds = await run(async () => (await db.execute(sql`select production_pedido_id::text as pid, count(*)::int as n from production_pedido_client_deliveries where production_pedido_id in (${inList(ids)}) and voided_at is null group by 1`)).rows as Row[], []);
+  const adj = await run(async () => (await db.execute(sql`select production_pedido_id::text as pid, count(*)::int as n from production_pedido_production_adjustments where production_pedido_id in (${inList(ids)}) and voided_at is null group by 1`)).rows as Row[], []);
+  const cdN = new Map(cds.map((r) => [String(r.pid), Number(r.n)]));
+  const adjN = new Map(adj.map((r) => [String(r.pid), Number(r.n)]));
+  for (const r of base) {
+    const id = String(r.id);
+    if (isClosureWithoutEvidence({ estado: str(r.estado), updatedAt: isoOrNull(r.updated_at), autoClosedAt: isoOrNull(r.auto_at), clientDeliveries: cdN.get(id) ?? 0, adjustments: adjN.get(id) ?? 0, authorizedClosures: Number(r.authorized ?? 0) })) out.add(id);
+  }
+  return out;
+}
+
 /** Trae las filas operativas de esos trabajos. Lista blanca de columnas: nada confidencial se selecciona. */
 export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientFacts> {
   if (!workIds.length) return { works: [], deliveries: [], events: [], marks: [], pedidos: [], clientDeliveries: [], productionAdjustments: [] };
@@ -193,6 +223,8 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     }
   }
 
+  const unconfirmed = await loadUnconfirmedClosures(db, pedidoIds);
+
   return {
     pedidos: [],
     productionAdjustments: adj.map((r): RawProductionAdjustmentRow => ({ id: String(r.id), pedidoId: String(r.pedido_id), quantity: Number(r.quantity) })),
@@ -227,6 +259,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         pedidoQ: r.pedido_q == null || !Number.isFinite(Number(r.pedido_q)) ? null : Number(r.pedido_q),
         qualityStatus: str(r.quality_status),
         reworkOpen: r.rework_open === true,
+        closureUnconfirmed: r.pedido_id ? unconfirmed.has(String(r.pedido_id)) : false,
       })
     ),
     events: events.map((r): RawEventRow => ({ workItemId: String(r.work_item_id), type: String(r.type), at: isoOrNull(r.created_at)! })),

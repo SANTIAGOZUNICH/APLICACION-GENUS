@@ -71,6 +71,8 @@ export type RawWorkRow = {
   qualityStatus?: string | null;
   /** «Rehacer» pedido por Producción y todavía sin volver a terminar (work_items.rework_requested_at): reproceso abierto. NUNCA sale del servidor. */
   reworkOpen?: boolean;
+  /** «ENTREGADO» solo por el cierre automático histórico, sin evidencia de entrega al cliente (`isClosureWithoutEvidence`): no cuenta como entregado. */
+  closureUnconfirmed?: boolean;
   /** production_pedidos.estado: el pedido ya fue ENVIADO a un sector por Producción (NUNCA sale del servidor). */
   pedidoEstado?: string | null;
   /** production_pedidos.updated_at: cuándo se registró el último estado del pedido (fecha de «Listo»/«Entregado» manual). */
@@ -282,7 +284,7 @@ export function toWorkFact(
 export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string, clientDeliveries: readonly ClientDeliveryFact[] = [], adjustments: readonly ProductionAdjustmentFact[] = []) {
   const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
   // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
-  const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
+  const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO" && !rows.some((r) => r.closureUnconfirmed === true);
   const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
   const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
   const adjustQty = sumAdjustments(adjustments);
@@ -307,7 +309,7 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
         substage: null,
         internalStage: "ENTREGADO",
         quantities: { ...derived.quantities, pending: 0 },
-        milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? derived.lastDeliveryAt ?? estadoAt },
+        milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? lastClientAt ?? estadoAt },
       }
     : derived;
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
@@ -364,6 +366,7 @@ export function buildOverview(input: {
     const pedidoId = g.rows.find((r) => r.productionPedidoId)?.productionPedidoId ?? null;
     const myClientDels = pedidoId ? (input.clientDeliveries ?? []).filter((c) => c.pedidoId === pedidoId) : [];
     const myAdjusts = pedidoId ? (input.productionAdjustments ?? []).filter((c) => c.pedidoId === pedidoId) : [];
+    const lastClientAt = myClientDels.map((c) => c.at).sort().at(-1) ?? null;
     const resolved = resolveProductGroup(g.rows, g.facts, today, myClientDels, myAdjusts);
     if (!resolved) continue;
     const { stage, commercial, cs, estadoAt } = resolved;
@@ -384,11 +387,11 @@ export function buildOverview(input: {
 
     // Las entregas finales registradas por el último sector son un movimiento interno (el producto queda LISTO): al cliente se le
     // muestran como «entregas» (y puede confirmar recepción) recién cuando la entrega efectiva está registrada (ENTREGADO).
-    // Historial: TODAS las entregas efectivas al cliente (fecha y cantidad). Un pedido cerrado SIN registros (histórico) conserva lo que
-    // mostraba: las entregas finales del último sector.
+    // Historial: SOLO las entregas efectivas al cliente registradas (fecha y cantidad). Nunca se reinterpreta una entrega final interna
+    // (último sector → Depósito/stock) como entrega al cliente: sin evidencia no hay fila ni fecha de entrega.
     const histRows: Array<{ key: string; at: string; quantity: number | null; unit: string | null }> = myClientDels.length
       ? myClientDels.map((c) => ({ key: `cd:${c.id}`, at: c.at, quantity: c.quantity, unit: c.unit ?? stage.quantities.unit }))
-      : cs.id === 6 ? finalDeliveriesOf(g.facts).map((d) => ({ key: d.key, at: d.at, quantity: d.quantity, unit: d.unit })) : [];
+      : []; // sin entregas al cliente registradas NO se muestra nada: las entregas finales del último sector son movimientos INTERNOS
     const dels: PortalDeliveryView[] = histRows
       .sort((a, b) => (a.at < b.at ? 1 : -1))
       .map((d) => {
@@ -418,8 +421,8 @@ export function buildOverview(input: {
       partialDelivery: stage.partialDelivery,
       countdown,
       progressPct: visualProgress(stage.stage, stage.substage, countdown),
-      lastDeliveryAt: stage.lastDeliveryAt,
-      deliveredAt: cs.id === 6 ? (stage.milestones.entregado ?? stage.lastDeliveryAt ?? estadoAt) : null,
+      lastDeliveryAt: lastClientAt,
+      deliveredAt: cs.id === 6 ? (stage.milestones.entregado ?? estadoAt) : null,
       availableSince: stage.availableSince,
       timeline: timelineOf(stage.stage, stage.milestones),
       deliveries: dels,

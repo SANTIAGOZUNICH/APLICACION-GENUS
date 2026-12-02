@@ -2,7 +2,7 @@ import "server-only";
 
 import { sql } from "drizzle-orm";
 import { isMissingSchemaError } from "@/lib/db/missing-schema";
-import { findPedidoWorkIds, loadFacts, loadPortalOverview } from "@/lib/portal/data-service";
+import { findPedidoWorkIds, loadFacts, loadPortalOverview, loadUnconfirmedClosures } from "@/lib/portal/data-service";
 import { loadNameIndex } from "@/lib/portal/client-link";
 import { codificadoChildren, opaque, toWorkFact } from "@/lib/portal/overview";
 import { finalDeliveriesOf, sumAdjustments, sumDeliveries } from "@/lib/portal/quantities";
@@ -10,8 +10,8 @@ import { pedidoQuantitiesFromFacts, resolvePedidoEstadosFromFacts } from "@/lib/
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
 import { isoOrNull, str, type Row, type SqlExec } from "@/lib/portal/store";
 import {
-  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, evaluatePedido,
-  type ClientDeliveryDupRow, type FinalLineDupRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
+  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, evaluatePedido,
+  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
 } from "./rules";
 import type { Candidate, RuleCode } from "./types";
 
@@ -215,6 +215,45 @@ export async function collectVinculo(db: SqlExec): Promise<RuleGroupResult[]> {
     { group: "R09a", codes: ["R09a"], candidates: all.filter((c) => c.ruleCode === "R09a"), scope: truncated ? { all: false, subjects: new Set(sinId.map((p) => p.id)) } : { all: true }, truncated },
     { group: "R09b", codes: ["R09b"], candidates: all.filter((c) => c.ruleCode === "R09b"), scope: { all: true }, truncated },
     { group: "R09c", codes: ["R09c"], candidates: ruleR09c(rowsC), scope: { all: true }, truncated: divergent.length >= ROW_LIMIT },
+  ];
+}
+
+// ───────────────────────── R12 / R13 / R14 — veracidad de lo que ve el cliente ─────────────────────────
+
+export async function collectTruthfulness(db: SqlExec): Promise<RuleGroupResult[]> {
+  // R12: pedidos ENTREGADO cuyo único antecedente es el cierre automático histórico (misma regla que el Portal: `isClosureWithoutEvidence`).
+  const cands = (await db.execute(sql`
+    select p.id::text as id, p.op, p.cliente, p.producto, p.q, p.portal_client_id::text as cid,
+           (select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = 'ENTREGADO' and e.event = 'ALL_WORK_DELIVERED') as auto_at
+      from production_pedidos p
+     where p.deleted_at is null and upper(coalesce(p.estado, '')) = 'ENTREGADO'
+       and exists (select 1 from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = 'ENTREGADO' and e.event = 'ALL_WORK_DELIVERED')
+     order by p.updated_at desc limit ${ROW_LIMIT * 5}`)).rows as Row[];
+  const flagged = await loadUnconfirmedClosures(db, cands.map((r) => String(r.id)));
+  const r12 = ruleR12(cands.filter((r) => flagged.has(String(r.id))).map((r): UnconfirmedClosureRow => ({ pedidoId: String(r.id), op: str(r.op), cliente: str(r.cliente), producto: str(r.producto), q: r.q == null ? null : Number(r.q), autoClosedAt: isoOrNull(r.auto_at), clientId: r.cid ? String(r.cid) : null })));
+
+  // R13: trabajos cuyo producto o cliente no se parece al de su pedido.
+  const cross = (await db.execute(sql`
+    select w.id::text as id, w.production_pedido_id::text as pid, p.op, w.client as wclient, p.cliente as pclient, w.product as wproduct, p.producto as pproduct
+      from work_items w join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
+     where ${LIVE} and w.sector::text <> 'ELABORACION' and coalesce(p.producto, '') <> '' and coalesce(w.product, '') <> ''
+     order by w.updated_at desc limit 5000`)).rows as Row[];
+  const r13 = ruleR13(cross.map((r): WorkCrossRow => ({ workId: String(r.id), pedidoId: String(r.pid), op: str(r.op), workClient: str(r.wclient), pedidoClient: str(r.pclient), workProduct: str(r.wproduct), pedidoProduct: str(r.pproduct) })).slice(0, 5000)).slice(0, ROW_LIMIT);
+
+  // R14: pedidos vivos idénticos (mismo cliente/ID, OP, producto y cantidad).
+  const dups = (await db.execute(sql`
+    select array_agg(p.id::text order by p.created_at) as ids, min(p.op) as op, min(p.cliente) as cliente, min(p.producto) as producto, min(p.q) as q, array_agg(p.estado order by p.created_at) as estados, min(p.portal_client_id::text) as cid
+      from production_pedidos p
+     where p.deleted_at is null and coalesce(btrim(p.op), '') <> ''
+     group by lower(btrim(p.op)), lower(btrim(coalesce(p.producto, ''))), p.q, coalesce(p.portal_client_id::text, lower(btrim(coalesce(p.cliente, ''))))
+    having count(*) > 1 limit ${ROW_LIMIT}`)).rows as Row[];
+  const toArr = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : String(v ?? "").replace(/^\{|\}$/g, "").split(",").filter(Boolean));
+  const r14 = ruleR14(dups.map((r): DuplicatePedidoRow => ({ ids: toArr(r.ids), op: String(r.op), cliente: str(r.cliente), producto: str(r.producto), q: r.q == null ? null : Number(r.q), estados: toArr(r.estados), clientId: r.cid ? String(r.cid) : null })));
+
+  return [
+    { group: "R12", codes: ["R12"], candidates: r12, scope: { all: true }, truncated: cands.length >= ROW_LIMIT * 5 },
+    { group: "R13", codes: ["R13"], candidates: r13, scope: { all: true }, truncated: cross.length >= 5000 },
+    { group: "R14", codes: ["R14"], candidates: r14, scope: { all: true }, truncated: dups.length >= ROW_LIMIT },
   ];
 }
 
