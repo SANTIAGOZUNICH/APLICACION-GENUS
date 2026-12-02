@@ -24,3 +24,9 @@ No se pudo contrastar con datos reales (sin acceso a producción): la consulta A
 
 ## Pruebas
 `rules.test.ts` (evidencia, R12–R14), `overview.test.ts`, `portal-veracidad.db.integration.test.ts` (Postgres, en CI), E2E del Portal.
+
+## Cómo verificar en producción (solo lectura)
+1. Ejecutar la consulta **A** de `scripts/sql/portal-veracidad-auditoria.sql`: las filas `SIN_EVIDENCIA` son las que el Portal dejó de mostrar como entregadas (ahora «Listo para entregar»).
+2. Consultas **B** (duplicados), **C** (cruces) y **E** (todo lo de 6.000 u.) para ubicar el pedido que no debería existir; **D** con el id de un pedido para comparar entregas internas vs al cliente.
+3. El detector (R12–R14) deja el mismo listado como alertas internas con el cron `circuito-integridad`.
+4. Para dar un pedido por entregado: registrar la entrega al cliente o regularizar; para anular un duplicado: anularlo desde Pedidos. Nada de esto se hace automáticamente.
