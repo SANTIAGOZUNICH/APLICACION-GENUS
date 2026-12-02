@@ -122,14 +122,15 @@ check("contraseña incorrecta: mensaje genérico, sin acceso", (await d.getByTes
 await portalLogin(d, UA);
 check("bienvenida con el nombre del cliente", (await d.getByTestId("welcome").innerText()).includes(`Cliente A ${RUN}`));
 const cards = d.getByTestId("product-card");
+const openHistory = async () => { if (!(await d.getByTestId("history").evaluate((e) => e.open))) await d.locator('[data-testid="history"] > summary').click(); };
 check("dos productos EN PROCESO del cliente (el entregado está en su pestaña), ninguno de otro", (await cards.count()) === 2 && (await d.getByText("GEL SOLO DE B").count()) === 0);
 check("resumen: 2 en proceso, 1 listo para retirar (5.000 u.), 1 entregado; contadores de pestañas", (await d.getByTestId("sum-process").innerText()) === "2" && (await d.getByTestId("sum-ready").innerText()) === "1" && /5\.000/.test(await d.getByTestId("sum-available").innerText()) && (await d.getByTestId("sum-delivered").innerText()) === "1" && (await d.getByTestId("count-proceso").innerText()) === "2" && (await d.getByTestId("count-entregados").innerText()) === "1" && (await d.getByTestId("count-archivados").innerText()) === "0");
 const elabCard = cards.filter({ hasText: "SHAMPOO REPARADOR" });
-check("Elaboración: mensaje oficial y cuenta regresiva en días hábiles", (await elabCard.getByTestId("stage-message").innerText()) === "Estamos elaborando tu producto en nuestro laboratorio." && /día/.test(await elabCard.getByTestId("eta").innerText()), await elabCard.getByTestId("eta").innerText());
+check("Elaboración: sin textos explicativos; fecha estimada y cantidad solicitada", (await elabCard.getByTestId("stage-message").count()) === 0 && /Estimado/.test(await elabCard.getByTestId("dates").innerText()) && (await elabCard.getByTestId("fact-requested").innerText()).includes("300"), await elabCard.getByTestId("dates").innerText());
 const listoCard = cards.filter({ hasText: "CREMA NUTRITIVA" });
-check("Listo para entregar: mensaje oficial y cantidad disponible", (await listoCard.getByTestId("stage-message").innerText()) === "¡Tu producto está listo! Podés coordinar la entrega con nuestro equipo." && /5\.000/.test(await listoCard.innerText()));
+check("Listo para entregar: cantidad lista para retirar y sin textos explicativos", /5\.000/.test(await listoCard.getByTestId("fact-available").innerText()) && (await listoCard.getByTestId("stage-message").count()) === 0);
 await d.getByTestId("tab-entregados").click();
-check("Entregado: mensaje oficial", (await cards.filter({ hasText: "SERUM ENTREGADO" }).getByTestId("stage-message").innerText()) === "Tu producto fue entregado. ¡Gracias por confiar en Laboratorio Genus!");
+check("Entregado: estado, cantidad entregada y fecha del cliente", (await d.getByTestId("order-status").filter({ hasText: "Entregado" }).count()) === 1 && /1\.200/.test(await cards.filter({ hasText: "SERUM ENTREGADO" }).getByTestId("fact-delivered").innerText()) && /Entregado \d{2}\/\d{2}\/\d{4}/.test(await cards.filter({ hasText: "SERUM ENTREGADO" }).getByTestId("dates").innerText()));
 // ── Pestañas, archivado persistente, plegado, filtros y exportación (Portal UX) ──
 {
   const delivered = d.getByTestId("order").filter({ hasText: `OP-${RUN}-3` });
@@ -185,11 +186,12 @@ await q("insert into operational_events (work_item_id, type, actor_email, actor_
 await q("update work_items set sector = 'ENVASADO_MASIVO', branch_owner = null, line = 'Línea 3', operational_status = 'en_curso' where id = $1", [wElab]);
 await d.reload();
 const moved = d.getByTestId("product-card").filter({ hasText: "SHAMPOO REPARADOR" });
-await moved.getByTestId("stage-pill").filter({ hasText: "En envasado" }).waitFor();
-check("al pasar a Envasado el mensaje cambia y el camión avanza", (await moved.getByTestId("stage-message").innerText()) === "Tu producto finalizó la elaboración y se encuentra en proceso de envasado." && parseFloat(await moved.getByTestId("truck").evaluate((e) => e.dataset.pos)) > posBefore);
+await d.getByTestId("order").filter({ hasText: "SHAMPOO REPARADOR" }).getByTestId("order-status").filter({ hasText: "En envasado" }).waitFor();
+check("al pasar a Envasado el estado cambia y el camión avanza", parseFloat(await moved.getByTestId("truck").evaluate((e) => e.dataset.pos)) > posBefore);
 await d.screenshot({ path: `${OUT}/04-envasado-escritorio.png`, fullPage: true });
 
 // recepción
+await openHistory();
 await d.locator('[data-testid="delivery-row"]').filter({ hasText: "SERUM ENTREGADO" }).getByTestId("confirm-receipt").click();
 const dlg = d.getByTestId("receipt-dialog");
 await dlg.waitFor();
@@ -200,12 +202,14 @@ check("botones CONFIRMAR RECEPCIÓN y CANCELAR", (await dlg.getByRole("button", 
 await d.screenshot({ path: `${OUT}/05-recepcion-dialogo.png` });
 await dlg.getByRole("button", { name: "CANCELAR" }).click();
 check("cancelar no confirma nada", (await q("select 1 from portal_receipt_confirmations")).length === 0);
+await openHistory();
 await d.locator('[data-testid="delivery-row"]').filter({ hasText: "SERUM ENTREGADO" }).getByTestId("confirm-receipt").click();
 await d.getByTestId("receipt-dialog").getByRole("button", { name: "CONFIRMAR RECEPCIÓN" }).click();
 await d.getByTestId("receipt-stamp").waitFor();
 await d.screenshot({ path: `${OUT}/06-recepcion-constancia.png` });
 await d.getByTestId("receipt-dialog").getByRole("button", { name: "Cerrar" }).click();
 await d.reload();
+await openHistory();
 const row = d.locator('[data-testid="delivery-row"]').filter({ hasText: "SERUM ENTREGADO" });
 check("recepción confirmada persiste al recargar y no se puede repetir", (await row.getByTestId("delivery-confirmed").count()) === 1 && (await row.getByTestId("confirm-receipt").count()) === 0);
 const rc = await q("select confirmed_by_email, quantity from portal_receipt_confirmations");

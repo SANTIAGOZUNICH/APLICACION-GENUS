@@ -1,8 +1,44 @@
 "use client";
 
 import type { PortalProductView } from "@/lib/portal/overview";
-import { days, fmtDateTime, fmtIsoDay, fmtQty } from "./format";
+import { days, fmtDate, fmtDateTime, fmtIsoDay, fmtQty } from "./format";
 import { TruckTracker } from "./truck";
+
+/** Versión minimalista para la lista de pedidos: solo producto, camión, fechas y las cuatro cantidades. Sin textos explicativos. */
+export function LeanProductCard({ product: p, detailHref, hidePill }: { product: PortalProductView; detailHref?: string; hidePill?: boolean }) {
+  const q = p.quantities;
+  const c = p.commercial;
+  const cancelled = c.id === 0;
+  const mixed = q.mixedUnits;
+  const fig = (v: number | null | undefined) => (mixed ? "—" : fmtQty(v, q.unit));
+  const dates: string[] = [];
+  if (p.orderedAt) dates.push(`Pedido ${fmtIsoDay(p.orderedAt)}`);
+  if (p.deliveredAt) dates.push(`Entregado ${fmtDate(p.deliveredAt)}`);
+  else if (p.countdown && c.id >= 3 && c.id <= 4) dates.push(`Estimado ${fmtIsoDay(p.countdown.estimatedDate)}`);
+  return (
+    <article className="gp-card gp-lean" data-testid="product-card" data-stage={p.stage} data-status={c.key} aria-label={p.product}>
+      <div className="gp-card-head">
+        <h3>{p.product}</h3>
+        {hidePill ? null : <span className={`gp-pill s-${c.key}`} data-testid="stage-pill">{c.label}</span>}
+      </div>
+      {cancelled ? null : <TruckTracker productId={p.id} stageIndex={c.id - 1} withinPct={p.countdown?.progressPct ?? 0} />}
+      {dates.length ? <div className="gp-dates" data-testid="dates">{dates.join(" · ")}</div> : null}
+      {cancelled || q.requested == null ? null : (
+        <div className="gp-figs" data-testid="facts">
+          <div data-testid="fact-requested"><span>Solicitado</span><b>{mixed ? "Varias unidades" : fmtQty(q.requested, q.unit)}</b></div>
+          {c.id >= 2 ? (
+            <>
+              <div data-testid="fact-delivered"><span>Entregado</span><b>{fig(q.delivered)}</b></div>
+              <div data-testid="fact-available" className={!mixed && q.available > 0 ? "is-ready" : ""}><span>Lista para retirar</span><b>{fig(q.available)}</b></div>
+              <div data-testid="fact-pending"><span>Pendiente de fabricación</span><b>{fig(q.pending)}</b></div>
+            </>
+          ) : null}
+        </div>
+      )}
+      {detailHref ? <a className="gp-more" href={detailHref} data-testid="ver-detalles">Ver detalles</a> : null}
+    </article>
+  );
+}
 
 export function ProductCard({ product: p, detailHref, compact = false }: { product: PortalProductView; detailHref?: string; compact?: boolean }) {
   const q = p.quantities;

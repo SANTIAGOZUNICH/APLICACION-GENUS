@@ -163,8 +163,8 @@ await q("update work_items set operational_status = 'revision', completed_at = n
 }
 await cardOf("SHAMPOO REPARADOR").getByTestId("stage-pill").filter({ hasText: "Listo para entregar" }).waitFor({ timeout: 60000 });
 check("el cambio operativo aparece SOLO en el portal (sin recargar la página)", (await a.evaluate(() => window.__noReloadMarker)) === "vivo" && (await a.evaluate(() => performance.getEntriesByType("navigation").length)) === 1);
-check("pedido con un producto listo y otro en elaboración: el pedido NO es «Listo para entregar» y muestra el progreso", (await order.getByTestId("order-status").innerText()) === "En elaboración" && /Productos listos o entregados: 1 de 2/.test(await order.getByTestId("order-progress").innerText()));
-check("indicador discreto de última actualización", /Última sincronización \d{2}:\d{2}:\d{2}/.test(await a.getByTestId("sync-status").innerText()));
+check("pedido con un producto listo y otro en elaboración: el pedido NO es «Listo para entregar»", (await order.getByTestId("order-status").innerText()) === "En elaboración");
+check("indicador discreto de última actualización", /Sincronizado \d{2}:\d{2}/.test(await a.getByTestId("sync-status").innerText()));
 await a.screenshot({ path: `${OUT}/04-actualizado-solo.png`, fullPage: true });
 
 await a.waitForTimeout(17_000); // un ciclo de consulta sin novedades → 304

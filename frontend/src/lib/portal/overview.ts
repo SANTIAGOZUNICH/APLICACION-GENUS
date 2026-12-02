@@ -71,7 +71,7 @@ export type RawWorkRow = {
   qualityStatus?: string | null;
   /** «Rehacer» pedido por Producción y todavía sin volver a terminar (work_items.rework_requested_at): reproceso abierto. NUNCA sale del servidor. */
   reworkOpen?: boolean;
-  /** «ENTREGADO» solo por el cierre automático histórico, sin evidencia de entrega al cliente (`isClosureWithoutEvidence`): no cuenta como entregado. */
+  /** «ENTREGADO» solo por el cierre automático histórico, sin entregas al cliente (`isClosureWithoutEvidence`): el estado se respeta, pero sin fecha de entrega. */
   closureUnconfirmed?: boolean;
   /** production_pedidos.estado: el pedido ya fue ENVIADO a un sector por Producción (NUNCA sale del servidor). */
   pedidoEstado?: string | null;
@@ -284,8 +284,11 @@ export function toWorkFact(
 export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly WorkFact[], today: string, clientDeliveries: readonly ClientDeliveryFact[] = [], adjustments: readonly ProductionAdjustmentFact[] = []) {
   const reprocess = rows.some((r) => (r.qualityStatus === "rechazado" || r.reworkOpen === true) && r.operationalStatus !== "entregado");
   // ENTREGADO = entrega efectiva al cliente: el estado del pedido «ENTREGADO» (Producción). Con reproceso abierto no cuenta.
-  const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO" && !rows.some((r) => r.closureUnconfirmed === true);
-  const estadoAt = rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
+  const clientDelivered = !reprocess && pedidoEstadoOverride(rows.find((r) => r.pedidoEstado)?.pedidoEstado) === "ENTREGADO";
+  // «ENTREGADO» histórico que solo dejó el cierre AUTOMÁTICO (sin entregas al cliente): el estado se RESPETA (no se reinterpreta nada),
+  // pero su instante NO es una fecha de entrega al cliente: no se muestra fecha sin respaldo (el detector R12 lo marca para revisión).
+  const unconfirmed = rows.some((r) => r.closureUnconfirmed === true);
+  const estadoAt = unconfirmed ? null : rows.find((r) => r.pedidoEstadoAt)?.pedidoEstadoAt ?? null;
   const pedidoQ = rows.find((r) => r.pedidoQ != null)?.pedidoQ;
   const adjustQty = sumAdjustments(adjustments);
   const produced = sumDeliveries(finalDeliveriesOf(facts)) + adjustQty;
