@@ -4,7 +4,7 @@ import { Dashboard, type ClientPayload } from "@/features/portal/dashboard";
 import { LoginForm } from "@/features/portal/login-form";
 import { resolvePortalSession } from "@/lib/portal/auth-service";
 import { portalContact } from "@/lib/portal/config";
-import { listNotifications, loadPortalOverview } from "@/lib/portal/data-service";
+import { listArchivedOrderIds, listNotifications, loadPortalOverview } from "@/lib/portal/data-service";
 import { PORTAL_COOKIE_NAME } from "@/lib/portal/config";
 import { DEMO_COOKIE_NAME } from "@/lib/portal/cookies";
 import { demoPayload, resolveDemoSession } from "@/lib/portal/demo-service";
@@ -27,7 +27,7 @@ export default async function PortalHome() {
   if (!session) return <LoginForm />;
   if (session.mustChangePassword) return <ChangePasswordForm username={session.username ?? ""} />;
   const { overview } = await loadPortalOverview(session.clientId);
-  const initial: ClientPayload = { ...toClientPayload(overview), client: { name: session.clientName, code: session.publicCode }, notifications: await listNotifications(session.clientId) };
+  const initial: ClientPayload = { ...toClientPayload(overview), client: { name: session.clientName, code: session.publicCode }, notifications: await listNotifications(session.clientId), archivedOrderIds: await listArchivedOrderIds(session.clientId) };
   const c = portalContact();
   return <Dashboard initial={initial} contact={{ email: c.email, whatsappUrl: c.whatsappUrl, whatsappLabel: c.whatsappLabel }} />;
 }

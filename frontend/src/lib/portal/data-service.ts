@@ -271,6 +271,41 @@ export async function markNotificationsRead(clientId: string): Promise<void> {
   await requireDb().execute(sql`update portal_notifications set read_at = now() where client_id = ${clientId}::uuid and read_at is null`);
 }
 
+// ───────────────────────── Pedidos archivados (solo visual) ─────────────────────────
+
+/** Ids opacos de los pedidos que ESTE cliente archivó. Sin la tabla (migración pendiente) = ninguno: el Portal sigue funcionando. */
+export async function listArchivedOrderIds(clientId: string, db: SqlExec = requireDb()): Promise<string[]> {
+  try {
+    const rows = (await db.execute(sql`select order_id from portal_archived_orders where client_id = ${clientId}::uuid order by archived_at desc limit 5000`)).rows as Row[];
+    return rows.map((r) => String(r.order_id));
+  } catch (err) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+export type ArchiveResult = { ok: true; archived: boolean; changed: boolean } | { ok: false; reason: "not_found" | "not_delivered" };
+
+/**
+ * Archiva / desarchiva un pedido del cliente de la sesión. Archivar exige que el pedido exista PARA ESE CLIENTE y esté ENTREGADO;
+ * desarchivar siempre se permite. Idempotente (2 clics = 1 fila). No cambia estado productivo, cantidades, stock ni genera avisos.
+ */
+export async function setOrderArchived(session: PortalSession, orderId: string, archived: boolean, now: Date = new Date()): Promise<ArchiveResult> {
+  const db = requireDb();
+  if (archived) {
+    const { overview } = await loadPortalOverview(session.clientId, now, db);
+    const order = overview.orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, reason: "not_found" };
+    if (order.status.id !== 6) return { ok: false, reason: "not_delivered" };
+    const r = await db.execute(sql`
+      insert into portal_archived_orders (client_id, order_id, archived_by) values (${session.clientId}::uuid, ${orderId}, ${session.username ?? null})
+      on conflict (client_id, order_id) do nothing returning order_id`);
+    return { ok: true, archived: true, changed: (r.rows as Row[]).length > 0 };
+  }
+  const r = await db.execute(sql`delete from portal_archived_orders where client_id = ${session.clientId}::uuid and order_id = ${orderId} returning order_id`);
+  return { ok: true, archived: false, changed: (r.rows as Row[]).length > 0 };
+}
+
 // ───────────────────────── Confirmar recepción ─────────────────────────
 
 function uuidFromKey(key: string): string {
@@ -363,7 +398,8 @@ async function computeDataSignature(db: SqlExec): Promise<string | null> {
         (select count(*) || ':' || count(*) filter (where read_at is null) || ':' || coalesce(max(created_at)::text, '') from portal_notifications),
         (select count(*) || ':' || coalesce(max(coalesce(removed_at, created_at))::text, '') from portal_holiday_overrides),
         (select count(*) || ':' || coalesce(max(modified_at)::text, '') from portal_clients),
-        (select count(*) || ':' || count(*) filter (where removed_at is null) || ':' || coalesce(max(coalesce(removed_at, created_at))::text, '') from portal_client_aliases)
+        (select count(*) || ':' || count(*) filter (where removed_at is null) || ':' || coalesce(max(coalesce(removed_at, created_at))::text, '') from portal_client_aliases),
+        (select count(*) || ':' || coalesce(sum(hashtext(concat_ws('~', client_id, order_id, archived_at))), 0) from portal_archived_orders)
       ) as sig`)).rows as Row[];
     return r[0]?.sig == null ? null : String(r[0].sig);
   } catch (err) {

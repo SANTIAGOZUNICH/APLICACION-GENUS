@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isUserBusy } from "@/features/os/operational/lib/use-auto-sync";
 import { PollScheduler, POLL_BASE_MS, type PollState } from "./poll-scheduler";
-import type { PortalDeliveryView, PortalOrderView, PortalOverviewData, PortalProductView } from "@/lib/portal/overview";
+import type { PortalDeliveryView, PortalOverviewData, PortalProductView } from "@/lib/portal/overview";
 import type { PortalNotificationView } from "@/lib/portal/data-service";
 import { fmtDate, fmtDateTime, fmtQty } from "./format";
-import { ProductCard } from "./product-card";
+import { OrdersPanel, usePullToRefresh } from "./orders-panel";
 import { ReceiptDialog } from "./receipt-dialog";
 import { PortalHeader } from "./shell";
 import { AppPanel } from "./pwa/app-panel";
@@ -16,7 +16,7 @@ import { cleanupOnLogout, type PushHistoryItem } from "./pwa/push-client";
 import { usePushInbox } from "./pwa/use-push-inbox";
 import { ICONS } from "./truck";
 
-export type ClientPayload = Omit<PortalOverviewData, "ready"> & { client: { name: string; code: string }; notifications: PortalNotificationView[]; demo?: boolean };
+export type ClientPayload = Omit<PortalOverviewData, "ready"> & { client: { name: string; code: string }; notifications: PortalNotificationView[]; demo?: boolean; /** Ids opacos de los pedidos entregados que el cliente archivó (solo visual). */ archivedOrderIds?: string[] };
 export type Contact = { email: string; whatsappUrl: string; whatsappLabel: string };
 
 /** Banner discreto del modo demostración: avisa que los datos son ficticios y permite reiniciar la simulación. */
@@ -36,24 +36,6 @@ export function DemoBanner({ onReset }: { onReset: () => void }) {
       <span>Estás viendo datos <b>ficticios</b> de demostración. Nada de lo que hagas acá afecta a GENUS OS ni a clientes reales.</span>
       <button type="button" className="gp-link-btn" onClick={() => void reset()} disabled={busy} data-testid="demo-reset">Reiniciar demostración</button>
     </div>
-  );
-}
-
-/** Un pedido con todos sus productos: estado del pedido, progreso por producto y una tarjeta por producto. */
-export function OrderBlock({ order: o, products }: { order: PortalOrderView; products: PortalProductView[] }) {
-  return (
-    <article className="gp-order" id={`pedido-${o.id}`} data-testid="order" data-status={o.status.key} aria-label={o.orderRef ? `Pedido ${o.orderRef}` : "Pedido"}>
-      <header className="gp-order-head">
-        <div>
-          <h3>{o.orderRef ? `Pedido ${o.orderRef}` : "Pedido sin número asignado"}</h3>
-          <div className="gp-meta" data-testid="order-progress">{o.progress.total > 1 || o.partial ? o.progressText : `${products.length} ${products.length === 1 ? "producto" : "productos"}`}</div>
-          {o.deliveredAt ? <div className="gp-meta" data-testid="order-delivered-at">Entregado el {fmtDate(o.deliveredAt)}</div> : null}
-        </div>
-        <span className={`gp-pill s-${o.status.key}`} data-testid="order-status">{o.status.label}</span>
-      </header>
-      <p className="gp-message" data-testid="order-message">{o.message}</p>
-      <div className="gp-grid">{products.map((p) => <ProductCard key={p.id} product={p} detailHref={`/entregas/producto/${p.id}`} />)}</div>
-    </article>
   );
 }
 
@@ -245,28 +227,9 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
   const [dialog, setDialog] = useState<string | null>(null);
   const [localRead, setLocalRead] = useState(false);
   const inbox = usePushInbox(!data.demo);
-  const s = data.summary;
-  // Al tocar una notificación se abre el pedido (#pedido-<id>): se lo muestra y resalta, también si la app ya estaba abierta.
-  useEffect(() => {
-    const go = () => {
-      const h = window.location.hash;
-      if (!h.startsWith("#pedido-")) return;
-      const el = document.getElementById(h.slice(1));
-      if (!el) return;
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      el.classList.add("gp-order-focus");
-      window.setTimeout(() => el.classList.remove("gp-order-focus"), 4000);
-    };
-    go();
-    window.addEventListener("hashchange", go);
-    return () => window.removeEventListener("hashchange", go);
-  }, [data.orders.length]);
+  const ptr = usePullToRefresh(refresh);
   const notifications = localRead ? data.notifications.map((n) => ({ ...n, read: true })) : data.notifications;
   const products: PortalProductView[] = data.products;
-  // Los pedidos ENTREGADOS no desaparecen: quedan en su propia sección «Entregados» (con la fecha de entrega) como historial.
-  const activeOrders = data.orders.filter((o) => o.status.id !== 6);
-  const deliveredOrders = data.orders.filter((o) => o.status.id === 6);
-
   return (
     <>
       <PortalHeader
@@ -278,6 +241,9 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
           </>
         }
       />
+      <div className={`gp-ptr${ptr.pull > 0 || ptr.busy ? " is-on" : ""}`} style={{ height: ptr.busy ? 44 : ptr.pull }} role="status" aria-live="polite" data-testid="ptr">
+        {ptr.busy ? "Actualizando…" : ptr.pull >= 35 ? "Soltá para actualizar" : ptr.pull > 0 ? "Deslizá para actualizar" : ""}
+      </div>
       <main className="gp-wrap" id="contenido">
         {data.demo ? <DemoBanner onReset={() => void refresh()} /> : null}
         <section className="gp-hero">
@@ -285,38 +251,11 @@ export function Dashboard({ initial, contact }: { initial: ClientPayload; contac
           <p><span className="gp-tagline">Tu producción, en buenas manos.</span>{data.demo ? "" : ` Código de cliente ${data.client.code}`}</p>
         </section>
 
-        <section className="gp-summary" aria-label="Resumen">
-          <div className="gp-tile"><b data-testid="sum-process">{s.inProcess}</b><span>En proceso</span></div>
-          <div className="gp-tile"><b data-testid="sum-elab">{s.elaboracion}</b><span>En elaboración</span></div>
-          <div className="gp-tile"><b data-testid="sum-env">{s.envasado}</b><span>En envasado</span></div>
-          <div className="gp-tile is-ready"><b data-testid="sum-ready">{s.listos}</b><span>Listos para entregar</span></div>
-        </section>
-
         <p className="gp-note gp-sync" data-testid="sync-status" data-state={syncError ? "error" : lastSyncAt ? "ok" : "idle"} role="status" aria-live="polite">
-          {offline ? "Sin conexión: mostramos el último estado conocido y se actualiza solo al volver la red" : syncError ? `Sin conexión: mostramos lo último que recibimos (${syncError})` : lastSyncAt ? `Actualizado ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit" })} h · se actualiza solo` : "Se actualiza solo"}
+          {offline ? "Sin conexión: mostramos el último estado conocido y se actualiza solo al volver la red" : syncError ? `Sin conexión: mostramos lo último que recibimos (${syncError})` : lastSyncAt ? `Última sincronización ${lastSyncAt.toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })} h · se actualiza solo` : "Se actualiza solo"}
         </p>
 
-<section className="gp-section" aria-labelledby="gp-prod">
-          <h2 id="gp-prod">Tus pedidos</h2>
-          {products.length === 0 ? (
-            <div className="gp-empty" data-testid="no-products">Por ahora no tenés producciones en curso. Cuando haya novedades, las vas a ver acá.</div>
-          ) : activeOrders.length === 0 ? (
-            <div className="gp-empty" data-testid="no-active-orders">No tenés pedidos en curso. Tus pedidos entregados están más abajo.</div>
-          ) : (
-            <div className="gp-orders">
-              {activeOrders.map((o) => <OrderBlock key={o.id} order={o} products={products.filter((p) => o.productIds.includes(p.id))} />)}
-            </div>
-          )}
-        </section>
-
-        {deliveredOrders.length > 0 ? (
-          <section className="gp-section" aria-labelledby="gp-delivered" data-testid="delivered-section">
-            <h2 id="gp-delivered">Entregados</h2>
-            <div className="gp-orders">
-              {deliveredOrders.map((o) => <OrderBlock key={o.id} order={o} products={products.filter((p) => o.productIds.includes(p.id))} />)}
-            </div>
-          </section>
-        ) : null}
+<OrdersPanel orders={data.orders} products={products} archivedOrderIds={data.archivedOrderIds ?? []} scope={data.client.code} canArchive={!data.demo} onChanged={() => void refresh()} />
 
         <div className="gp-section gp-two">
           <section aria-labelledby="gp-hist">

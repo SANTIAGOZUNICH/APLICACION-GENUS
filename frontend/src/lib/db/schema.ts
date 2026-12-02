@@ -2800,3 +2800,15 @@ export const circuitIntegrityCorrections = pgTable(
   },
   (table) => [index("circuit_integrity_corrections_finding_idx").on(table.findingId)]
 );
+
+/** 0105 — Pedidos ENTREGADOS que el cliente archivó en el Portal. Solo visual: no cambia estado, cantidades, stock ni avisos. */
+export const portalArchivedOrders = pgTable(
+  "portal_archived_orders",
+  {
+    clientId: uuid("client_id").notNull(),
+    orderId: text("order_id").notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
+    archivedBy: text("archived_by"),
+  },
+  (table) => [primaryKey({ columns: [table.clientId, table.orderId] }), index("portal_archived_orders_client_idx").on(table.clientId, table.archivedAt)]
+);
