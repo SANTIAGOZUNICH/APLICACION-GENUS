@@ -35,6 +35,7 @@ import type { PortalSession } from "./auth-service";
 import { audit, isoOrNull, requireDb, str, PortalError, type Row, type SqlExec } from "./store";
 import { hmac } from "./security";
 import { buildNameIndex } from "./client-link-rules";
+import { applyPortalCutoff } from "./cutoff";
 import { belongsToClient, manualStageOf, type NameIndex } from "./client-link-rules";
 import type { PortalWorkSector } from "./stage-rules";
 
@@ -284,8 +285,10 @@ export async function loadPortalOverview(clientId: string, now: Date = new Date(
   // Un ÚNICO índice de nombres por request (antes se cargaba dos veces: 2 consultas cada vez).
   const index = await loadNameIndexOnce(db);
   const ids = await findClientWorkIds(db, clientId, index);
-  const [facts, confirmations, calendar, pedidos] = await Promise.all([loadFacts(db, ids), loadConfirmations(db, clientId), loadCalendarOptions(db), loadClientPedidos(db, clientId, index)]);
-  facts.pedidos = pedidos;
+  const [loaded, confirmations, calendar, allPedidos] = await Promise.all([loadFacts(db, ids), loadConfirmations(db, clientId), loadCalendarOptions(db), loadClientPedidos(db, clientId, index)]);
+  // FECHA DE CORTE (centralizada): todo lo que ve el cliente —web, PWA, push, archivo, recepción, Excel— sale de acá; lo anterior al corte nunca entra.
+  const facts = applyPortalCutoff({ ...loaded, pedidos: allPedidos });
+  const pedidos = facts.pedidos;
   const overview = buildOverview({ clientId, works: facts.works, deliveries: facts.deliveries, events: facts.events, marks: facts.marks, pedidos, clientDeliveries: facts.clientDeliveries, productionAdjustments: facts.productionAdjustments, confirmations, now, calendar });
   return { overview, facts };
 }
@@ -294,11 +297,25 @@ export async function loadPortalOverview(clientId: string, now: Date = new Date(
 
 export type PortalNotificationView = { id: string; kind: string; title: string; body: string; createdAt: string; read: boolean };
 
-export async function listNotifications(clientId: string, limit = 30): Promise<PortalNotificationView[]> {
+/**
+ * Avisos del cliente. Con `visible` (ids de productos y entregas que el cliente ve, ya con la fecha de corte aplicada) se omiten los avisos de pedidos
+ * anteriores al corte: solo es una VISTA (no se borra ni se modifica ningún aviso guardado).
+ */
+export async function listNotifications(clientId: string, limit = 30, visible?: { productIds: ReadonlySet<string>; deliveryIds: ReadonlySet<string> }): Promise<PortalNotificationView[]> {
   const rows = (await requireDb().execute(sql`
-    select id::text, kind, title, body, created_at, read_at from portal_notifications where client_id = ${clientId}::uuid order by created_at desc limit ${limit}`)).rows as Row[];
-  return rows.map((r) => ({ id: String(r.id), kind: String(r.kind), title: String(r.title), body: String(r.body), createdAt: isoOrNull(r.created_at)!, read: r.read_at != null }));
+    select id::text, kind, dedupe_key, payload->>'productId' as product_id, title, body, created_at, read_at from portal_notifications where client_id = ${clientId}::uuid order by created_at desc limit ${visible ? limit * 5 : limit}`)).rows as Row[];
+  const shown = visible
+    ? rows.filter((r) => {
+        if (r.product_id) return visible.productIds.has(String(r.product_id));
+        const key = String(r.dedupe_key ?? "");
+        return key.startsWith("delivery:") ? visible.deliveryIds.has(key.slice("delivery:".length)) : true;
+      })
+    : rows;
+  return shown.slice(0, limit).map((r) => ({ id: String(r.id), kind: String(r.kind), title: String(r.title), body: String(r.body), createdAt: isoOrNull(r.created_at)!, read: r.read_at != null }));
 }
+
+/** Ids visibles (productos y entregas) del overview ya filtrado por el corte: insumo de `listNotifications`. */
+export const visibleIdsOf = (o: { products: ReadonlyArray<{ id: string }>; deliveries: ReadonlyArray<{ id: string }> }) => ({ productIds: new Set(o.products.map((p) => p.id)), deliveryIds: new Set(o.deliveries.map((d) => d.id)) });
 
 export async function markNotificationsRead(clientId: string): Promise<void> {
   await requireDb().execute(sql`update portal_notifications set read_at = now() where client_id = ${clientId}::uuid and read_at is null`);

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { clientKey } from "@/lib/entregas/rules";
 import { loadPortalOverview } from "../data-service";
+import { portalCutoffDate } from "../config";
 import { autoLinkPedidoByName, recordUnlinkedPedido, resolvePedidoClient } from "../client-link";
 import { planOrderRekeys } from "./push-rekey";
 import type { PortalSession } from "../auth-service";
@@ -447,10 +448,14 @@ export type PushHistoryItem = { id: string; type: PushEventType | typeof PUSH_TE
 /** Historial visible: solo avisos REALES (los simulados del modo piloto nunca se muestran al cliente). */
 export async function listPushHistory(session: PortalSession, limit = 30, db: SqlExec = requireDb()): Promise<{ items: PushHistoryItem[]; unread: number }> {
   const owner = ownerKeyOf(session);
+  const cutoffOff = portalCutoffDate() === "0000-00-00"; // corte desactivado (solo entornos de prueba)
+  const cutoff = cutoffOff ? "1900-01-01" : portalCutoffDate();
   const rows = (await db.execute(sql`
     select o.id::text as id, o.event_type, o.title, o.body, o.url, coalesce(o.processed_at, o.created_at) as at, (r.owner_key is not null) as read
       from portal_push_outbox o left join portal_push_reads r on r.outbox_id = o.id and r.owner_key = ${owner}
      where o.client_id = ${session.clientId}::uuid and o.mode = 'REAL' and o.status in ('ENVIADA', 'SIN_DISPOSITIVOS', 'FALLIDA') and not (o.event_type = ${PUSH_TEST_EVENT_TYPE} and o.status <> 'ENVIADA')
+       -- FECHA DE CORTE: el historial no muestra avisos de pedidos anteriores al corte (solo es una vista; el aviso guardado no se toca).
+       and (${cutoffOff}::boolean or o.order_ref is null or o.order_ref in (select p.op from production_pedidos p where p.deleted_at is null and p.fecha >= ${cutoff}::date and (p.portal_client_id = ${session.clientId}::uuid or p.portal_client_id is null)))
      order by coalesce(o.processed_at, o.created_at) desc limit ${limit}`)).rows as Row[];
   const items = rows.map((r): PushHistoryItem => ({ id: String(r.id), type: String(r.event_type) as PushEventType | typeof PUSH_TEST_EVENT_TYPE, title: String(r.title), body: String(r.body), url: String(r.url), createdAt: isoOrNull(r.at)!, read: r.read === true }));
   return { items, unread: items.filter((i) => !i.read).length };

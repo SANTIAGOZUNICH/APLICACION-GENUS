@@ -6,7 +6,7 @@ import { resolvePortalSession } from "@/lib/portal/auth-service";
 import { PORTAL_COOKIE_NAME, portalContact } from "@/lib/portal/config";
 import { DEMO_COOKIE_NAME } from "@/lib/portal/cookies";
 import { demoPayload, resolveDemoSession } from "@/lib/portal/demo-service";
-import { listNotifications, loadPortalOverview } from "@/lib/portal/data-service";
+import { listNotifications, visibleIdsOf, loadPortalOverview } from "@/lib/portal/data-service";
 import { toClientPayload } from "@/lib/portal/overview";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,7 @@ export default async function ProductoPage({ params }: { params: Promise<{ id: s
   if (!session) redirect("/entregas");
   if (session.mustChangePassword) redirect("/entregas");
   const { overview } = await loadPortalOverview(session.clientId);
-  const initial: ClientPayload = { ...toClientPayload(overview), client: { name: session.clientName, code: session.publicCode }, notifications: await listNotifications(session.clientId) };
+  const initial: ClientPayload = { ...toClientPayload(overview), client: { name: session.clientName, code: session.publicCode }, notifications: await listNotifications(session.clientId, 30, visibleIdsOf(overview)) };
   const c = portalContact();
   return <ProductDetail initial={initial} productId={id} contact={{ email: c.email, whatsappUrl: c.whatsappUrl, whatsappLabel: c.whatsappLabel }} />;
 }
