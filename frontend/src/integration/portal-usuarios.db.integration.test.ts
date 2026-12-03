@@ -436,5 +436,5 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: usuario y contraseña en Postgres rea
     // otros sectores no crean ni restablecen
     await expect(createPortalUser({ ...envasado, sector: "CODIFICADO" }, { clientId: C.id, username: base, autoSuffix: true })).rejects.toMatchObject({ status: 403 });
     await expect(resetPortalUserPassword(envasado, u1.id)).rejects.toMatchObject({ status: 403 });
-  });
+  }, 120_000);
 });

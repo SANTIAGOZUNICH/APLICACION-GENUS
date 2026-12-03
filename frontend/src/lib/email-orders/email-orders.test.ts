@@ -25,7 +25,8 @@ describe("cifrado del token y estado OAuth", () => {
     expect(encryptToken("x", env)).not.toBe(encryptToken("x", env));
     const enc = encryptToken("x", env);
     expect(() => decryptToken(enc, { EMAIL_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString("base64") })).toThrow();
-    expect(() => decryptToken(enc.slice(0, -2) + "AA", env)).toThrow();
+    const tail = enc.endsWith("AA") ? "BB" : "AA"; // alteración garantizada (si ya terminara en AA, el texto no cambiaría)
+    expect(() => decryptToken(enc.slice(0, -2) + tail, env)).toThrow();
   });
   it("sin clave válida no se guarda nada", () => {
     expect(() => encryptToken("x", {} as never)).toThrow(/EMAIL_TOKEN_ENCRYPTION_KEY/);
