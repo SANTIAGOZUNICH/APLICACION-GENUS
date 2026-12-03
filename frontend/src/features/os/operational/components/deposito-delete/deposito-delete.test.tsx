@@ -76,11 +76,12 @@ describe("useDepositoDelete — selección y alcances", () => {
     fireEvent.click(screen.getByTestId("deposito-delete-confirm"));
     await waitFor(() => expect(deleteIds).toHaveBeenCalledWith(["a", "b", "c"]));
     expect(deleteAll).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull()); // el primer flujo termina antes de empezar el segundo (evita carreras)
 
     cleanup();
     ui();
     fireEvent.click(screen.getByTestId("deposito-delete-all-menu"));
-    fireEvent.click(screen.getByTestId("deposito-delete-table"));
+    fireEvent.click(await screen.findByTestId("deposito-delete-table"));
     expect(screen.getByRole("dialog").textContent).toContain("Eliminar TODOS los registros de la tabla (40)");
     expect(screen.getByRole("dialog").textContent).toContain("también los que hoy no se ven");
     fireEvent.click(screen.getByTestId("deposito-delete-confirm"));
