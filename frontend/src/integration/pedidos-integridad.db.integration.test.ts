@@ -203,13 +203,21 @@ describe.skipIf(Boolean(PROBLEM))(`Pedidos: integridad de numeración y cantidad
     expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     // Mismo producto: OP distinto (mismo cliente) y otro cliente (mismo OP) son pedidos válidos y distintos.
     const sameProdOtherOp = await pedidos.create(produccion as never, { op: `${op}-2`, cliente: NAME_A, producto: product, q: 6000, portalClientId: A.id } as never);
-    const otherClient = await pedidos.create(produccion as never, { op, cliente: NAME_B, producto: product, q: 6000, portalClientId: B.id } as never);
+    // Un OP pertenece a UN solo cliente: el mismo OP en otro cliente se rechaza (OP_OTRO_CLIENTE); el mismo producto de otro cliente con OTRO OP es válido.
+    await expect(pedidos.create(produccion as never, { op, cliente: NAME_B, producto: product, q: 6000, portalClientId: B.id } as never)).rejects.toMatchObject({ code: "OP_OTRO_CLIENTE" });
+    const otherClient = await pedidos.create(produccion as never, { op: `${op}-3`, cliente: NAME_B, producto: product, q: 6000, portalClientId: B.id } as never);
     expect(new Set([first.id, sameProdOtherOp.id, otherClient.id]).size).toBe(3);
+    // Dato histórico (cargado antes de la regla): el detector lo marca (R16) por UUID, sin renumerar ni anular nada.
+    const legacy = randomUUID();
+    await q("insert into production_pedidos (id, op, producto, cliente, q, estado, created_by, created_by_sector, portal_client_id) values ($1::uuid, $2, $3, $4, 6000, 'INGRESO', 'it', 'PRODUCCION', $5::uuid)", [legacy, op, `${product} LEG`, NAME_B, B.id]);
+    const { requireDb } = await import("@/lib/portal/store");
+    const g16 = (await (await import("@/lib/circuito-integridad/sql")).collectTruthfulness(requireDb())).find((g) => g.group === "R16")!;
+    expect(g16.candidates.some((c) => (c.details.pedidos as Array<{ id: string }>).some((p) => p.id === legacy))).toBe(true);
     // Cada cliente ve solo lo suyo.
     const a = (await ds().then((m) => m.loadPortalOverview(A.id))).overview.products.filter((p) => p.product === product);
     const b = (await ds().then((m) => m.loadPortalOverview(B.id))).overview.products.filter((p) => p.product === product);
     expect(a.map((p) => p.orderRef).sort()).toEqual([op, `${op}-2`].sort());
-    expect(b.map((p) => p.orderRef)).toContain(op);
+    expect(b.map((p) => p.orderRef)).toContain(`${op}-3`);
     expect(b.some((p) => p.orderRef === `${op}-2`)).toBe(false);
     // El OP es inmutable en la práctica: los movimientos se vinculan por ID (el snapshot del parcial conserva el OP de su momento).
     expect((await q("select count(*)::int as n from production_pedidos where id = $1::uuid", [first.id]))[0]!.n).toBe(1);

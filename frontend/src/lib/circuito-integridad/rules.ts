@@ -6,6 +6,7 @@
  * solo marca (con `autofix`) las pocas correcciones deterministas y seguras que el runner puede aplicar con la bandera encendida.
  */
 import { clientKey } from "@/lib/entregas/rules";
+import { findOpClientConflict, type OpOwner } from "@/lib/production-pedidos/op-rules";
 import { normalizeClientName } from "@/lib/portal/client-identity-rules";
 import { resolveName, type NameIndex } from "@/lib/portal/client-link-rules";
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
@@ -527,6 +528,31 @@ export function ruleR15(rows: readonly OrphanWorkRow[]): Candidate[] {
       dedupeKey: `R15|${r.workId}|${r.pedidoDeleted ? "del" : "none"}`,
       details: { sector: r.sector, estado: r.status, cantidad: r.plannedQuantity, pedidoId: r.pedidoId, pedidoEliminado: r.pedidoDeleted, revisar: r.pedidoDeleted ? "Reasociar el trabajo al pedido correcto o cancelarlo: hoy no pertenece a ningún pedido vigente." : "Si corresponde a un pedido, asociarlo; si es un trabajo manual, ignorar este hallazgo." },
     }));
+}
+
+export type SharedOpRow = { op: string; owners: readonly (OpOwner & { producto: string | null; estado: string | null })[] };
+/**
+ * R16 — un mismo OP en pedidos vivos de CLIENTES DISTINTOS (un OP corresponde a un solo cliente). Es la señal de un pedido cargado con un número ajeno
+ * (caso PIELLE · OP 26422 sobre el de THELMA Y LOUISE). Solo alerta: nunca renumera ni anula.
+ */
+export function ruleR16(rows: readonly SharedOpRow[]): Candidate[] {
+  const out: Candidate[] = [];
+  for (const r of rows) {
+    const ids = new Set<string>();
+    for (const a of r.owners) {
+      const clash = findOpClientConflict({ cliente: a.cliente, portalClientId: a.portalClientId }, r.owners.filter((b) => b.id !== a.id));
+      if (clash) { ids.add(a.id); ids.add(clash.id); }
+    }
+    if (!ids.size) continue;
+    const list = r.owners.filter((o) => ids.has(o.id)).sort((a, b) => a.id.localeCompare(b.id));
+    out.push(cand("R16", {
+      subjectType: "pedido", subjectId: list[0]!.id,
+      title: `OP ${r.op} compartido por clientes distintos: ${[...new Set(list.map((o) => o.cliente ?? "—"))].join(" / ")}`,
+      dedupeKey: `R16|${r.op}|${list.map((o) => o.id).join(",")}`,
+      details: { op: r.op, pedidos: list.map((o) => ({ id: o.id, cliente: o.cliente, producto: o.producto, estado: o.estado })), revisar: "Un OP corresponde a un solo cliente: confirmá con Producción cuál es el real y regularizá el otro por UUID (nunca por número de OP)." },
+    }));
+  }
+  return out;
 }
 
 /** Clave de orden `op:<clave>` del push (misma que `orderKeyOf` cuando hay OP). */
