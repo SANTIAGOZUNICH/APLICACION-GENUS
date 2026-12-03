@@ -10,6 +10,8 @@
  *   5. La base tiene la marca `genus_e2e_marker`, que el setup SOLO crea en una base vacía.
  *      Una base con datos y sin marca (p. ej. Production o Preview) se rechaza siempre.
  */
+// Los fixtures de las pruebas crean pedidos sin fecha: la fecha de corte del Portal se desactiva SOLO en este proceso de pruebas (una prueba puede fijarla).
+process.env.PORTAL_CUTOFF_DATE ??= "off";
 
 export const E2E_MARKER_TABLE = "genus_e2e_marker";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);

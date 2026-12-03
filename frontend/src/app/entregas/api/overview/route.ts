@@ -1,5 +1,5 @@
 import { toClientPayload } from "@/lib/portal/overview";
-import { loadPortalOverview, listNotifications, listArchivedOrderIds, portalDataSignature } from "@/lib/portal/data-service";
+import { loadPortalOverview, listNotifications, visibleIdsOf, listArchivedOrderIds, portalDataSignature } from "@/lib/portal/data-service";
 import { OverviewEtagMemo } from "@/lib/portal/overview-etag-memo";
 import { PORTAL_TIMEZONE } from "@/lib/portal/business-days";
 import { demoPayload } from "@/lib/portal/demo-service";
@@ -40,7 +40,7 @@ export async function GET(request: Request) {
     const inm = request.headers.get("if-none-match");
     if (inm && memo.canShortCircuit(session.clientId, inm, signature, dayKey(Date.now()), Date.now())) return NOT_MODIFIED(inm);
     const { overview } = await loadPortalOverview(session.clientId);
-    const notifications = await listNotifications(session.clientId);
+    const notifications = await listNotifications(session.clientId, 30, visibleIdsOf(overview));
     const archivedOrderIds = await listArchivedOrderIds(session.clientId);
     return respond(request, { ok: true, client: { name: session.clientName, code: session.publicCode }, ...toClientPayload(overview), notifications, archivedOrderIds }, { clientId: session.clientId, signature });
   } catch (err) {

@@ -1,3 +1,4 @@
+-- ⛔ CANCELADA — NO EJECUTAR. Producción confirmó que las 6.000 u. históricas de PIELLE sí existieron físicamente; en su lugar el Portal aplica una fecha de corte (ver docs/portal-corte.md). Se conserva solo como referencia.
 -- REGULARIZACIÓN TRANSACCIONAL E IDEMPOTENTE — pedido inexistente PIELLE · OP 26422 · 6.000 u. (confirmado por Producción).
 -- Se ejecuta MANUALMENTE en el SQL editor de Neon, DESPUÉS de revisar el impacto (anular-pedido-inexistente-impacto.sql).
 --

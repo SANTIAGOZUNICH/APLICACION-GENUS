@@ -46,3 +46,6 @@ export function emailProviderConfig(): { provider: "resend"; apiKey: string; fro
 
 /** Los correos en cola más viejos que esto no se envían al configurar el proveedor (serían avisos vencidos). */
 export const EMAIL_MAX_AGE_HOURS = 48;
+
+/** Fecha de corte del Portal (inclusive): configuración centralizada en `cutoff.ts`; se cambia con `PORTAL_CUTOFF_DATE=YYYY-MM-DD` o el valor por defecto. */
+export { PORTAL_CUTOFF_DEFAULT, resolveCutoff as portalCutoffDate } from "./cutoff";

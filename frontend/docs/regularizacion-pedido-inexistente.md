@@ -1,3 +1,5 @@
+> ⛔ **CANCELADA — no ejecutar los scripts de anulación.** Producción confirmó que las 6.000 u. históricas de PIELLE sí existieron físicamente. Se resolvió con la fecha de corte del Portal (`docs/portal-corte.md`). Este documento queda solo como referencia (la regla «un OP = un cliente» y el detector R16 siguen vigentes).
+
 # Regularización de un pedido inexistente (PIELLE · OP 26422 · 6.000 u.)
 
 Confirmado por Producción: ese pedido **nunca existió**. Se opera siempre por UUID (pedido `42c0d9c9-d781-4bbe-b0d4-2f506e97ebf3`, entrega `ad40ee89-ec09-4bd9-bf0f-b56613c7bddf`).
