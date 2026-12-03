@@ -22,6 +22,7 @@ import { loadPedidoProducedAndDelivered } from "./client-deliveries";
 import { CLOSURE_SHORTFALL_CODE, Q_BELOW_PRODUCED_CODE, VERSION_CONFLICT_MESSAGE, checkManualClosure, checkQuantityChange } from "./invariants";
 import { duplicateKeyFromRecord } from "./excel-paste";
 import { computeNextOp, NUMERIC_OP_RE } from "./next-op";
+import { findOpClientConflict } from "./op-rules";
 import {
   MAX_PEDIDO_CELL_CHANGES,
   isPedidoCellField,
@@ -234,7 +235,7 @@ async function assertWrites(): Promise<"memory" | "db"> {
  * productos distintos SÍ es válido (un pedido con varias líneas) y dos pedidos del mismo cliente y producto con OP distintos también. Se evalúa dentro de la
  * transacción, con el mismo bloqueo de numeración (altas concurrentes no se pisan). Los duplicados históricos no se tocan (los marca el detector, R14).
  */
-async function assertNoDuplicatePedido(client: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: unknown[] }> }, f: { op: string | null; producto: string | null; cliente: string | null }, excludeId?: string): Promise<void> {
+async function assertNoDuplicatePedido(client: { execute: (q: ReturnType<typeof sql>) => Promise<{ rows: unknown[] }> }, f: { op: string | null; producto: string | null; cliente: string | null; portalClientId?: string | null }, excludeId?: string): Promise<void> {
   const norm = (v: string | null) => (v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
   const op = norm(f.op);
   if (!op) return;
@@ -245,6 +246,12 @@ async function assertNoDuplicatePedido(client: { execute: (q: ReturnType<typeof 
        and lower(btrim(regexp_replace(coalesce(cliente, ''), '[[:space:]]+', ' ', 'g'))) = ${norm(f.cliente)}
        ${excludeId ? sql`and id <> ${excludeId}::uuid` : sql``}
      limit 1`)).rows;
+  // Un OP pertenece a UN solo cliente: el mismo OP en otro cliente distinto es un error de carga (no una línea más del pedido).
+  const owners = (await client.execute(sql`
+    select id::text as id, cliente, portal_client_id::text as pid from production_pedidos
+     where deleted_at is null and lower(btrim(regexp_replace(coalesce(op, ''), '[[:space:]]+', ' ', 'g'))) = ${op} ${excludeId ? sql`and id <> ${excludeId}::uuid` : sql``} limit 50`)).rows as Array<{ id: string; cliente: string | null; pid: string | null }>;
+  const clash = findOpClientConflict({ cliente: f.cliente, portalClientId: f.portalClientId ?? null }, owners.map((o) => ({ id: o.id, cliente: o.cliente, portalClientId: o.pid })));
+  if (clash) throw new OrdersValidationError(`El OP ${f.op} ya pertenece a otro cliente (${clash.cliente ?? "—"}). Un OP corresponde a un solo cliente: revisá el número o el cliente.`, "OP_OTRO_CLIENTE");
   if (rows.length) throw new OrdersValidationError(`Ya existe un pedido con el OP ${f.op}, el mismo cliente y el mismo producto. Si es otra línea del pedido, cambiá el producto; si es otro pedido, usá otro OP.`, "PEDIDO_DUPLICADO");
 }
 
@@ -460,7 +467,7 @@ export class ProductionPedidosService {
       } else if (record.op) {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext('genus-production-pedidos-op'))`);
       }
-      await assertNoDuplicatePedido(tx as never, record);
+      await assertNoDuplicatePedido(tx as never, { ...record, portalClientId: explicitClientId });
       await tx.execute(sql`
       insert into production_pedidos (
         id, op, fecha, nro_oc, cliente, producto, s, q, ml, kg, estado,
@@ -544,7 +551,7 @@ export class ProductionPedidosService {
       const identityChanged = (fields.op ?? null) !== (prevRecord.op ?? null) || (fields.producto ?? null) !== (prevRecord.producto ?? null) || (fields.cliente ?? null) !== (prevRecord.cliente ?? null);
       if (identityChanged && fields.op) {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext('genus-production-pedidos-op'))`);
-        await assertNoDuplicatePedido(tx as never, { op: fields.op, producto: fields.producto, cliente: fields.cliente }, id);
+        await assertNoDuplicatePedido(tx as never, { op: fields.op, producto: fields.producto, cliente: fields.cliente, portalClientId: explicitClientId ?? prevRecord.portalClientId ?? null }, id);
       }
       // CAS por versión (updated_at): dos usuarios no se pisan. Sin versión (llamada interna) no se compara; la API la exige.
       const expected = String(input.expectedVersion ?? "").trim();

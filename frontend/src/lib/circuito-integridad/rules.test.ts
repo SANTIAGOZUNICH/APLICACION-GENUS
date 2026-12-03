@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNameIndex } from "@/lib/portal/client-link-rules";
 import {
   baMinutesSinceMidnight, commercialRankOfOs, evaluatePedido, isoWeekKey, pushOrderKeyOfOp, ruleR01, ruleR02, ruleR03, ruleR04, ruleR05a, ruleR05b, ruleR05c, ruleR06, ruleR06b, ruleR07a, ruleR07b, ruleR07c,
-  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR15, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
+  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
 } from "./rules";
 import { RULE_CATALOG, RULE_CODES, alertSectorsFor } from "./types";
 
@@ -15,7 +15,7 @@ const ctx = { now: NOW, since: "2026-11-30" };
 
 describe("catálogo", () => {
   it("define las 19 claves de regla con severidad y bandera de autocorrección", () => {
-    expect(RULE_CODES).toHaveLength(23);
+    expect(RULE_CODES).toHaveLength(24);
     for (const c of RULE_CODES) expect(RULE_CATALOG[c].label.length).toBeGreaterThan(3);
     // Solo estas cinco reglas autocorrigen (las demás nunca).
     expect(RULE_CODES.filter((c) => RULE_CATALOG[c].autofix).sort()).toEqual(["R05b", "R06", "R07a", "R09a", "R09c"]);
@@ -310,5 +310,16 @@ describe("R15 — trabajos huérfanos", () => {
   it("sin pedido: BAJA (solo registro); con pedido eliminado: MEDIA", () => {
     expect(ruleR15([w])[0]).toMatchObject({ ruleCode: "R15", severity: "BAJA", dedupeKey: "R15|w1|none" });
     expect(ruleR15([{ ...w, pedidoId: "p9", pedidoDeleted: true }])[0]).toMatchObject({ severity: "MEDIA", dedupeKey: "R15|w1|del" });
+  });
+});
+
+describe("R16 — OP compartido por clientes distintos", () => {
+  const o = (id: string, cliente: string, pid: string | null = null) => ({ id, cliente, portalClientId: pid, producto: "X", estado: null });
+  it("26422: THELMA Y LOUISE y PIELLE = un hallazgo estable; variantes del mismo cliente o líneas del mismo cliente = nada", () => {
+    const c = ruleR16([{ op: "26422", owners: [o("b", "PIELLE"), o("a", "THELMA Y LOUISE")] }]);
+    expect(c).toHaveLength(1);
+    expect(c[0]).toMatchObject({ ruleCode: "R16", severity: "ALTA", subjectId: "a", dedupeKey: "R16|26422|a,b" });
+    expect(ruleR16([{ op: "1", owners: [o("a", "PIELLE"), o("b", "Pielle S.A.")] }])).toEqual([]);
+    expect(ruleR16([{ op: "1", owners: [o("a", "A", "c1"), o("b", "B", "c1")] }])).toEqual([]);
   });
 });

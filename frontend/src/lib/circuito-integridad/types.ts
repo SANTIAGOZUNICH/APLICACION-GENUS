@@ -6,7 +6,7 @@
 export type Severity = "BAJA" | "MEDIA" | "ALTA" | "CRITICA";
 
 export const RULE_CODES = [
-  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11", "R12", "R13", "R14", "R15",
+  "R01", "R02", "R03", "R04", "R05a", "R05b", "R05c", "R06", "R06b", "R07a", "R07b", "R07c", "R07d", "R08", "R09a", "R09b", "R09c", "R10", "R11", "R12", "R13", "R14", "R15", "R16",
 ] as const;
 export type RuleCode = (typeof RULE_CODES)[number];
 
@@ -58,6 +58,7 @@ export const RULE_CATALOG: Record<RuleCode, { label: string; severity: Severity;
   R12: { label: "Pedido ENTREGADO sin evidencia de entrega al cliente", severity: "ALTA", autofix: false },
   R13: { label: "Trabajo asociado a un pedido de otro producto o cliente", severity: "MEDIA", autofix: false },
   R14: { label: "Pedidos duplicados (mismo cliente, OP, producto y cantidad)", severity: "ALTA", autofix: false },
+  R16: { label: "OP compartido por clientes distintos", severity: "ALTA", autofix: false },
   R15: { label: "Trabajo huérfano (sin pedido o con pedido eliminado)", severity: "BAJA", autofix: false },
 };
 

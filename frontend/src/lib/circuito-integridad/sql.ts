@@ -10,8 +10,8 @@ import { pedidoQuantitiesFromFacts, resolvePedidoEstadosFromFacts } from "@/lib/
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
 import { isoOrNull, str, type Row, type SqlExec } from "@/lib/portal/store";
 import {
-  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, ruleR15, evaluatePedido,
-  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type OrphanWorkRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
+  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, evaluatePedido,
+  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type OrphanWorkRow, type SharedOpRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
 } from "./rules";
 import type { Candidate, RuleCode } from "./types";
 
@@ -258,7 +258,15 @@ export async function collectTruthfulness(db: SqlExec): Promise<RuleGroupResult[
      order by (w.production_pedido_id is not null) desc, w.updated_at desc limit ${ROW_LIMIT}`)).rows as Row[];
   const r15 = ruleR15(orph.map((r): OrphanWorkRow => ({ workId: String(r.id), sector: String(r.sector), client: str(r.client), product: str(r.product), status: String(r.status), plannedQuantity: str(r.planned_quantity), pedidoId: r.pid ? String(r.pid) : null, pedidoDeleted: r.pdel === true })));
 
+  // R16: mismo OP en clientes distintos.
+  const shared = (await db.execute(sql`
+    select lower(btrim(op)) as opk, min(op) as op, json_agg(json_build_object('id', id::text, 'cliente', cliente, 'pid', portal_client_id::text, 'producto', producto, 'estado', estado)) as owners
+      from production_pedidos where deleted_at is null and coalesce(btrim(op), '') <> ''
+     group by lower(btrim(op)) having count(distinct lower(btrim(coalesce(cliente, '')))) > 1 limit ${ROW_LIMIT}`)).rows as Row[];
+  const r16 = ruleR16(shared.map((r): SharedOpRow => ({ op: String(r.op), owners: (r.owners as Array<{ id: string; cliente: string | null; pid: string | null; producto: string | null; estado: string | null }>).map((o) => ({ id: o.id, cliente: o.cliente, portalClientId: o.pid, producto: o.producto, estado: o.estado })) })));
+
   return [
+    { group: "R16", codes: ["R16"], candidates: r16, scope: { all: true }, truncated: shared.length >= ROW_LIMIT },
     { group: "R15", codes: ["R15"], candidates: r15, scope: { all: true }, truncated: orph.length >= ROW_LIMIT },
     { group: "R12", codes: ["R12"], candidates: r12, scope: { all: true }, truncated: cands.length >= ROW_LIMIT * 5 },
     { group: "R13", codes: ["R13"], candidates: r13, scope: { all: true }, truncated: cross.length >= 5000 },
