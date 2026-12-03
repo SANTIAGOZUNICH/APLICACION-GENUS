@@ -6,7 +6,7 @@
  */
 import type { ClientFacts } from "./data-service";
 
-export const PORTAL_CUTOFF_DEFAULT = "2026-11-05";
+export const PORTAL_CUTOFF_DEFAULT = "2026-11-01";
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
