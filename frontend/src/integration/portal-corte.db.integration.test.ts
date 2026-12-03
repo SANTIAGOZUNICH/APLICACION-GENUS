@@ -1,6 +1,6 @@
 /**
- * Fecha de corte del Portal (05/11/2026 inclusive) en Postgres real: PIELLE OP 26422 (15/10/2026, 6.000) NO visible aunque tenga entregas de
- * diciembre; PIELLE OP 26589 (01/12/2026) visible; pedidos del 04/11 (no) y 05/11 (sí). Alcanza a pestañas/estadísticas/Excel (overview), archivado,
+ * Fecha de corte del Portal (01/11/2026 inclusive) en Postgres real: PIELLE OP 26422 (15/10/2026, 6.000) NO visible aunque tenga entregas de
+ * diciembre; PIELLE OP 26589 (01/12/2026) visible; pedidos del 31/10 (no) y 01/11 (sí). Alcanza a pestañas/estadísticas/Excel (overview), archivado,
  * historial de avisos y notificaciones; las vistas internas de PEDIDOS siguen viendo todo; no se modifica ningún registro ni se emiten avisos.
  * Se SALTA sin base local marcada.
  */
@@ -45,7 +45,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: fecha de corte en Postgres real${PROB
     delete process.env.GENUS_FEATURE_MEMORY;
     process.env.PORTAL_AUTH_SECRET = "it-ct-secret-".padEnd(40, "x");
     process.env.GENUS_PORTAL_PUSH_INLINE = "off";
-    process.env.PORTAL_CUTOFF_DATE = "2026-11-05"; // el corte REAL, no el «off» del entorno de pruebas
+    delete process.env.PORTAL_CUTOFF_DATE; // SIN variable de entorno: rige el valor por defecto REAL (01/11/2026), no el «off» del entorno de pruebas
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
     pool = new Pool({ connectionString: process.env.GENUS_E2E_DATABASE_URL });
@@ -57,14 +57,13 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: fecha de corte en Postgres real${PROB
     pedidos = (await import("@/lib/production-pedidos/service")).getProductionPedidosService();
   }, 180_000);
   afterAll(async () => {
-    delete process.env.PORTAL_CUTOFF_DATE;
     await pool?.end();
   });
 
-  it("26422 (15/10) y 04/11 NO visibles aunque tengan entregas de diciembre; 26589 (01/12) y 05/11 SÍ; nada se modifica ni se avisa", async () => {
+  it("26422 (15/10) y 31/10 NO visibles aunque tengan entregas de diciembre; 26589 (01/12) y 01/11 SÍ; nada se modifica ni se avisa", async () => {
     const oct = await mk(`26422-${RUN}`, "2026-10-15");
-    const nov4 = await mk(`NOV4-${RUN}`, "2026-11-04");
-    const nov5 = await mk(`NOV5-${RUN}`, "2026-11-05");
+    const nov4 = await mk(`OCT31-${RUN}`, "2026-10-31");
+    const nov5 = await mk(`NOV1-${RUN}`, "2026-11-01");
     const dic = await mk(`26589-${RUN}`, "2026-12-01");
     const before = await counts();
     const { overview } = await view();
