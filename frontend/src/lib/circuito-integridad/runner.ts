@@ -5,7 +5,7 @@ import { runPushWorker } from "@/lib/portal/push/push-service";
 import { requireDb, type Db, type Row } from "@/lib/portal/store";
 import { emitFindingAlerts, markAlertsResolved, type AlertableFinding } from "./alerts";
 import { AUTOFIX_ACTOR, applyAutofix, type AutofixDeps } from "./autofix";
-import { collectDuplicates, collectPedidoRules, collectPush, collectR08, collectTargets, collectTruthfulness, collectVinculo, type CollectOptions, type RuleGroupResult } from "./sql";
+import { collectDuplicates, collectPedidoRules, collectPush, collectR08, collectStockIntegrity, collectTargets, collectTruthfulness, collectVinculo, type CollectOptions, type RuleGroupResult } from "./sql";
 import type { Autofix, Candidate, RuleCode, Severity } from "./types";
 
 /**
@@ -150,6 +150,7 @@ export async function runCircuitoIntegridad(opts: RunOptions = {}): Promise<RunS
     await run("vinculo", () => collectVinculo(db));
     await run("objetivos", () => collectTargets(db));
     await run("veracidad", () => collectTruthfulness(db));
+    await run("stock", () => collectStockIntegrity(db));
     if (mode === "full") await run("R08", () => collectR08(db, o));
     for (const r of results) {
       if (r.truncated) summary.truncated.push(r.group);

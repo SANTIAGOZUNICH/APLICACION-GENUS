@@ -1,5 +1,5 @@
 /**
- * Catálogo de reglas del detector de inconsistencias (R01-R15) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
+ * Catálogo de reglas del detector de inconsistencias (R01-R18) — PURO, sin E/S ni `server-only`: se prueba con casos ± sin base.
  *
  * Cada regla recibe EVIDENCIA ya cargada (la arma `sql.ts` con las mismas funciones que el Portal y GENUS OS: `loadFacts`,
  * `resolvePedidoEstadosFromFacts`, `pedidoQuantitiesFromFacts`) y devuelve candidatos a hallazgo. No decide nada operativo:
@@ -553,6 +553,32 @@ export function ruleR16(rows: readonly SharedOpRow[]): Candidate[] {
     }));
   }
   return out;
+}
+
+export type NegativeBalanceRow = { codigo: string; descripcion: string | null; stockActual: number };
+/** R17 — saldo de una materia prima por debajo de 0: es una cantidad imposible (no se corrige solo: puede faltar un ingreso o sobrar una salida). */
+export function ruleR17(rows: readonly NegativeBalanceRow[]): Candidate[] {
+  return rows.filter((r) => r.stockActual < -EPS).map((r) =>
+    cand("R17", {
+      subjectType: "work", subjectId: r.codigo,
+      title: `Saldo negativo de ${r.codigo}${r.descripcion ? ` (${r.descripcion})` : ""}: ${r3(r.stockActual)}`,
+      dedupeKey: `R17|${r.codigo}|${r3(r.stockActual)}`,
+      details: { codigo: r.codigo, descripcion: r.descripcion, stockActual: r.stockActual, revisar: "Revisá los movimientos del código en el libro mayor: falta un ingreso confirmado o hay una salida/ajuste de más. No se corrige automáticamente." },
+    }));
+}
+
+export type DuplicateMovementRow = { codigo: string; kind: string; quantity: number; lote: string | null; refId: string | null; ids: string[]; first: string; last: string };
+/** R18 — movimientos de stock iguales (código, tipo, cantidad, lote, referencia) creados con claves distintas casi a la vez: posible doble descuento / doble ingreso. */
+export function ruleR18(rows: readonly DuplicateMovementRow[]): Candidate[] {
+  return rows.filter((r) => r.ids.length > 1).map((r) => {
+    const ids = [...r.ids].sort();
+    return cand("R18", {
+      subjectType: "work", subjectId: ids[0]!,
+      title: `${r.ids.length} movimientos iguales de ${r.codigo} (${r.kind} ${r3(r.quantity)}${r.lote ? ` · lote ${r.lote}` : ""})`,
+      dedupeKey: `R18|${ids.join(",")}`,
+      details: { codigo: r.codigo, tipo: r.kind, cantidad: r.quantity, lote: r.lote, referencia: r.refId, movimientos: ids, primero: r.first, ultimo: r.last, revisar: "Confirmá si el movimiento se registró dos veces (doble clic o reintento). Si es un duplicado, se revierte desde el libro mayor con motivo: no se corrige automáticamente." },
+    });
+  });
 }
 
 /** Clave de orden `op:<clave>` del push (misma que `orderKeyOf` cuando hay OP). */

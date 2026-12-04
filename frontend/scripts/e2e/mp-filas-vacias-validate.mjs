@@ -58,39 +58,82 @@ async function colMap(page, gid) {
   }, gid);
 }
 /** Lleva la hoja al final (filas en blanco) y centra la columna, como haría el usuario al desplazarse. */
-async function scrollToDraftCol(page, gid, colIdx) {
-  await page.evaluate(([gid, c]) => {
-    const grid = document.querySelector(`[data-testid=${gid}]`);
-    const sc = grid.querySelector(".dsg-container");
-    sc.scrollTop = sc.scrollHeight;
-    const h = grid.querySelector(`.dsg-row-header .genus-col-${c}`);
-    if (h) {
-      const cr = sc.getBoundingClientRect();
-      const er = h.getBoundingClientRect();
-      sc.scrollLeft += er.left - cr.left - cr.width / 3;
-    }
-  }, [gid, colIdx]);
-  await page.waitForTimeout(250);
+async function scrollToDraftCol(page, gid, colIdx, k = 0, touch = false) {
+  // Vertical: al final de la hoja (filas en blanco). Horizontal: con la RUEDA del mouse, como el usuario: la guardia de scroll de la planilla
+  // (scroll-guard.ts) revierte a propósito los desplazamientos programáticos sin gesto (scrollLeft = …), que no son lo que hace una persona.
+  await page.evaluate((gid) => { const sc = document.querySelector(`[data-testid=${gid}] .dsg-container`); if (sc) sc.scrollTop = sc.scrollHeight; }, gid);
+  const box = await page.locator(`[data-testid=${gid}] .dsg-container`).boundingBox();
+  if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 40; i++) {
+    const geo = await page.evaluate(([gid, c, k]) => {
+      const grid = document.querySelector(`[data-testid=${gid}]`);
+      const sc = grid.querySelector(".dsg-container").getBoundingClientRect();
+      const cell = grid.querySelectorAll(".genus-draft-row")[k]?.querySelector(`.genus-col-${c}`);
+      if (!cell) return null;
+      const r = cell.getBoundingClientRect();
+      return { left: r.left - sc.left, right: r.right - sc.left, width: sc.width };
+    }, [gid, colIdx, k]);
+    if (!geo) { await hscroll(page, gid, colIdx < 4 ? -300 : 300); await page.waitForTimeout(250); continue; } // columna todavía no dibujada (la planilla virtualiza): seguir hacia la derecha
+    // zona libre: entre la columna fija de la izquierda (~170 px) y la fija de la derecha (~190 px)
+    if (geo.left >= 170 && geo.right <= geo.width - 190) break;
+    await hscroll(page, gid, geo.left < 170 ? Math.min(-120, geo.left - 170) : Math.max(120, geo.right - (geo.width - 190)));
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(200);
+}
+/** Desplazamiento horizontal COMO UN USUARIO (rueda del mouse o gesto táctil): la guardia de scroll revierte los `scrollLeft = …` programáticos. */
+async function hscroll(page, gid, dx) {
+  // El desplazamiento usa la rueda también en la tablet (el CDP táctil no desplaza esta hoja); lo que se prueba con el dedo es TOCAR y escribir.
+  const box = await page.locator(`[data-testid=${gid}] .dsg-container`).boundingBox();
+  if (!box) return;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(dx, 0);
 }
 /** Celda de la fila en blanco número `k` (0 = la primera libre) en la columna con ese título. */
-async function draftCell(page, gid, k, title) {
+async function draftCell(page, gid, k, title, touch = false) {
+  // Si la página está navegando (recarga justo antes), se espera a que termine y se reintenta una vez: no es un fallo de la planilla.
+  try { return await draftCellOnce(page, gid, k, title, touch); } catch (e) {
+    if (!/Execution context was destroyed|navigation/i.test(String(e))) throw e;
+    await page.waitForLoadState("domcontentloaded").catch(() => undefined);
+    await page.locator(`[data-testid=${gid}]`).waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    return await draftCellOnce(page, gid, k, title, touch);
+  }
+}
+async function draftCellOnce(page, gid, k, title, touch = false) {
   // La planilla virtualiza columnas: se desplaza a la derecha hasta que aparezca el encabezado buscado.
-  await page.evaluate((gid) => { document.querySelector(`[data-testid=${gid}] .dsg-container`).scrollLeft = 0; }, gid);
+  // Al borde izquierdo NO se empuja más: un desplazamiento horizontal pasado el límite dispara «atrás» del navegador.
+  for (let i = 0; i < 30; i++) {
+    const left = await page.evaluate((gid) => document.querySelector(`[data-testid=${gid}] .dsg-container`)?.scrollLeft ?? 0, gid);
+    if (left <= 0) break;
+    await hscroll(page, gid, -Math.min(left, 400));
+    await page.waitForTimeout(120);
+  }
   await page.waitForTimeout(350); // la planilla vuelve a dibujar las primeras columnas
   let c;
   for (let i = 0; i < 25 && c === undefined; i++) {
     { const m = await colMap(page, gid); const t = title.toLowerCase(); c = m[t] ?? Object.entries(m).find(([k]) => k.startsWith(`${t} `))?.[1]; } // «Fecha / Ingreso» = Fecha
     if (c === undefined) {
-      await page.evaluate((gid) => { document.querySelector(`[data-testid=${gid}] .dsg-container`).scrollLeft += 260; }, gid);
+      await hscroll(page, gid, 260);
       await page.waitForTimeout(150);
     }
   }
   if (c === undefined) throw new Error(`columna no encontrada: ${title} (${Object.keys(await colMap(page, gid))})`);
-  await scrollToDraftCol(page, gid, c);
+  await scrollToDraftCol(page, gid, c, k, touch);
   return page.locator(`[data-testid=${gid}] .genus-draft-row`).nth(k).locator(`.genus-col-${c}`).first();
 }
 async function typeDraft(page, gid, k, title, value, kind) {
-  const c = await draftCell(page, gid, k, title);
+  // Escribe y verifica que la celda muestre lo tecleado; si el toque cayó en otra parte (hoja virtualizada/desplazándose) reintenta.
+  const norm = (t) => String(t).replace(/[^\p{L}\p{N}]/gu, "");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await typeDraftOnce(page, gid, k, title, value, kind);
+    const shown = await (await draftCell(page, gid, k, title, kind === "tablet")).evaluate((el) => (el.innerText || el.textContent || [...el.querySelectorAll("input,textarea")].map((i) => i.value).join(" ") || "")).catch(() => "");
+    if (norm(shown).includes(norm(value))) return;
+  }
+  throw new Error(`no se pudo escribir «${value}» en ${title}`);
+}
+async function typeDraftOnce(page, gid, k, title, value, kind) {
+  const c = await draftCell(page, gid, k, title, kind === "tablet");
   // La hoja se ajusta al alto de la ventana: la fila en blanco puede quedar bajo el encabezado fijo o fuera de la vista.
   await c.evaluate((el) => {
     const sc = el.closest(".dsg-container");
@@ -99,14 +142,21 @@ async function typeDraft(page, gid, k, title, value, kind) {
     const s = sc.getBoundingClientRect();
     if (r.top < s.top + 44 || r.bottom > s.bottom - 8) sc.scrollTop += r.top - s.top - 60;
   });
-  await page.waitForTimeout(250);
-  const b = await c.boundingBox();
+  // Espera a que la celda deje de moverse (desplazamiento por rueda con inercia) antes de tocar.
+  let b = null;
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(250);
+    const nb = await c.boundingBox();
+    if (nb && b && Math.abs(nb.x - b.x) < 0.5 && Math.abs(nb.y - b.y) < 0.5) { b = nb; break; }
+    b = nb;
+  }
   if (!b) throw new Error(`celda sin caja: ${title}`);
   const x = b.x + b.width / 2;
   const y = b.y + b.height / 2;
   if (kind === "tablet") await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
   await page.keyboard.type(value);
   await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
 }
 const blankCount = (page, gid) => page.locator(`[data-testid=${gid}] .genus-draft-row`).count();
 const stockRows = (desc) => q("select payload from inv_mp_stock where payload->>'descripcion' = $1", [desc]);
@@ -148,10 +198,14 @@ try {
   // Fecha inválida: no crea nada y avisa.
   await typeDraft(mp, GS, 0, "Descripción", `${TAG} Mala fecha`, "desktop");
   await typeDraft(mp, GS, 0, "Lote", "FV-L2", "desktop");
-  await typeDraft(mp, GS, 0, "Kg lote", "5", "desktop");
+  // Los obligatorios son Descripción, Lote y Kg lote: la fila se crea apenas están los tres. El Vencimiento inválido se escribe ANTES de completar el último.
   await typeDraft(mp, GS, 0, "Vencimiento", "31/02/2027", "desktop");
+  await typeDraft(mp, GS, 0, "Kg lote", "5", "desktop");
   await mp.waitForTimeout(3000);
   check("vencimiento inválido: no se crea y se explica el error", (await stockRows(`${TAG} Mala fecha`)).length === 0 && /Vencimiento/.test(await mp.locator(`[data-testid=${GS}-drafts-error]`).first().innerText().catch(() => "")));
+  // El borrador inválido persiste por usuario: se corrige la fecha (se crea, y cleanup() lo borra) para no contaminar la fila de la tablet.
+  await typeDraft(mp, GS, 0, "Vencimiento", "31/12/2027", "desktop");
+  check("al corregir el vencimiento el borrador se crea", await waitDb(async () => (await stockRows(`${TAG} Mala fecha`)).length === 1, 15_000));
   await mpu.ctx.close();
 
   // ================= STOCK · TABLET (dedo) =================

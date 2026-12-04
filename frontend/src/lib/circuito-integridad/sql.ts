@@ -10,8 +10,8 @@ import { pedidoQuantitiesFromFacts, resolvePedidoEstadosFromFacts } from "@/lib/
 import { buenosAiresToday } from "@/lib/portal/stage-rules";
 import { isoOrNull, str, type Row, type SqlExec } from "@/lib/portal/store";
 import {
-  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, evaluatePedido,
-  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type OrphanWorkRow, type SharedOpRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
+  commercialRankOfOs, portalRankNormalized, pushOrderKeyOfOp, ruleR05a, ruleR05b, ruleR05c, ruleR07a, ruleR07b, ruleR07c, ruleR07d, ruleR08, ruleR09, ruleR09c, ruleR11, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, ruleR17, ruleR18, evaluatePedido,
+  type ClientDeliveryDupRow, type DuplicatePedidoRow, type FinalLineDupRow, type DuplicateMovementRow, type NegativeBalanceRow, type OrphanWorkRow, type SharedOpRow, type UnconfirmedClosureRow, type WorkCrossRow, type HeartbeatRow, type OutboxRow, type PedidoEvidence, type PedidoSinIdRow, type ResolverView, type SinDispositivosRow, type TargetRow, type TransitRow, type WorkDivergentRow,
 } from "./rules";
 import type { Candidate, RuleCode } from "./types";
 
@@ -271,6 +271,33 @@ export async function collectTruthfulness(db: SqlExec): Promise<RuleGroupResult[
     { group: "R12", codes: ["R12"], candidates: r12, scope: { all: true }, truncated: cands.length >= ROW_LIMIT * 5 },
     { group: "R13", codes: ["R13"], candidates: r13, scope: { all: true }, truncated: cross.length >= 5000 },
     { group: "R14", codes: ["R14"], candidates: r14, scope: { all: true }, truncated: dups.length >= ROW_LIMIT },
+  ];
+}
+
+// ───────────────────────── R17 / R18 — stock de Materias Primas ─────────────────────────
+
+export async function collectStockIntegrity(db: SqlExec): Promise<RuleGroupResult[]> {
+  const neg = await missingOk(async () => (await db.execute(sql`select codigo, descripcion, stock_actual::float8 as s from mp_stock_balances where stock_actual < -0.000001 order by stock_actual limit ${ROW_LIMIT}`)).rows as Row[], []);
+  const r17 = ruleR17(neg.map((r): NegativeBalanceRow => ({ codigo: String(r.codigo), descripcion: str(r.descripcion), stockActual: Number(r.s) })));
+  // Movimientos iguales (mismo código, tipo, cantidad, lote y referencia), no revertidos, con claves distintas y creados con menos de 60 s de diferencia.
+  // Se comparan PARES (no grupos): un movimiento legítimo horas después de otro igual no debe tapar un doble clic ocurrido segundos antes.
+  const dup = await missingOk(async () => (await db.execute(sql`
+    select a.codigo, a.kind, a.quantity::float8 as q, a.lote, a.ref_id,
+           array[a.id::text, b.id::text] as ids, least(a.created_at, b.created_at) as first_at, greatest(a.created_at, b.created_at) as last_at
+      from mp_stock_movements a
+      join mp_stock_movements b
+        on b.id > a.id
+       and b.codigo = a.codigo and b.kind = a.kind and b.quantity = a.quantity
+       and b.lote is not distinct from a.lote and b.ref_id is not distinct from a.ref_id
+       and b.idempotency_key is distinct from a.idempotency_key
+       and abs(extract(epoch from (b.created_at - a.created_at))) < 60
+     where a.reversed = false and b.reversed = false and a.created_at > now() - interval '60 days'
+     limit ${ROW_LIMIT}`)).rows as Row[], []);
+  const toArr = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : String(v ?? "").replace(/^\{|\}$/g, "").split(",").filter(Boolean));
+  const r18 = ruleR18(dup.map((r): DuplicateMovementRow => ({ codigo: String(r.codigo), kind: String(r.kind), quantity: Number(r.q), lote: str(r.lote), refId: str(r.ref_id), ids: toArr(r.ids), first: String(isoOrNull(r.first_at)), last: String(isoOrNull(r.last_at)) })));
+  return [
+    { group: "R17", codes: ["R17"], candidates: r17, scope: { all: true }, truncated: neg.length >= ROW_LIMIT },
+    { group: "R18", codes: ["R18"], candidates: r18, scope: { all: true }, truncated: dup.length >= ROW_LIMIT },
   ];
 }
 

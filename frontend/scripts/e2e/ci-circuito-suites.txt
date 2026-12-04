@@ -27,3 +27,4 @@ portal-archivados
 portal-veracidad
 pedidos-integridad
 portal-corte
+deposito-integridad
