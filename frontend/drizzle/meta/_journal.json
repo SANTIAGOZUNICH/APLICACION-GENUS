@@ -722,6 +722,13 @@
       "when": 1793900035000,
       "tag": "0106_parciales_correlativos",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1793986435000,
+      "tag": "0107_ubicaciones_columna_izquierda",
+      "breakpoints": true
     }
   ]
 }
