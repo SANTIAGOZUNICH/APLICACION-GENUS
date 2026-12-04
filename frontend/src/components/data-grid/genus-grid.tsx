@@ -1723,26 +1723,55 @@ export function GenusGrid<T>({
 
   // ---- eliminar filas (modo planilla): sin motivo ni confirmación, con Deshacer ----
   const deleteSelectedRows = useCallback(async () => {
-    if (!rowDelete) return;
+    if (!rowDelete && !draftRows) return;
     const sel = selectionRef.current ?? lastRangeRef.current;
     if (!sel) return;
     const rowsNow = gridRowsRef.current;
-    const ids = rowsNow.slice(sel.min.row, sel.max.row + 1).map((r) => r.__id).filter((id) => !isDraftRowId(id));
+    const selectedIds = rowsNow.slice(sel.min.row, sel.max.row + 1).map((r) => r.__id);
+    // Filas en blanco / borradores seleccionados: se borran a mano (individual o varias). Las guardadas en el servidor se eliminan allá (borrado lógico).
+    const draftIds = new Set(selectedIds.filter((id) => isDraftRowId(id)).map((id) => id.slice(DRAFT_PREFIX.length)));
+    let draftsRemoved = 0;
+    if (draftIds.size > 0 && draftRows) {
+      const remote = draftRows.remote;
+      const gone: string[] = [];
+      let remoteFailed = 0;
+      for (const d of draftsRef.current.filter((x) => draftIds.has(x.id))) {
+        if (remote && d.version !== undefined) {
+          try {
+            await remote.remove(d.id);
+          } catch {
+            remoteFailed += 1;
+            continue;
+          }
+        }
+        gone.push(d.id);
+      }
+      if (gone.length) {
+        const goneSet = new Set(gone);
+        setDrafts((prev) => topUpDrafts(prev.filter((x) => !goneSet.has(x.id)), minBlank, makeDraftId));
+        draftsRemoved = gone.length;
+      }
+      if (remoteFailed) setNotice(`No se pudieron eliminar ${remoteFailed} fila${remoteFailed === 1 ? "" : "s"} nueva${remoteFailed === 1 ? "" : "s"} (sin conexión). Se conservan: reintentá.`);
+    }
+    const ids = rowDelete ? selectedIds.filter((id) => !isDraftRowId(id)) : [];
     const ok: string[] = [];
     const blocked: string[] = [];
     for (const id of ids) {
-      const why = rowDelete.check(id);
+      const why = rowDelete!.check(id);
       if (why) blocked.push(`${rowLabel(rowByIdRef.current.get(id)!)}: ${why}`);
       else ok.push(id);
     }
     if (ok.length === 0) {
-      setNotice(`No se eliminó nada — ${blocked.slice(0, 2).join(" · ")}`);
+      if (draftsRemoved > 0) {
+        setNotice(`${draftsRemoved} fila${draftsRemoved === 1 ? "" : "s"} nueva${draftsRemoved === 1 ? "" : "s"} eliminada${draftsRemoved === 1 ? "" : "s"}.`);
+        setSaveState("saved");
+      } else if (blocked.length) setNotice(`No se eliminó nada — ${blocked.slice(0, 2).join(" · ")}`);
       return;
     }
     setNotice(null);
     setSaveState("saving");
     try {
-      const res = await rowDelete.onDelete(ok);
+      const res = await rowDelete!.onDelete(ok);
       setSaveState(res.ok ? "saved" : "error");
       if (res.ok) markSaved(ok.length);
       setRowDeleteResult({ message: res.message + (blocked.length ? ` · ${blocked.length} no se pudieron eliminar (${blocked[0]})` : ""), undo: res.undo });
@@ -1750,7 +1779,7 @@ export function GenusGrid<T>({
       setSaveState("error");
       setNotice(friendlySaveError(err, "No se pudo eliminar."));
     }
-  }, [rowDelete, rowLabel, markSaved]);
+  }, [rowDelete, draftRows, rowLabel, markSaved, minBlank]);
 
   // Al cerrar la revisión de cambios (guardar o cancelar) la selección vuelve a donde estaba: el clic sobre el diálogo le
   // quita el foco a la grilla (el motor suelta la celda activa), y quien pegó/rellenó/borró sigue trabajando desde ahí.
@@ -2942,7 +2971,7 @@ export function GenusGrid<T>({
                   ] as const)
                 : []),
               ...(canRows && rowOps ? (["hr", { id: "row-above", label: "Insertar fila arriba" }, { id: "row-below", label: "Insertar fila abajo" }] as const) : []),
-              ...(canRows && rowDelete ? ([{ id: "row-delete", label: r.max.row > r.min.row ? `Eliminar ${r.max.row - r.min.row + 1} filas` : "Eliminar fila" }] as const) : []),
+              ...(canRows && (rowDelete || draftRows) ? ([{ id: "row-delete", label: r.max.row > r.min.row ? `Eliminar ${r.max.row - r.min.row + 1} filas` : "Eliminar fila" }] as const) : []),
               "hr",
               ...(canEdit ? ([{ id: "undo", label: "Deshacer", hint: "Ctrl+Z", disabled: undoDepth === 0 }, { id: "redo", label: "Rehacer", hint: "Ctrl+Y", disabled: redoDepth === 0 }] as const) : []),
               { id: "find", label: "Buscar y reemplazar…", hint: "Ctrl+F" },
@@ -3056,7 +3085,7 @@ export function GenusGrid<T>({
               ))}
             </>
           ) : null}
-          {sheet && rowDelete && canEdit ? (
+          {sheet && (rowDelete || draftRows) && canEdit ? (
             <Button
               type="button"
               variant="secondary"
@@ -3389,7 +3418,11 @@ export function GenusGrid<T>({
           requiredKeys={draftRows.requiredKeys}
           titleOf={(k) => columnByKey.get(k)?.title ?? k}
           testId={testId}
-          onAddRows={() => setDrafts((prev) => [...prev, ...Array.from({ length: 10 }, () => newDraft(makeDraftId))])}
+          onAddRows={() => {
+            // Filas FIJADAS: sobreviven a cualquier sincronización, se guardan como borradores vacíos en PostgreSQL y se borran solo a mano.
+            setDrafts((prev) => [...prev, ...Array.from({ length: 10 }, () => newDraft(makeDraftId, true))]);
+            draftRemote.touch();
+          }}
           onRetry={(id) => void submitDraft(id)}
           remote={Boolean(draftRows.remote)}
           onConfirm={(ids) => ids.forEach((id) => void submitDraft(id))}

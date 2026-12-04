@@ -49,7 +49,7 @@ export function useDraftRemote(o: UseDraftRemoteOptions) {
       setDrafts((prev) => prev.map((d) => (ids.includes(d.id) ? { ...d, syncError: message } : d)));
     };
     // 1) Importar lo que venía solo del navegador (idempotente por id: nunca duplica ni pisa).
-    const restored = draftsRef.current.filter((d) => d.restored && Object.values(d.values).some((x) => x.trim() !== ""));
+    const restored = draftsRef.current.filter((d) => d.restored && (d.pinned === true || Object.values(d.values).some((x) => x.trim() !== "")));
     if (restored.length) {
       const ids = restored.map((d) => d.id);
       try {

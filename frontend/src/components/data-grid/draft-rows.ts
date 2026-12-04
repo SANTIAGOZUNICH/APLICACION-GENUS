@@ -26,6 +26,8 @@ export type DraftRow = {
   editor?: string;
   /** Fallo de sincronización transitorio (sin red…): se reintenta solo. */
   syncError?: string;
+  /** Fila pedida a mano («+ 10 filas»): se conserva AUNQUE esté vacía (no la recorta ninguna sincronización) y se guarda como borrador en el servidor. */
+  pinned?: boolean;
 };
 
 export const DRAFT_PREFIX = "__draft:";
@@ -34,9 +36,12 @@ export const draftIdOf = (rowId: string) => rowId.slice(DRAFT_PREFIX.length);
 
 export const hasAnyValue = (d: DraftRow) => Object.values(d.values).some((v) => v.trim() !== "");
 
-export function newDraft(makeId: () => string): DraftRow {
-  return { id: makeId(), values: {}, status: "editing" };
+export function newDraft(makeId: () => string, pinned = false): DraftRow {
+  return { id: makeId(), values: {}, status: "editing", ...(pinned ? { pinned: true } : {}) };
 }
+
+/** Fila vacía que se CONSERVA siempre: pedida a mano o ya guardada en el servidor. Solo se quita borrándola a mano. */
+export const isKeptBlank = (d: DraftRow) => !hasAnyValue(d) && d.status === "editing" && (d.pinned === true || d.version !== undefined);
 
 /** Claves obligatorias que todavía están vacías (en el orden dado). */
 export function missingRequired(d: DraftRow, requiredKeys: readonly string[]): string[] {
@@ -45,18 +50,25 @@ export function missingRequired(d: DraftRow, requiredKeys: readonly string[]): s
 
 export const isDraftComplete = (d: DraftRow, requiredKeys: readonly string[]) => missingRequired(d, requiredKeys).length === 0;
 
-/** Mantiene SIEMPRE `minBlank` filas totalmente vacías al final (las usadas quedan arriba, en el orden en que se escribieron). */
+/**
+ * Mantiene SIEMPRE al menos `minBlank` filas totalmente vacías al final (las usadas quedan arriba, en el orden en que se escribieron).
+ * Las filas vacías pedidas a mano («+ 10 filas») o guardadas en el servidor NUNCA se recortan: antes este recorte las hacía
+ * desaparecer en la primera sincronización (a los ~5 s) porque dejaba solo `minBlank` en blanco.
+ */
 export function topUpDrafts(drafts: DraftRow[], minBlank: number, makeId: () => string): DraftRow[] {
   const used = drafts.filter((d) => hasAnyValue(d) || d.status !== "editing");
   const blanks = drafts.filter((d) => !(hasAnyValue(d) || d.status !== "editing"));
-  const out = [...used, ...blanks.slice(0, minBlank)];
+  const kept = blanks.filter(isKeptBlank);
+  const spare = blanks.filter((d) => !isKeptBlank(d)).slice(0, Math.max(0, minBlank - kept.length));
+  const blanksOut = blanks.filter((d) => kept.includes(d) || spare.includes(d));
+  const out = [...used, ...blanksOut];
   while (out.length - used.length < minBlank) out.push(newDraft(makeId));
   return out;
 }
 
 /** Serializa solo lo que vale la pena conservar (filas con contenido). */
 export function serializeDrafts(drafts: DraftRow[], keep: (d: DraftRow) => boolean = () => true): string {
-  return JSON.stringify(drafts.filter((d) => hasAnyValue(d) && keep(d)).map((d) => ({ id: d.id, values: d.values })));
+  return JSON.stringify(drafts.filter((d) => (hasAnyValue(d) || d.pinned === true) && keep(d)).map((d) => ({ id: d.id, values: d.values, ...(d.pinned ? { pinned: true } : {}) })));
 }
 
 export function parseDrafts(raw: string | null, restored = false): DraftRow[] {
@@ -65,11 +77,11 @@ export function parseDrafts(raw: string | null, restored = false): DraftRow[] {
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
     const out: DraftRow[] = [];
-    for (const it of parsed as Array<{ id?: unknown; values?: unknown }>) {
+    for (const it of parsed as Array<{ id?: unknown; values?: unknown; pinned?: unknown }>) {
       if (typeof it?.id !== "string" || !it.values || typeof it.values !== "object") continue;
       const values: Record<string, string> = {};
       for (const [k, v] of Object.entries(it.values as Record<string, unknown>)) if (typeof v === "string") values[k] = v;
-      out.push({ id: it.id, values, status: "editing", ...(restored ? { restored: true } : {}) });
+      out.push({ id: it.id, values, status: "editing", ...(it.pinned === true ? { pinned: true } : {}), ...(restored ? { restored: true } : {}) });
     }
     return out;
   } catch {

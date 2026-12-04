@@ -21,6 +21,33 @@ describe("filas en blanco de la planilla", () => {
     expect(topUpDrafts(out, 3, mk).length).toBe(4);
   });
 
+  it("«+ 10 filas»: las 10 (y 20, y 50) filas vacías pedidas a mano NO se recortan en ninguna sincronización posterior", () => {
+    for (const n of [10, 20, 50]) {
+      let rows = topUpDrafts([], 8, mk);
+      const added = Array.from({ length: n }, () => newDraft(mk, true));
+      rows = [...rows, ...added];
+      const ids = added.map((d) => d.id);
+      // varias «sincronizaciones» (cada una pasa por topUpDrafts) no quitan ninguna
+      for (let i = 0; i < 5; i += 1) rows = topUpDrafts(rows, 8, mk);
+      expect(rows.length).toBe(Math.max(8, n)); // al menos 8 libres; las pedidas a mano nunca se recortan
+      expect(ids.every((id) => rows.some((d) => d.id === id))).toBe(true);
+    }
+  });
+
+  it("una fila vacía ya guardada en el servidor (version) tampoco se recorta; las filas libres automáticas sí se limitan a N", () => {
+    const saved: DraftRow = { id: "s", values: {}, base: {}, version: 1, status: "editing" };
+    const out = topUpDrafts([saved, ...Array.from({ length: 12 }, () => newDraft(mk))], 8, mk);
+    expect(out.some((d) => d.id === "s")).toBe(true);
+    expect(out.length).toBe(8); // 1 guardada + 7 libres (no se acumulan sin límite)
+  });
+
+  it("las filas fijadas vacías se conservan al serializar/restaurar (recarga sin conexión)", () => {
+    const rows = [newDraft(mk, true), newDraft(mk)];
+    const back = parseDrafts(serializeDrafts(rows), true);
+    expect(back).toHaveLength(1);
+    expect(back[0]).toMatchObject({ id: rows[0]!.id, pinned: true, restored: true });
+  });
+
   it("una fila en error o guardando no se descarta aunque quede vacía", () => {
     const err: DraftRow = { id: "e", values: {}, status: "error", error: "x" };
     expect(topUpDrafts([err], 2, mk).some((d) => d.id === "e")).toBe(true);

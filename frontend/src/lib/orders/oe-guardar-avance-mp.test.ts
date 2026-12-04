@@ -140,7 +140,7 @@ describe("OE: GUARDAR AVANCE descuenta el consumo real de MP (sin doble descuent
     expect(await codeKg("MP001")).toBe(21);
   });
 
-  it("dos lotes sin indicar lote: FEFO — 2 kg del lote de vencimiento más próximo y 3 kg del siguiente", async () => {
+  it("dos lotes sin indicar lote: NO hay FEFO — no se descuenta nada hasta que se ingresa el lote a mano; al ingresarlo se descuenta solo de ese", async () => {
     await seedMpStockForTests([
       { codigo: "MP001", lote: "B", kg: 8, vencimiento: "2027-06-01" },
       { codigo: "MP001", lote: "A", kg: 2, vencimiento: "2027-01-01" },
@@ -148,13 +148,12 @@ describe("OE: GUARDAR AVANCE descuenta el consumo real de MP (sin doble descuent
     ]);
     const oe = await makeOe();
     const a = await avance(oe.id, (m) => [{ ...m[0]!, codigoMp: "MP001", kgReal: 5, lote: "" }]);
-    expect(a.mpConsumption?.applied).toEqual([{ codigo: "MP001", lote: "A", delta: -2 }, { codigo: "MP001", lote: "B", delta: -3 }]);
-    expect([lotKg("MP001", "A"), lotKg("MP001", "B"), await codeKg("MP001")]).toEqual([0, 5, 5]);
-    const b = await avance(oe.id, (m) => [{ ...m[0]!, codigoMp: "MP001", kgReal: 5, lote: "" }]); // sin cambios: no mueve kg entre lotes
-    expect(b.mpConsumption?.applied).toEqual([]);
-    const c = await avance(oe.id, (m) => [{ ...m[0]!, codigoMp: "MP001", kgReal: 6, lote: "" }]);
-    expect(c.mpConsumption?.applied).toEqual([{ codigo: "MP001", lote: "B", delta: -1 }]);
-    expect([lotKg("MP001", "A"), lotKg("MP001", "B")]).toEqual([0, 4]);
+    expect(a.mpConsumption?.applied).toEqual([]);
+    expect(a.mpConsumption?.pendingIssues.join(" ")).toContain("ingresar a mano");
+    expect([lotKg("MP001", "A"), lotKg("MP001", "B"), await codeKg("MP001")]).toEqual([2, 8, 10]);
+    const b = await avance(oe.id, (m) => [{ ...m[0]!, codigoMp: "MP001", kgReal: 5, lote: "B" }]);
+    expect(b.mpConsumption?.applied).toEqual([{ codigo: "MP001", lote: "B", delta: -5 }]);
+    expect([lotKg("MP001", "A"), lotKg("MP001", "B")]).toEqual([2, 3]);
   });
 
   it("lote explícito: se respeta (no se reparte a otros lotes); si el lote no alcanza, se descuenta igual y ese lote queda negativo", async () => {
@@ -170,7 +169,7 @@ describe("OE: GUARDAR AVANCE descuenta el consumo real de MP (sin doble descuent
     expect([lotKg("MP001", "A"), lotKg("MP001", "B")]).toEqual([2, 3]);
   });
 
-  it("stock insuficiente sin lote: se descuenta igual (queda negativo); MP vencida / en cuarentena: no se consume; código inexistente: error claro", async () => {
+  it("stock insuficiente en el lote ingresado: se descuenta igual (queda negativo) sin pasar a otro lote; MP vencida / en cuarentena: no se consume; código inexistente: error claro", async () => {
     await seedMpStockForTests([
       { codigo: "MP001", lote: "A", kg: 2, vencimiento: "2027-01-01" },
       { codigo: "MP001", lote: "B", kg: 8, vencimiento: "2027-06-01" },
@@ -179,13 +178,11 @@ describe("OE: GUARDAR AVANCE descuenta el consumo real de MP (sin doble descuent
       { codigo: "MP-AGUA", lote: "A1", kg: 100 },
     ]);
     const oe = await makeOe();
-    const run = (codigoMp: string, n: number) => avance(oe.id, (m) => [{ ...m[0]!, codigoMp, kgReal: n, lote: "" }]);
-    const corto = await run("MP001", 50);
-    // Los 10 kg que hay (FEFO: 2 de A y 8 de B) más el faltante (40) sobre el primer lote apto (A): nada se traslada a otra MP.
-    expect(corto.mpConsumption?.applied.reduce((n, a) => n + a.delta, 0)).toBe(-50);
+    const run = (codigoMp: string, n: number, lote = "") => avance(oe.id, (m) => [{ ...m[0]!, codigoMp, kgReal: n, lote }]);
+    const corto = await run("MP001", 50, "A");
+    expect(corto.mpConsumption?.applied).toEqual([{ codigo: "MP001", lote: "A", delta: -50 }]);
     expect(corto.mpConsumption?.shortages.length).toBeGreaterThan(0);
-    expect(await codeKg("MP001")).toBe(-40);
-    expect(Number(lotKg("MP001", "A")) + Number(lotKg("MP001", "B"))).toBe(-40);
+    expect([lotKg("MP001", "A"), lotKg("MP001", "B")]).toEqual([-48, 8]); // el faltante NO se traslada a B
     for (const code of ["MP-CUA", "MP-VEN"]) {
       const r = await run(code, 1);
       expect(r.mpConsumption?.pendingIssues.join(" ")).toMatch(/no se consume/);

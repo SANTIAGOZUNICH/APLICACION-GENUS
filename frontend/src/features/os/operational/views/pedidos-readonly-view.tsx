@@ -5,7 +5,8 @@ import { TwinShell } from "@/features/os/shell/twin-shell";
 import { usePreviewSession } from "@/features/os/session/preview-context";
 import { ACTOR_EMAIL_HEADER, ACTOR_SECTOR_HEADER } from "@/lib/auth/header-names";
 import type { PedidoReadonlyRow } from "@/lib/production-pedidos/readonly-overview";
-import { filterPedidosReadonly } from "./pedidos-readonly-filter";
+import { downloadXlsx, exportFileName } from "@/lib/sheet-io";
+import { PEDIDOS_RO_EXPORT_HEADERS, filterPedidosReadonly, fmtPedidoFecha, pedidosReadonlyToRows, sortPedidosByFecha, type PedidoFechaSort } from "./pedidos-readonly-filter";
 
 const REFRESH_MS = 20_000;
 const PAGE = 50;
@@ -27,6 +28,9 @@ export function PedidosReadonlyView() {
   const [estado, setEstado] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
+  const [desde, setDesde] = useState("");
+  const [hasta, setHasta] = useState("");
+  const [fechaSort, setFechaSort] = useState<PedidoFechaSort>("");
 
   const load = useCallback(async (silent = false) => {
     try {
@@ -49,8 +53,9 @@ export function PedidosReadonlyView() {
     return () => { clearTimeout(t0); clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, [load]);
 
-  const shown = useMemo(() => filterPedidosReadonly(rows, q, estado), [rows, q, estado]);
-  useEffect(() => setLimit(PAGE), [q, estado]);
+  const shown = useMemo(() => sortPedidosByFecha(filterPedidosReadonly(rows, q, estado, { from: desde, to: hasta }), fechaSort), [rows, q, estado, desde, hasta, fechaSort]);
+  useEffect(() => setLimit(PAGE), [q, estado, desde, hasta, fechaSort]);
+  const filtering = Boolean(q.trim() || estado || desde || hasta);
   const estados = useMemo(() => [...new Set(rows.map((r) => r.estado).filter((e): e is string => !!e))], [rows]);
 
   return (
@@ -60,12 +65,15 @@ export function PedidosReadonlyView() {
         <p className="text-sm text-[var(--os-text-muted)]">Solo consulta</p>
       </header>
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <input className="min-w-[16rem] flex-1 rounded border px-3 py-2 text-sm" placeholder="Buscar por OP, cliente o producto…" aria-label="Buscar por OP, cliente o producto" value={q} onChange={(e) => setQ(e.target.value)} data-testid="pedidos-ro-search" />
+        <input className="min-w-[16rem] flex-1 rounded border px-3 py-2 text-sm" placeholder="Buscar por OP, fecha, cliente o producto…" aria-label="Buscar por OP, fecha, cliente o producto" value={q} onChange={(e) => setQ(e.target.value)} data-testid="pedidos-ro-search" />
         <select className="rounded border px-3 py-2 text-sm" value={estado} onChange={(e) => setEstado(e.target.value)} aria-label="Estado" data-testid="pedidos-ro-estado">
           <option value="">Todos los estados</option>
           {estados.map((e) => <option key={e} value={e}>{ESTADO[e] ?? e}</option>)}
         </select>
-        <span className="text-xs text-[var(--os-text-muted)]" data-testid="pedidos-ro-count">{shown.length}{q.trim() || estado ? ` de ${rows.length}` : ""} pedido{shown.length === 1 ? "" : "s"}</span>
+        <label className="text-xs">Fecha desde<input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} className="ml-1 rounded border px-2 py-1.5 text-sm" data-testid="pedidos-ro-desde" /></label>
+        <label className="text-xs">hasta<input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} className="ml-1 rounded border px-2 py-1.5 text-sm" data-testid="pedidos-ro-hasta" /></label>
+        <button type="button" className="rounded border px-3 py-2 text-sm" disabled={shown.length === 0} onClick={() => void downloadXlsx(exportFileName("pedidos", "xlsx"), "Pedidos", PEDIDOS_RO_EXPORT_HEADERS, pedidosReadonlyToRows(shown, (e) => ESTADO[e ?? ""] ?? e ?? ""))} data-testid="pedidos-ro-export">Exportar Excel</button>
+        <span className="text-xs text-[var(--os-text-muted)]" data-testid="pedidos-ro-count">{shown.length}{filtering ? ` de ${rows.length}` : ""} pedido{shown.length === 1 ? "" : "s"}</span>
       </div>
       {error ? <p className="mb-3 rounded border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900" role="alert">{error}</p> : null}
       {loading ? <p className="text-sm text-[var(--os-text-muted)]">Cargando…</p> : (
@@ -73,7 +81,11 @@ export function PedidosReadonlyView() {
           <table className="os-table w-full text-left text-sm" data-testid="pedidos-ro-table">
             <thead className="text-xs uppercase text-[var(--os-text-muted)]">
               <tr>
-                <th className="p-2">OP</th><th className="p-2">Cliente</th><th className="p-2">Producto</th><th className="p-2">Estado</th><th className="p-2">Fecha</th>
+                <th className="p-2">OP</th>
+                <th className="p-2" aria-sort={fechaSort === "asc" ? "ascending" : fechaSort === "desc" ? "descending" : "none"}>
+                  <button type="button" className="font-semibold uppercase" onClick={() => setFechaSort((d) => (d === "" ? "desc" : d === "desc" ? "asc" : ""))} title="Ordenar por fecha del pedido" data-testid="pedidos-ro-sort-fecha">Fecha{fechaSort === "asc" ? " ↑" : fechaSort === "desc" ? " ↓" : ""}</button>
+                </th>
+                <th className="p-2">Cliente</th><th className="p-2">Producto</th><th className="p-2">Estado</th>
                 <th className="p-2 text-right">Solicitado</th><th className="p-2 text-right">Terminado</th><th className="p-2 text-right">Entregado</th><th className="p-2 text-right">Disponible</th><th className="p-2 text-right">Pendiente</th><th className="p-2 text-right">Excedente</th>
               </tr>
             </thead>
@@ -85,8 +97,8 @@ export function PedidosReadonlyView() {
                 return (
                   <Fragment key={r.id}>
                     <tr className="cursor-pointer border-t border-[var(--os-border)] hover:bg-[var(--os-surface-2,transparent)]" onClick={() => setOpen(isOpen ? null : r.id)} data-testid="pedidos-ro-row" aria-expanded={isOpen}>
-                      <td className="p-2 font-medium">{r.op || "—"}</td><td className="p-2">{r.cliente || "—"}</td><td className="p-2">{r.producto || "—"}</td>
-                      <td className="p-2">{ESTADO[r.estado ?? ""] ?? r.estado ?? "—"}</td><td className="p-2">{r.fecha ? r.fecha.split("-").reverse().join("/") : "—"}</td>
+                      <td className="p-2 font-medium">{r.op || "—"}</td><td className="p-2 tabular-nums" data-testid="pedidos-ro-fecha">{fmtPedidoFecha(r.fecha) || "—"}</td><td className="p-2">{r.cliente || "—"}</td><td className="p-2">{r.producto || "—"}</td>
+                      <td className="p-2">{ESTADO[r.estado ?? ""] ?? r.estado ?? "—"}</td>
                       <td className="p-2 text-right tabular-nums">{n(qty?.requested)}</td><td className="p-2 text-right tabular-nums">{n(qty?.produced)}</td><td className="p-2 text-right tabular-nums">{n(qty?.delivered)}</td>
                       <td className="p-2 text-right tabular-nums">{n(qty?.available)}</td><td className="p-2 text-right tabular-nums">{n(qty?.pending)}</td><td className="p-2 text-right tabular-nums">{qty && qty.excess > 0 ? n(qty.excess) : ""}</td>
                     </tr>

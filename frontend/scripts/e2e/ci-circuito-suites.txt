@@ -28,3 +28,5 @@ portal-veracidad
 pedidos-integridad
 portal-corte
 deposito-integridad
+oe-lote-opcional
+oe-consumo-mp

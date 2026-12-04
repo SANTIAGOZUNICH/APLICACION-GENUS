@@ -1,5 +1,5 @@
 /**
- * OE · LOTE MP opcional en un Postgres de PRUEBA real: «Guardar avance» descuenta por CÓDIGO (FEFO / FIFO entre lotes aptos),
+ * OE · LOTE MP en un Postgres de PRUEBA real: «Guardar avance» descuenta por CÓDIGO solo si tiene UN registro; con varios exige el lote ingresado a mano (sin FEFO/FIFO),
  * en la misma transacción que usa la app (runOeStockOp → runMpInventoryOp + libro mayor), sin duplicar, con auditoría y
  * sin descuentos parciales. Se SALTA sin base local marcada.
  */
@@ -73,28 +73,34 @@ describe.skipIf(Boolean(PROBLEM))(`OE: LOTE MP opcional en Postgres real${PROBLE
     expect((await q("select 1 from inv_audit where payload->>'module' = 'mp_stock' and payload->'after'->>'oeId' = $1", [oe])).length).toBeGreaterThanOrEqual(3);
   });
 
-  it("dos lotes sin indicar lote: FEFO 2 kg del A + 3 kg del B (stock restante 5 kg); con el mismo OE no mueve kg entre lotes", async () => {
+  it("dos lotes sin indicar lote: NO hay FEFO — no se descuenta nada hasta ingresar el lote a mano; con el lote ingresado se descuenta solo de ese", async () => {
     const c = `${P}-B`;
     await seed([{ codigo: c, lote: "B", kg: 8, vencimiento: "2999-06-01" }, { codigo: c, lote: "A", kg: 2, vencimiento: "2999-01-01" }]);
     const oe = randomUUID();
-    expect((await avance(oe, 1, c, 5)).applied).toEqual([{ codigo: c, lote: "A", delta: -2 }, { codigo: c, lote: "B", delta: -3 }]);
-    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([0, 5, 5]);
-    expect((await avance(oe, 2, c, 5)).applied).toEqual([]);
-    expect((await avance(oe, 3, c, 6)).applied).toEqual([{ codigo: c, lote: "B", delta: -1 }]);
-    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([0, 4, 4]);
+    const sin = await avance(oe, 1, c, 5);
+    expect(sin.applied).toEqual([]);
+    expect(sin.pendingIssues.join(" ")).toContain("ingresar a mano");
+    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([2, 8, 10]);
+    expect((await avance(oe, 2, c, 5, "B")).applied).toEqual([{ codigo: c, lote: "B", delta: -5 }]);
+    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([2, 3, 5]);
+    expect((await avance(oe, 3, c, 5, "B")).applied).toEqual([]); // sin cambios: no duplica
   });
 
   it("lote explícito: se respeta (validando su disponibilidad); stock insuficiente: no descuenta nada; vencido / cuarentena / código inexistente: no se consume", async () => {
     const c = `${P}-C`;
     await seed([{ codigo: c, lote: "A", kg: 2 }, { codigo: c, lote: "B", kg: 8 }, { codigo: `${P}-Q`, lote: "Q", kg: 50, estadoStockManual: "Cuarentena" }, { codigo: `${P}-V`, lote: "V", kg: 50, vencimiento: "2020-01-01" }]);
     const oe = randomUUID();
+    // Política vigente (#205 «descuento siempre»): el consumo real se descuenta aunque el lote no alcance (queda negativo, con advertencia).
+    // El faltante NO se traslada a otro lote.
     const corto = await avance(oe, 1, c, 5, "A");
-    expect(corto.applied).toEqual([]);
+    expect(corto.applied).toEqual([{ codigo: c, lote: "A", delta: -5 }]);
     expect(corto.shortages.map((s) => s.lote)).toEqual(["A"]);
-    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([2, 8, 10]);
-    expect((await avance(oe, 2, c, 5, "B")).applied).toEqual([{ codigo: c, lote: "B", delta: -5 }]);
-    const sinStock = await avance(randomUUID(), 1, c, 500);
-    expect(sinStock.applied).toEqual([]);
+    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([-3, 8, 5]);
+    // Corregir el lote: se devuelve lo del A y se descuenta del B.
+    const fix = await avance(oe, 2, c, 5, "B");
+    expect(fix.applied).toEqual(expect.arrayContaining([{ codigo: c, lote: "B", delta: -5 }, { codigo: c, lote: "A", delta: 5 }]));
+    expect([await lotKg(c, "A"), await lotKg(c, "B"), await balance(c)]).toEqual([2, 3, 5]);
+    const sinStock = await avance(randomUUID(), 1, c, 500, "B");
     expect(sinStock.shortages.length).toBeGreaterThan(0);
     for (const code of [`${P}-Q`, `${P}-V`]) {
       const r = await avance(randomUUID(), 1, code, 1);

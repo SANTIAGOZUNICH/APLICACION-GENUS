@@ -26,7 +26,7 @@ import type {
 import { normalizeSearchKey } from "@/lib/formulas/types";
 import type { WorkFormulaResolution } from "@/lib/formulas/work-formula-rules";
 import { parseArDecimal } from "@/lib/utils/ar-number-parsing";
-import { fillCodigoMpSuggestions, type MpCatalogLot } from "@/lib/orders/oe-mp-consumption";
+import type { MpCatalogLot } from "@/lib/orders/oe-mp-consumption";
 
 export type AutoPrepWork = {
   id: string;
@@ -279,7 +279,7 @@ export function buildAutoPreparedOe(input: BuildAutoPrepInput): BuildAutoPrepRes
               ? formula.ref.productCode || ""
               : next.header.code || formula.ref.productCode || "",
         },
-        materials: input.mpCatalog ? fillCodigoMpSuggestions(materials, input.mpCatalog) : materials,
+        materials, // CÓDIGO MP y LOTE MP los ingresa la persona: nunca se completan solos
         procedureSteps: keepManualProcedure ? content.procedureSteps : formula.procedureSteps.map((s) => ({ id: s.id, text: s.text })),
       };
       formulaMeta = {
