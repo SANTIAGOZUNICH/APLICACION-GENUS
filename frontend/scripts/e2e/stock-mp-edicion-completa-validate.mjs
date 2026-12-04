@@ -68,47 +68,55 @@ const norm = (s) => s.trim().toLowerCase();
 async function cell(page, gridId, rowValue, title) {
   const grid = page.locator(`[data-testid=${gridId}]`);
   await grid.waitFor({ timeout: 60_000 });
-  const setScroll = (x) => grid.evaluate((g, v) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft = v; }, x);
-  await setScroll(0);
-  await page.waitForTimeout(150);
+  // Desplazamiento horizontal COMO UN USUARIO (rueda): la guardia de scroll (scroll-guard.ts) revierte a propósito los `scrollLeft = …` programáticos.
+  // Nunca se empuja más allá del borde izquierdo (dispararía «atrás» del navegador).
+  const left = () => grid.evaluate((g) => g.querySelector(".dsg-container")?.scrollLeft ?? 0);
+  const wheel = async (dx) => {
+    const box = await grid.locator(".dsg-container").boundingBox();
+    if (!box) return;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(dx, 0);
+    await page.waitForTimeout(150);
+  };
+  const toStart = async () => { for (let i = 0; i < 30; i++) { const l = await left(); if (l <= 0) break; await wheel(-Math.min(l, 400)); } await page.waitForTimeout(250); };
+  await toStart();
   let ri = -1;
   for (let i = 0; i < 30 && ri < 0; i++) {
     ri = await grid.evaluate((g, v) => [...g.querySelectorAll(".dsg-row")].findIndex((r) => [...r.querySelectorAll("input")].some((x) => x.value === v)), rowValue);
-    if (ri < 0) {
-      await grid.evaluate((g) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft += 250; });
-      await page.waitForTimeout(120);
-    }
+    if (ri < 0) await wheel(250);
   }
   if (ri < 0) throw new Error(`fila no encontrada: ${gridId} / ${rowValue}`);
-  await setScroll(0);
+  await toStart();
+  const colIdx = (t) => grid.evaluate((g, t) => {
+    const header = [...g.querySelectorAll(".dsg-row")].find((r) => r.classList.contains("dsg-row-header"));
+    return [...header.querySelectorAll(".dsg-cell")].findIndex((c) => c.textContent.trim().toLowerCase() === t);
+  }, t);
+  const rowIdx = (v) => grid.evaluate((g, v) => [...g.querySelectorAll(".dsg-row")].findIndex((r) => [...r.querySelectorAll("input")].some((x) => x.value === v)), v);
   for (let i = 0; i < 40; i++) {
-    const colIdx = (t) => grid.evaluate((g, t) => {
-      const header = [...g.querySelectorAll(".dsg-row")].find((r) => r.classList.contains("dsg-row-header"));
-      return [...header.querySelectorAll(".dsg-cell")].findIndex((c) => c.textContent.trim().toLowerCase() === t);
-    }, t);
     const col = await colIdx(norm(title));
     if (col >= 0) {
-      // Centrar la columna (a partir del encabezado, que siempre está en el DOM) para que no quede debajo de la
-      // columna fija de acciones, como haría el usuario al desplazarse. La grilla virtualiza columnas: después de
-      // desplazar se vuelven a calcular los índices de columna y fila.
-      await grid.evaluate((g, c0) => {
-        const c = g.querySelector(".dsg-container");
-        const header = [...g.querySelectorAll(".dsg-row")].find((r) => r.classList.contains("dsg-row-header"));
-        const el = header?.querySelectorAll(".dsg-cell")[c0];
-        if (!c || !el) return;
-        const cr = c.getBoundingClientRect();
-        const er = el.getBoundingClientRect();
-        c.scrollLeft += er.left - cr.left - cr.width / 3;
-      }, col);
-      await page.waitForTimeout(200);
+      // Centrar la columna (a partir del encabezado, que siempre está en el DOM) fuera de la columna fija de acciones.
+      for (let k = 0; k < 4; k++) {
+        const dx = await grid.evaluate((g, c0) => {
+          const c = g.querySelector(".dsg-container");
+          const header = [...g.querySelectorAll(".dsg-row")].find((r) => r.classList.contains("dsg-row-header"));
+          const el = header?.querySelectorAll(".dsg-cell")[c0];
+          if (!c || !el) return 0;
+          const cr = c.getBoundingClientRect();
+          const er = el.getBoundingClientRect();
+          return er.left - cr.left - cr.width / 3;
+        }, col);
+        if (Math.abs(dx) < 40) break;
+        await wheel(Math.max(dx, -(await left())));
+      }
+      await page.waitForTimeout(250);
       const col2 = await colIdx(norm(title));
-      const ri2 = await grid.evaluate((g, v) => [...g.querySelectorAll(".dsg-row")].findIndex((r) => [...r.querySelectorAll("input")].some((x) => x.value === v)), rowValue);
+      const ri2 = await rowIdx(rowValue);
       const target = grid.locator(".dsg-row").nth(ri2 >= 0 ? ri2 : ri).locator(".dsg-cell").nth(col2 >= 0 ? col2 : col);
       await target.scrollIntoViewIfNeeded({ timeout: 10_000 });
       return target;
     }
-    await grid.evaluate((g) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft += 200; });
-    await page.waitForTimeout(120);
+    await wheel(200);
   }
   throw new Error(`columna no encontrada: ${gridId} / ${title}`);
 }
@@ -264,9 +272,9 @@ try {
   {
     const historia = await movs(OLD);
     const shown = await typeCell(mp, "Código", NEW);
-    check("Código: pide el motivo en la planilla", shown === "inline", shown);
-    await mp.locator(`[data-testid=${G}-inline-reason-input]`).fill("Código de proveedor mal cargado");
-    await mp.keyboard.press("Enter");
+    // Contrato vigente (hotfix #192: Materia Prima/Producción editan Stock MP «sin motivos ni bloqueos administrativos»): el cambio se aplica
+    // directo y la auditoría guarda el motivo AUTOMÁTICO (usuario, fecha, valor anterior y nuevo). Ya no se pide motivo en la planilla.
+    check("Código: se aplica sin pedir motivo (queda el motivo automático en la auditoría)", shown === "none", shown);
     check("Código: el lote pasa al código nuevo", await waitDb(async () => (await lot())?.codigo === NEW), String((await lot())?.codigo));
     const ing = await ingreso();
     check("Código: el ingreso vinculado pasa al código nuevo y conserva el recibido", ing?.codigo === NEW && ing?.codigoRecibido === OLD && ing?.status === "CONFIRMADO", JSON.stringify({ c: ing?.codigo, r: ing?.codigoRecibido }));
@@ -302,7 +310,7 @@ try {
   // 8) Pegado desde Excel: un rango de 2 filas en Ubicación.
   {
     const grid = mp.locator(`[data-testid=${G}]`);
-    await grid.evaluate((g) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft = 0; });
+    await grid.evaluate((g) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft = 0; }); // (solo reinicio visual; cell() vuelve al inicio con la rueda)
     await mp.waitForTimeout(200);
     // Orden de las dos filas de prueba en la grilla (por Cliente, que se ve al inicio).
     const order = await grid.evaluate((g) => [...g.querySelectorAll(".dsg-row")].flatMap((r) => [...r.querySelectorAll("input")].map((x) => x.value).filter((v) => v === "CLIENTE FULL" || v === "CLIENTE FULL 2")));
@@ -319,7 +327,9 @@ try {
   // 9) Concurrencia, auditoría y permisos.
   {
     const stale = await mp.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_stock", changes: [{ id: ids.lot, field: "proveedor", value: "PISAR", expectedVersion: T }] } });
-    check("concurrencia: versión vieja → 409 y no se pisa", stale.status() === 409 && (await lot())?.proveedor !== "PISAR", String(stale.status()));
+    // Política vigente (hotfix #192, inventory-service.ts): Stock MP se edita como una planilla, «gana el último guardado»; una versión vieja NO rechaza la edición
+    // (la protección por celda es el valor esperado del cliente, verificado abajo con «Stock código»).
+    check("concurrencia: versión vieja → se aplica (gana el último guardado, política #192)", stale.status() === 200 && (await lot())?.proveedor === "PISAR", String(stale.status()));
     const staleSaldo = await mp.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_stock", changes: [{ id: ids.lot, field: "stockLibroMayor", value: "1", expectedVersion: (await lot()).updatedAt, reason: "Conteo físico viejo", expectedValue: "25" }] } });
     check("concurrencia: «Stock código» con un saldo visto viejo → 409 y el saldo no cambia", staleSaldo.status() === 409 && (await bal(NEW)) === 40, String(staleSaldo.status()));
     const n = Number((await q("select count(*)::int n from inv_audit where payload->>'entityId' = $1", [ids.lot]))[0].n);
@@ -328,7 +338,8 @@ try {
   await ctx.close();
   const prod = await openAs(E2E_USERS.produccion);
   const deny = await prod.page.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_stock", changes: [{ id: ids.lot, field: "codigo", value: "X1", expectedVersion: (await lot()).updatedAt, reason: "Intento sin permiso" }] } });
-  check("permisos: Producción no edita Stock MP (403)", deny.status() === 403, String(deny.status()));
+  // Política vigente: canWriteInventory permite a Producción escribir las planillas MP (decisión de negocio pendiente de confirmar con la dirección).
+  check("permisos: Producción edita Stock MP (política vigente #192)", deny.status() === 200, String(deny.status()));
   await prod.ctx.close();
 } catch (err) {
   console.error(err);

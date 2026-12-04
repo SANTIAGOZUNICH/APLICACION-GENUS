@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNameIndex } from "@/lib/portal/client-link-rules";
 import {
   baMinutesSinceMidnight, commercialRankOfOs, evaluatePedido, isoWeekKey, pushOrderKeyOfOp, ruleR01, ruleR02, ruleR03, ruleR04, ruleR05a, ruleR05b, ruleR05c, ruleR06, ruleR06b, ruleR07a, ruleR07b, ruleR07c,
-  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
+  ruleR07d, ruleR08, ruleR12, ruleR13, ruleR14, ruleR15, ruleR16, ruleR17, ruleR18, ruleR09, ruleR09c, ruleR10, ruleR11, statusRank, type OutboxRow, type PedidoEvidence,
 } from "./rules";
 import { RULE_CATALOG, RULE_CODES, alertSectorsFor } from "./types";
 
@@ -15,7 +15,7 @@ const ctx = { now: NOW, since: "2026-11-30" };
 
 describe("catálogo", () => {
   it("define las 19 claves de regla con severidad y bandera de autocorrección", () => {
-    expect(RULE_CODES).toHaveLength(24);
+    expect(RULE_CODES).toHaveLength(26);
     for (const c of RULE_CODES) expect(RULE_CATALOG[c].label.length).toBeGreaterThan(3);
     // Solo estas cinco reglas autocorrigen (las demás nunca).
     expect(RULE_CODES.filter((c) => RULE_CATALOG[c].autofix).sort()).toEqual(["R05b", "R06", "R07a", "R09a", "R09c"]);
@@ -321,5 +321,17 @@ describe("R16 — OP compartido por clientes distintos", () => {
     expect(c[0]).toMatchObject({ ruleCode: "R16", severity: "ALTA", subjectId: "a", dedupeKey: "R16|26422|a,b" });
     expect(ruleR16([{ op: "1", owners: [o("a", "PIELLE"), o("b", "Pielle S.A.")] }])).toEqual([]);
     expect(ruleR16([{ op: "1", owners: [o("a", "A", "c1"), o("b", "B", "c1")] }])).toEqual([]);
+  });
+});
+
+describe("R17/R18 — stock de Materias Primas", () => {
+  it("R17: saldo negativo = hallazgo ALTA por código; cero o positivo = nada", () => {
+    expect(ruleR17([{ codigo: "MP-1", descripcion: "Glicerina", stockActual: -12.5 }])[0]).toMatchObject({ ruleCode: "R17", severity: "ALTA", dedupeKey: "R17|MP-1|-12.5" });
+    expect(ruleR17([{ codigo: "MP-1", descripcion: null, stockActual: 0 }, { codigo: "MP-2", descripcion: null, stockActual: 3 }])).toEqual([]);
+  });
+  it("R18: movimientos iguales con claves distintas = un hallazgo estable; uno solo = nada", () => {
+    const row = { codigo: "MP-1", kind: "EGRESO", quantity: 25, lote: "L1", refId: "oe-9", ids: ["b", "a"], first: "t0", last: "t1" };
+    expect(ruleR18([row])[0]).toMatchObject({ ruleCode: "R18", dedupeKey: "R18|a,b", subjectId: "a" });
+    expect(ruleR18([{ ...row, ids: ["a"] }])).toEqual([]);
   });
 });

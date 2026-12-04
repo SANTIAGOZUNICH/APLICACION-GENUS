@@ -282,7 +282,10 @@ try {
   {
     const r = await ingreso("PL-MP-R1");
     const stale = await mp.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_ingresos", changes: [{ id: r.id, field: "cliente", value: "X", expectedVersion: "2020-01-01T00:00:00.000Z" }] } });
-    check("concurrencia: guardar sobre una versión vieja → 409 y no se pisa", stale.status() === 409 && ((await ingreso("PL-MP-R1"))?.cliente ?? "") === "", String(stale.status()));
+    // Contrato vigente (hotfix #192): Ingresos MP se edita como planilla, gana el último guardado y una versión vieja NO bloquea corregir una celda.
+    // (La protección contra respuestas viejas está en el cliente: valor esperado por celda; Compras MP sí conserva el 409 por versión.)
+    check("concurrencia (Ingresos MP): gana el último guardado; una versión vieja no bloquea la corrección", stale.status() === 200 && (await ingreso("PL-MP-R1"))?.cliente === "X", String(stale.status()));
+    await mp.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_ingresos", changes: [{ id: r.id, field: "cliente", value: "", expectedVersion: (await ingreso("PL-MP-R1")).updatedAt }] } });
     check("auditoría: cada edición de celda deja registro (antes/después/usuario)", (await auditCount(r.id)) >= 2);
   }
   await mp.screenshot({ path: `${OUT}/4-ingresos-mp.png` });
@@ -383,8 +386,12 @@ try {
   await pr.goto("/mi-trabajo");
   const deny = await pr.request.patch("/api/v1/inventory/cells", { data: { resource: "me_ingresos", changes: [{ id: id.ing, field: "proveedor", value: "X", expectedVersion: (await pl("inv_me_ingresos", id.ing)).updatedAt }] } });
   check("permisos: Producción no edita Ingresos ME (403)", deny.status() === 403, String(deny.status()));
-  const denyMp = await pr.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_compras", changes: [{ id: (await q("select id from inv_mp_compras where payload->>'materiaPrima' = 'PL Mentol'"))[0].id, field: "nota", value: "X", expectedVersion: "x" }] } });
-  check("permisos: Producción no edita Compras MP (403)", denyMp.status() === 403, String(denyMp.status()));
+  // Producción edita las planillas de Materias Primas (hotfix #192); un sector sin permiso sobre ellas (Depósito) recibe 403 en el servidor.
+  const depu = await openAs(E2E_USERS.deposito);
+  await depu.page.goto("/mi-trabajo");
+  const denyMp = await depu.page.request.patch("/api/v1/inventory/cells", { data: { resource: "mp_compras", changes: [{ id: (await q("select id from inv_mp_compras where payload->>'materiaPrima' = 'PL Mentol'"))[0].id, field: "nota", value: "X", expectedVersion: "x" }] } });
+  check("permisos: Depósito no edita Compras MP (403, en el servidor)", denyMp.status() === 403, String(denyMp.status()));
+  await depu.ctx.close();
   await prod.ctx.close();
 } catch (err) {
   console.error(err);
