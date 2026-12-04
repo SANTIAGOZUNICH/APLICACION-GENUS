@@ -16,7 +16,6 @@ import {
   codeExistsInCatalog,
   normMpCode,
   normMpLote,
-  suggestCodigoMp,
   type MpCatalogLot,
 } from "@/lib/orders/oe-mp-consumption";
 import { fetchMpCatalogApi, type OrdersClientSession } from "@/lib/orders/orders-client";
@@ -203,7 +202,6 @@ export function OeMaterialsTable({
               const parent = child ? byId.get(m.parentRowId!) : undefined;
               const flags = issuesByRow.get(m.id);
               const codeOk = !m.codigoMp.trim() || !catalog || codeExistsInCatalog(catalog, m.codigoMp);
-              const suggestion = !child && catalog && !m.codigoMp.trim() ? suggestCodigoMp(m, catalog) : null;
               const rowLots = catalog
                 ? catalog.filter((l) => !l.archived && normMpCode(l.codigo) === normMpCode(m.codigoMp || parent?.codigoMp))
                 : [];
@@ -255,7 +253,6 @@ export function OeMaterialsTable({
                       <input
                         disabled={!canEditCodigoMp}
                         value={m.codigoMp}
-                        list="oe-mp-codes"
                         autoComplete="off"
                         autoCorrect="off"
                         autoCapitalize="characters"
@@ -271,25 +268,11 @@ export function OeMaterialsTable({
                         onPaste={(e) => onPasteCol(e, "codigoMp", rowIndex)}
                         data-col="codigoMp"
                         className={`${cellCls(!codeOk || Boolean(flags?.has("codigoMp")))} font-mono`}
-                        placeholder={child ? parent?.codigoMp || "Código de MP" : suggestion?.kind === "many" ? "Elegí del catálogo" : "Buscar…"}
+                        placeholder={child ? parent?.codigoMp || "Ingresar código" : "Ingresar código"}
                         title={!codeOk ? "Ese código no existe en Stock MP" : m.codigoMp ? codes.find(([c]) => c === normMpCode(m.codigoMp))?.[1] : undefined}
                         aria-label={`CÓDIGO MP de ${m.materiaPrima || m.codigo || "la materia prima"}`}
                         data-testid="oe-cell-codigo-mp"
                       />
-                      {suggestion?.kind === "one" && canEditCodigoMp ? (
-                        <button
-                          type="button"
-                          className="mt-0.5 text-[11px] text-[var(--os-teal,#0d9488)] underline"
-                          onClick={() => patch(m.id, { codigoMp: suggestion.codigo })}
-                          data-testid="oe-codigo-mp-sugerido"
-                        >
-                          Usar {suggestion.codigo}
-                        </button>
-                      ) : suggestion?.kind === "many" ? (
-                        <p className="mt-0.5 text-[11px] text-amber-700" title={suggestion.codigos.join(", ")}>
-                          {suggestion.codigos.length} coincidencias: elegí una
-                        </p>
-                      ) : null}
                     </>
                   </td>
                   <td className="p-1 font-mono">{child ? "" : fmt(m.formulaPct)}</td>
@@ -317,7 +300,6 @@ export function OeMaterialsTable({
                     <input
                       disabled={opsLocked}
                       value={m.lote}
-                      list={`oe-mp-lots-${m.id}`}
                       autoComplete="off"
                       autoCorrect="off"
                       spellCheck={false}
@@ -326,7 +308,7 @@ export function OeMaterialsTable({
                       onPaste={(e) => onPasteCol(e, "lote", rowIndex)}
                       data-col="lote"
                       className={cellCls(!loteOk || Boolean(flags?.has("lote")))}
-                      placeholder={m.materiaPrima.trim() || m.codigo.trim() ? "Completar lote" : undefined}
+                      placeholder="Ingresar lote"
                       title={
                         !loteOk
                           ? "Ese lote no está en Stock MP para el CÓDIGO MP de la fila"
@@ -337,13 +319,6 @@ export function OeMaterialsTable({
                       aria-label={`Lote de ${m.materiaPrima || m.codigo || "la materia prima"}`}
                       data-testid="oe-cell-lote"
                     />
-                    <datalist id={`oe-mp-lots-${m.id}`}>
-                      {rowLots.map((l) => (
-                        <option key={l.id} value={l.lote}>
-                          {`${l.lote} — ${fmt(l.cantidadKg)} kg`}
-                        </option>
-                      ))}
-                    </datalist>
                   </td>
                   <td className="p-1">
                     <input
@@ -374,13 +349,6 @@ export function OeMaterialsTable({
             })}
           </tbody>
         </table>
-        <datalist id="oe-mp-codes">
-          {codes.map(([c, d]) => (
-            <option key={c} value={c}>
-              {`${c} — ${d}`}
-            </option>
-          ))}
-        </datalist>
       </div>
     </>
   );

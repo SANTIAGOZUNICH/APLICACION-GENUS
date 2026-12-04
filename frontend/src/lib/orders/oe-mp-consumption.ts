@@ -12,14 +12,12 @@
  *  - LOTE indicado: el lote tiene su propia fila en Stock MP para ese código → esa fila; el código tiene UNA sola fila
  *    (Ingresos MP acumula todos los lotes de un código en esa fila) → esa fila, con el lote real registrado igual; el
  *    código tiene varias filas y ninguna es de ese lote → se pide corregir el lote (no se elige una al azar).
- *  - LOTE vacío: se identifica por CÓDIGO. Una sola fila → esa fila (queda su lote como trazabilidad). Varias filas →
- *    se reparte entre las APTAS (no vencidas, no en cuarentena/bloqueadas/rechazadas, con stock): primero la de
- *    vencimiento más próximo (FEFO) y, sin vencimiento, la de ingreso más antiguo (FIFO). Lo ya consumido por esta OE
- *    se conserva (guardar de nuevo no mueve kg entre lotes); si no alcanza, el faltante se informa como stock insuficiente
- *    y no se descuenta nada.
+ *  - LOTE vacío: SOLO se admite si el código tiene UNA sola fila en Stock MP (queda su lote como trazabilidad). Con varias
+ *    filas se exige que Elaboración ingrese el lote a mano: NO se reparte ni se elige un lote por FEFO/FIFO (evita descontar
+ *    de un lote distinto al realmente usado).
+ *  - Nunca se sugiere ni se completa solo el CÓDIGO MP ni el LOTE: lo ingresa la persona y se valida contra Stock MP.
  */
 import type { OeMaterialRow } from "@/lib/orders/types";
-import { normalizeSearchKey } from "@/lib/formulas/types";
 import { calcDiasAlVence } from "@/lib/inventory/calcs";
 
 /** Lote de la planilla Stock MP (catálogo con lotes y kg). */
@@ -57,67 +55,24 @@ export function mpLotBlockReason(l: MpCatalogLot, today = new Date()): string | 
 export const oePositionKey = (codigo: string, lote: string | null | undefined) => `${normMpCode(codigo)}|${normMpLote(lote)}`;
 
 /** FEFO (vencimiento más próximo) y, sin vencimiento, FIFO por fecha de ingreso; los que no tienen vencimiento van después. */
-function fefoCompare(a: MpCatalogLot, b: MpCatalogLot): number {
-  const va = (a.vencimiento ?? "").slice(0, 10);
-  const vb = (b.vencimiento ?? "").slice(0, 10);
-  if (va && vb) return va.localeCompare(vb) || (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id);
-  if (va) return -1;
-  if (vb) return 1;
-  return (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id);
-}
-
 const r4 = (n: number) => Number(n.toFixed(4));
 
 /**
- * Reparte `total` kg de una MP SIN lote entre las filas de Stock MP de su código. Devuelve [{lot, kg}] o un motivo de error.
- * `consumedBefore`: kg que esta OE ya tiene consumidos por (código|lote); `explicitKg`: kg pedidos explícitamente por lote.
+ * Fila SIN lote: solo si el código tiene UNA única fila en Stock MP se descuenta de esa fila. Con varias NO se elige ninguna
+ * (ni FEFO ni FIFO): se pide ingresar el lote.
  */
 export function allocateWithoutLote(
   code: string,
   total: number,
   codeLots: MpCatalogLot[],
-  consumedBefore: Map<string, number>,
-  explicitKg: Map<string, number>,
   today = new Date()
 ): { parts: Array<{ lot: MpCatalogLot; kg: number }>; error?: string } {
-  if (codeLots.length === 1) {
-    const only = codeLots[0]!;
-    const why = mpLotBlockReason(only, today);
-    return why ? { parts: [], error: `el stock del código ${code} está ${why}: no se consume.` } : { parts: [{ lot: only, kg: r4(total) }] };
+  if (codeLots.length !== 1) {
+    return { parts: [], error: `el código ${code} tiene ${codeLots.length} lotes en Stock MP: ingresá el LOTE MP a mano (no se elige uno automáticamente).` };
   }
-  const eligible = codeLots.filter((l) => !mpLotBlockReason(l, today)).sort(fefoCompare);
-  if (eligible.length === 0) return { parts: [], error: `no hay lotes aptos del código ${code} (vencidos, en cuarentena, bloqueados o rechazados): no se consume.` };
-  const sortedAll = [...eligible, ...codeLots.filter((l) => mpLotBlockReason(l, today)).sort(fefoCompare)];
-  const parts = new Map<string, { lot: MpCatalogLot; kg: number }>();
-  const add = (lot: MpCatalogLot, kg: number) => {
-    const p = parts.get(lot.id);
-    if (p) p.kg = r4(p.kg + kg);
-    else parts.set(lot.id, { lot, kg: r4(kg) });
-  };
-  let remaining = r4(total);
-  // 1) Lo que esta OE ya consumió de cada lote sin haberlo pedido explícitamente se conserva (no se mueve entre lotes).
-  for (const lot of sortedAll) {
-    if (remaining <= 0) break;
-    const key = oePositionKey(code, lot.lote);
-    const prev = Math.max(0, r4((consumedBefore.get(key) ?? 0) - (explicitKg.get(key) ?? 0)));
-    const keep = Math.min(remaining, prev);
-    if (keep > 0) {
-      add(lot, keep);
-      remaining = r4(remaining - keep);
-    }
-  }
-  // 2) El resto: FEFO / FIFO entre los lotes aptos con stock.
-  for (const lot of eligible) {
-    if (remaining <= 0) break;
-    const take = Math.min(remaining, Math.max(0, lot.cantidadKg ?? 0));
-    if (take > 0) {
-      add(lot, take);
-      remaining = r4(remaining - take);
-    }
-  }
-  // 3) Si no alcanza, el faltante queda en el primer lote apto: el control de stock lo informa y no se descuenta nada.
-  if (remaining > 0) add(eligible[0]!, remaining);
-  return { parts: [...parts.values()] };
+  const only = codeLots[0]!;
+  const why = mpLotBlockReason(only, today);
+  return why ? { parts: [], error: `el stock del código ${code} está ${why}: no se consume.` } : { parts: [{ lot: only, kg: r4(total) }] };
 }
 
 export type ConsumptionIssue = {
@@ -172,7 +127,7 @@ export function buildOeConsumptionPlan(
   materials: OeMaterialRow[],
   catalog: MpCatalogLot[],
   /** `progress`: «Guardar avance». Una fila sin KG REAL UTILIZADO todavía NO se consumió: se ignora (no es un faltante).
-   *  `consumedBefore`: kg que la OE ya tiene consumidos por (código|lote) (para no mover consumos entre lotes al repartir). */
+   *  `consumedBefore`: kg que la OE ya tiene consumidos por (código|lote) (sin uso: ya no se reparte entre lotes). */
   opts: { progress?: boolean; consumedBefore?: Map<string, number>; today?: Date } = {}
 ): { lines: ConsumptionLine[]; issues: ConsumptionIssue[] } {
   const issues: ConsumptionIssue[] = [];
@@ -180,7 +135,6 @@ export function buildOeConsumptionPlan(
   const parentOf = new Map(materials.map((m) => [m.id, m]));
   /** Filas SIN lote: se reparten por código al final (después de conocer lo pedido explícitamente por lote). */
   const unassigned = new Map<string, { code: string; kg: number; rowIds: string[]; materiaPrima: string; firstRow: { id: string; n: number } }>();
-  const explicitKg = new Map<string, number>();
 
   materials.forEach((m, i) => {
     if (isBlankRow(m)) return;
@@ -215,7 +169,11 @@ export function buildOeConsumptionPlan(
     }
     const lote = normMpLote(m.lote);
     if (!lote) {
-      // LOTE MP vacío (opcional): se identifica por código y se reparte al final (FEFO / FIFO entre lotes aptos).
+      // LOTE MP vacío: solo se admite con UNA fila del código en Stock MP. Con varias, la persona debe ingresarlo (sin FEFO/FIFO automático).
+      if (codeLots.length > 1) {
+        issue("lote", `falta LOTE MP: el código ${code} tiene ${codeLots.length} lotes en Stock MP y hay que ingresar a mano el lote realmente usado.`);
+        return;
+      }
       const prevU = unassigned.get(code);
       if (prevU) {
         prevU.kg = Number((prevU.kg + m.kgReal).toFixed(4));
@@ -238,7 +196,6 @@ export function buildOeConsumptionPlan(
     const lot = matches[0] ?? codeLots[0]!;
     const realLote = m.lote.trim().replace(/\s+/g, " ");
     const key = `${code}|${lote}`;
-    explicitKg.set(key, Number(((explicitKg.get(key) ?? 0) + m.kgReal).toFixed(4)));
     const prev = grouped.get(key);
     if (prev) {
       prev.kg = Number((prev.kg + m.kgReal).toFixed(4));
@@ -259,7 +216,7 @@ export function buildOeConsumptionPlan(
   // Reparto de las filas sin lote (por código).
   for (const u of unassigned.values()) {
     const codeLots = lotsForCode(catalog, u.code);
-    const { parts, error } = allocateWithoutLote(u.code, u.kg, codeLots, opts.consumedBefore ?? new Map(), explicitKg, opts.today);
+    const { parts, error } = allocateWithoutLote(u.code, u.kg, codeLots, opts.today);
     if (error) {
       issues.push({ rowId: u.firstRow.id, rowNumber: u.firstRow.n, materiaPrima: u.materiaPrima, field: "codigoMp", message: `Fila ${u.firstRow.n} — ${u.materiaPrima}: ${error}` });
       continue;
@@ -304,43 +261,6 @@ export function lotShortages(lines: Array<{ codigo: string; lote: string; lotId:
   return out;
 }
 
-export type CodigoMpSuggestion = { kind: "one"; codigo: string } | { kind: "none" } | { kind: "many"; codigos: string[] };
-
-/**
- * Sugerencia de CÓDIGO MP: si el código de la fórmula coincide con un código de Stock MP (o uno anterior) de forma
- * inequívoca; si no, si el nombre de la MP coincide exacto con la descripción de un único código. Nunca inventa.
- */
-export function suggestCodigoMp(row: Pick<OeMaterialRow, "codigo" | "materiaPrima">, catalog: MpCatalogLot[]): CodigoMpSuggestion {
-  const lots = activeLots(catalog);
-  const formulaCode = normMpCode(row.codigo);
-  if (formulaCode) {
-    const byCode = new Set(
-      lots
-        .filter((l) => normMpCode(l.codigo) === formulaCode || (l.codigosAnteriores ?? []).some((c) => normMpCode(c) === formulaCode))
-        .map((l) => normMpCode(l.codigo))
-    );
-    if (byCode.size === 1) return { kind: "one", codigo: [...byCode][0]! };
-    if (byCode.size > 1) return { kind: "many", codigos: [...byCode].sort() };
-  }
-  const name = normalizeSearchKey(row.materiaPrima ?? "");
-  if (name) {
-    const byName = new Set(lots.filter((l) => normalizeSearchKey(l.descripcion) === name).map((l) => normMpCode(l.codigo)));
-    if (byName.size === 1) return { kind: "one", codigo: [...byName][0]! };
-    if (byName.size > 1) return { kind: "many", codigos: [...byName].sort() };
-  }
-  return { kind: "none" };
-}
-
-/** Completa CÓDIGO MP vacíos con sugerencias inequívocas. Nunca pisa uno ya cargado. */
-export function fillCodigoMpSuggestions(materials: OeMaterialRow[], catalog: MpCatalogLot[]): OeMaterialRow[] {
-  return materials.map((m) => {
-    if (m.parentRowId || m.codigoMp.trim()) return m;
-    const s = suggestCodigoMp(m, catalog);
-    return s.kind === "one" ? { ...m, codigoMp: s.codigo } : m;
-  });
-}
-
-/** Marca en `completion.pendingAtCompletion`: la OE se entregó pero su descuento de MP quedó pendiente. */
 export const MP_CONSUMO_PENDIENTE = "Descuento de materias primas";
 
 /** ¿La OE entregada tiene el descuento de MP todavía pendiente? (marca puesta y sin resolver) */

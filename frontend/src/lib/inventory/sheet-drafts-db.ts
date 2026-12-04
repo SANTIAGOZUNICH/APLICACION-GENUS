@@ -12,7 +12,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAudit, invMeIngresos, invMeMaterials, invMeSalidas, invMpIngresos, invMpStock, invSheetDrafts } from "@/lib/db/schema";
 import { InventoryForbiddenError, InventoryValidationError, type InventoryActor } from "./inventory-service";
@@ -85,7 +85,7 @@ export async function listDraftsDb(actor: InventoryActor, resource: DraftSheetRe
   const rows = await getDb()
     .select()
     .from(invSheetDrafts)
-    .where(and(eq(invSheetDrafts.resource, resource), inArray(invSheetDrafts.status, ["DRAFT", "CONFIRMING"]), sql`${invSheetDrafts.values} <> '{}'::jsonb`))
+    .where(and(eq(invSheetDrafts.resource, resource), inArray(invSheetDrafts.status, ["DRAFT", "CONFIRMING"])))
     .orderBy(asc(invSheetDrafts.createdAt), asc(invSheetDrafts.id));
   return rows.map(toDto);
 }

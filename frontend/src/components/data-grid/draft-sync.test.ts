@@ -86,8 +86,16 @@ describe("borradores: sincronización pura", () => {
     expect(r.drafts).toEqual([]);
     expect(r.toFinish).toEqual(["x"]);
   });
-  it("una fila sincronizada que quedó vacía se elimina en el servidor", () => {
-    expect(isEmptiedRemote(row({ values: {}, base: { A: "1" }, version: 2 }))).toBe(true);
+  it("una fila sincronizada que quedó vacía NO se elimina sola: queda como fila en blanco guardada (se borra solo a mano)", () => {
+    expect(isEmptiedRemote(row({ values: {}, base: { A: "1" }, version: 2 }))).toBe(false);
     expect(isEmptiedRemote(row({ values: {} }))).toBe(false);
+    expect(buildSaveItem(row({ values: {}, base: { A: "1" }, version: 2 }))).toEqual({ id: "a", set: { A: "" }, expected: { A: "1" } });
+  });
+  it("una fila vacía pedida a mano se guarda como borrador vacío en el servidor (una sola vez) y se conserva localmente mientras no esté guardada", () => {
+    expect(buildSaveItem(row({ values: {}, pinned: true }))).toEqual({ id: "a", set: {}, expected: {} });
+    expect(buildSaveItem(row({ values: {}, pinned: true, version: 1, base: {} }))).toBeNull();
+    expect(buildSaveItem(row({ values: {} }))).toBeNull();
+    expect(needsLocalCopy(row({ values: {}, pinned: true }))).toBe(true);
+    expect(needsLocalCopy(row({ values: {}, pinned: true, version: 1, base: {} }))).toBe(false);
   });
 });

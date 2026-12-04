@@ -37,7 +37,7 @@ export function dirtyKeys(d: DraftRow): string[] {
 /** Existe en el servidor y está al día. */
 export const isSynced = (d: DraftRow) => d.version !== undefined && !d.restored && dirtyKeys(d).length === 0;
 /** Conviene conservar una copia en el navegador (no está confirmado por el servidor). */
-export const needsLocalCopy = (d: DraftRow) => hasAnyValue(d) && !isSynced(d);
+export const needsLocalCopy = (d: DraftRow) => (hasAnyValue(d) || d.pinned === true) && !isSynced(d);
 
 export type DraftSyncLabel = "synced" | "pending" | "error";
 export function syncLabel(d: DraftRow): DraftSyncLabel {
@@ -49,7 +49,8 @@ export function syncLabel(d: DraftRow): DraftSyncLabel {
 export function buildSaveItem(d: DraftRow): SaveItem | null {
   if (d.restored) return null; // primero se importa
   const keys = dirtyKeys(d);
-  if (keys.length === 0) return null;
+  // Fila vacía pedida a mano que todavía no existe en el servidor: se crea el borrador vacío (no afecta stock: no es un registro real).
+  if (keys.length === 0) return d.pinned && d.version === undefined ? { id: d.id, set: {}, expected: {} } : null;
   const set: Vals = {};
   const expected: Vals = {};
   for (const k of keys) {
@@ -59,9 +60,11 @@ export function buildSaveItem(d: DraftRow): SaveItem | null {
   return { id: d.id, set, expected };
 }
 
-const blank = (x: Vals) => Object.values(x).every((t) => t.trim() === "");
-/** Borrador del servidor que quedó vacío: se elimina en el servidor (borrado lógico) y la fila se reemplaza por una libre. */
-export const isEmptiedRemote = (d: DraftRow) => d.version !== undefined && !d.restored && blank(d.values) && !blank(d.base ?? {});
+/**
+ * Una fila guardada que quedó vacía YA NO se elimina sola: permanece como fila en blanco (persistida) hasta que alguien la borre a mano.
+ * (Antes se borraba en el servidor y se reemplazaba por otra: las filas «desaparecían» sin que nadie las quitara.)
+ */
+export const isEmptiedRemote = (_d: DraftRow) => false;
 
 /** Aplica el resultado de un guardado. `sent` = lo que se había enviado (ediciones posteriores del usuario se conservan). */
 export function applySaveResult(d: DraftRow, sent: SaveItem, res: SaveResult, now: number): { draft: DraftRow | null; overwritten: Array<{ key: string; mine: string; theirs: string }> } {

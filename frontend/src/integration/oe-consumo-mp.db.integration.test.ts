@@ -2,7 +2,7 @@
  * Consumo de MP de una OE contra un Postgres de PRUEBA real (mismo SQL que Neon), por el mismo camino que usa la entrega/guardar avance
  * (`runOeStockOp` → transacción con candado de MP + libro mayor + lotes de Stock MP):
  *  - el consumo real se descuenta SIEMPRE: con stock suficiente, en cero justo, insuficiente (queda negativo) y ya negativo
- *  - varios lotes (FEFO) sin trasladar el faltante; lote explícito
+ *  - varios lotes: el lote lo ingresa la persona (sin FEFO); el faltante queda en ese lote
  *  - idempotencia: guardar dos veces / reintentar no duplica; corregir registra solo la diferencia; anular revierte
  *  - ingreso posterior de stock no re-descuenta; dos consumos simultáneos de la misma MP suman bien
  *  - persistencia en mp_stock_movements (OE, código, lote, usuario, saldo) y coincidencia saldo = suma de movimientos
@@ -111,13 +111,18 @@ describe.skipIf(Boolean(PROBLEM))(`OE: descuento de MP siempre, también en nega
     expect(Number(sum[0]!.n)).toBe(-3 + 0); // 4 (saldo inicial) − 4 − 2 − 1 = −3
   });
 
-  it("varios lotes sin indicar lote: FEFO; si no alcanza, el faltante queda en el lote apto (no salta a otra MP ni otro lote)", async () => {
+  it("varios lotes sin indicar lote: NO se elige ninguno (sin FEFO) — queda pendiente y no se descuenta; con el lote ingresado, el faltante queda en ESE lote (no salta a otro)", async () => {
     await seed("IT-OE-MULTI", [{ lote: "A", kg: 2, vencimiento: "2027-01-01" }, { lote: "B", kg: 8, vencimiento: "2027-06-01" }]);
     const oe = randomUUID();
-    const r = await progress(oe, 1, [mat("m1", "IT-OE-MULTI", 12, "")]);
-    expect(r.applied.reduce((n, x) => n + x.delta, 0)).toBe(-12);
+    const sin = await progress(oe, 1, [mat("m1", "IT-OE-MULTI", 12, "")]);
+    expect(sin.applied).toEqual([]);
+    expect(sin.pendingIssues.join(" ")).toContain("ingresar a mano");
+    expect(await balance("IT-OE-MULTI")).toBe(10);
+    const r = await progress(oe, 2, [mat("m1", "IT-OE-MULTI", 12, "B")]);
+    expect(r.applied).toEqual([{ codigo: "IT-OE-MULTI", lote: "B", delta: -12 }]);
+    expect(await lotKg("IT-OE-MULTI", "A")).toBe(2); // el otro lote no se toca
+    expect(await lotKg("IT-OE-MULTI", "B")).toBe(-4);
     expect(await balance("IT-OE-MULTI")).toBe(-2);
-    expect((await lotKg("IT-OE-MULTI", "A"))! + (await lotKg("IT-OE-MULTI", "B"))!).toBe(-2);
   });
 
   it("idempotencia: guardar dos veces / reintentar la entrega no duplica; corregir registra solo la diferencia; anular revierte", async () => {

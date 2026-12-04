@@ -105,10 +105,10 @@ describe("OE: Elaboración entrega SIEMPRE y descuenta lo identificable", () => 
     expect(await movs("GLI-002")).toBe(1);
   });
 
-  it("un código que existe sin lote pero ambiguo (varias filas) se reparte FEFO/FIFO y un código ambiguo no se inventa", async () => {
+  it("un código con varias filas y SIN lote ingresado NO se reparte FEFO/FIFO: no se descuenta nada (queda pendiente hasta que se ingrese el lote)", async () => {
     const oe = await makeOe([{ id: "a", materiaPrima: "DOS", formulaPct: 100, codigoMp: "MP-DOS", lote: "", kgReal: 4 }]);
     await service.deliver(oe.id, elaboracion, true);
-    expect((lotKg("MP-DOS", "D1") ?? 0) + (lotKg("MP-DOS", "D2") ?? 0)).toBe(16);
+    expect((lotKg("MP-DOS", "D1") ?? 0) + (lotKg("MP-DOS", "D2") ?? 0)).toBe(20);
   });
 
   it("Elaboración: cada registro conserva SU código de MP al guardar (no hereda el de la fila)", async () => {

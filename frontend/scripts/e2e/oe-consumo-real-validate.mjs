@@ -174,12 +174,22 @@ try {
   const kgReal = p.locator("[data-testid=oe-cell-kg-real]");
   const kgTeo = await p.locator("[data-testid=oe-cell-kg]").allInnerTexts();
   check("KG A PESAR teórico visible (25 · 150 · 5) y KG REAL vacío (no se copia el teórico)", JSON.stringify(kgTeo) === JSON.stringify(["25", "150", "5"]) && (await kgReal.evaluateAll((xs) => xs.map((x) => x.value))).every((v) => v === ""), JSON.stringify(kgTeo));
-  // El catálogo de Stock MP carga de forma asíncrona: se espera a que aparezcan las sugerencias antes de leerlas.
-  await p.locator("[data-testid=oe-codigo-mp-sugerido]").first().waitFor({ timeout: 60_000 }).catch(() => {});
-  const sugeridos = await p.locator("[data-testid=oe-codigo-mp-sugerido]").allInnerTexts();
-  check("CÓDIGO MP: sugiere solo coincidencias inequívocas (por código y por nombre)", JSON.stringify(sugeridos) === JSON.stringify([`Usar ${AGUA}`, `Usar ${GLI}`, `Usar ${AGUA}`]), JSON.stringify(sugeridos));
-  for (let i = 0; i < 3; i++) await p.locator("[data-testid=oe-codigo-mp-sugerido]").first().click();
-  check("CÓDIGO MP elegido y guardado (la sugerencia no se aplica sola)", await waitDb(async () => JSON.stringify((await oe(idA)).form_data.materials.map((m) => m.codigoMp)) === JSON.stringify([AGUA, GLI, AGUA])));
+  // CARGA MANUAL: sin sugerencias, sin autocompletado, sin primera coincidencia. El catálogo se carga igual (de fondo): se espera y se verifica.
+  await p.waitForTimeout(4000);
+  const codeInputs = p.locator("[data-testid=oe-cell-codigo-mp]");
+  check("CÓDIGO MP: NO se sugiere ni se completa solo (campos vacíos, sin botón «Usar …», sin lista de códigos)",
+    (await p.locator("[data-testid=oe-codigo-mp-sugerido]").count()) === 0 &&
+      (await codeInputs.evaluateAll((xs) => xs.every((x) => x.value === "" && !x.getAttribute("list")))) &&
+      (await p.locator("datalist").count()) === 0 &&
+      (await p.locator("[data-testid=oe-cell-lote]").evaluateAll((xs) => xs.every((x) => x.value === "" && !x.getAttribute("list")))));
+  check("CÓDIGO MP vacío tras recargar la OE (nada se completó en el servidor)", (await oe(idA)).form_data.materials.every((m) => !m.codigoMp));
+  // La persona los ingresa a mano.
+  const manual = [AGUA, GLI, AGUA];
+  for (let i = 0; i < 3; i++) {
+    await codeInputs.nth(i).fill(manual[i]);
+    await codeInputs.nth(i).blur();
+  }
+  check("CÓDIGO MP ingresado a mano y guardado", await waitDb(async () => JSON.stringify((await oe(idA)).form_data.materials.map((m) => m.codigoMp)) === JSON.stringify([AGUA, GLI, AGUA])));
   await p.screenshot({ path: `${OUT}/01-celular-codigo-mp.png`, fullPage: true });
 
   // KG REAL con coma; Enter baja a la fila siguiente.
