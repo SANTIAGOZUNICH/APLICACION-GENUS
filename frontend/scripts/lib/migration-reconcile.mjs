@@ -78,6 +78,7 @@ export const ALLOWED_RECONCILE_MIGRATIONS = Object.freeze({
   "0103_pedido_regularizacion": "4932a35f5afb5c778c4b082f507188af9376648f22fe9da15b5316877471c370",
   "0104_circuito_integridad": "81bd0aa46b80250d320e280dfe50574b1eb035ae18a2405151e4ced92ede4b38",
   "0106_parciales_correlativos": "789ea2b3a69ee110731519d8301b64cf81a6f69264072d5afa28adcd5117ed48",
+  "0107_ubicaciones_columna_izquierda": "0c04a9f937e3ef4681c6a1dbeb3942d2f5f8f82948f6fcc2631756f21d8cd4ff",
   "0105_portal_pedidos_archivados": "19838e70cb56af62fb286159e9ce46d907218841fe86152c84a1ecd22e00ea51",
   "0088_insumos": "da0ac29be241a4982af061b05c63b201384c9913643462c062577a4b189ca27f",
   "0086_ai_provider_health": "56670f811247894b932dbd34ad9af19feb7001856fc72bc12739de97719e1188",

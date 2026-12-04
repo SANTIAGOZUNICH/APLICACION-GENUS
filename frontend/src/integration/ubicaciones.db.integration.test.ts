@@ -107,6 +107,30 @@ describe.skipIf(Boolean(PROBLEM))(`Ubicaciones en Postgres real${PROBLEM ? ` —
     expect((await q("select zone from deposito_ubicaciones where id = 'ubi-a01'"))[0]!.zone).toBe("Lateral izquierdo");
   });
 
+  it("distribución visual (0107): C01, D01 y E01 en la columna de A01–A11; las otras 33 posiciones, el pasillo, la escalera y el vacío no se mueven; solo cambia la geometría", async () => {
+    const s = await svc();
+    const map = await s.getMap(deposito);
+    const at = (c: string) => map.locations.find((l) => l.code === c)!;
+    const a = at("A01");
+    for (const c of ["C01", "D01", "E01"]) {
+      expect(at(c)).toMatchObject({ x: a.x, w: a.w, active: true, version: 1 });
+      expect(at(c).y + at(c).h).toBeLessThanOrEqual(a.y); // arriba de A01, sin superponerse
+    }
+    expect(["C01", "D01", "E01"].map((c) => at(c).y)).toEqual([4, 38, 72]);
+    // El resto, intacto en su lugar de siembra.
+    expect(at("C02")).toMatchObject({ x: 155, y: 18, w: 52, h: 36 });
+    expect(at("D05")).toMatchObject({ x: 326, y: 72, w: 52, h: 36 });
+    expect(at("E02")).toMatchObject({ x: 155, y: 126, w: 52, h: 36 });
+    expect(at("A11")).toMatchObject({ x: 10, y: 591, w: 54, h: 40 });
+    expect(at("B10")).toMatchObject({ x: 118, y: 616, w: 52, h: 38 });
+    expect(map.shapes.find((x) => x.label === "PASILLO PRINCIPAL")).toMatchObject({ x: 66, y: 110, w: 46, h: 545 });
+    expect(map.shapes.find((x) => x.kind === "ESCALERA")).toMatchObject({ x: 60, y: 657 });
+    expect(map.shapes.find((x) => x.kind === "VACIO")).toMatchObject({ x: 176, y: 185, w: 224, h: 555 });
+    // Ninguna posición sembrada se superpone con otra.
+    const seeded = map.locations.filter((l) => l.id.startsWith("ubi-") && /^[A-E]\d\d$/.test(l.code));
+    for (const p of seeded) for (const o of seeded) if (p.id < o.id) expect(p.x < o.x + o.w && o.x < p.x + p.w && p.y < o.y + o.h && o.y < p.y + p.h, `${p.code}/${o.code}`).toBe(false);
+  });
+
   it("ejemplo de aceptación: TRC en A02 → ocupada; búsqueda resalta; traslado parcial de 500 a B05 conserva 2.000 y queda en el historial", async () => {
     const s = await svc();
     const before = await stockSnapshot();
@@ -561,17 +585,17 @@ describe.skipIf(Boolean(PROBLEM))(`Ubicaciones en Postgres real${PROBLEM ? ` —
 
   it("configuración del mapa: crear, mover, renombrar vacías; ocupadas no se renombran ni desactivan; nunca se borra; el historial conserva el código", async () => {
     const s = await svc();
-    const l = await s.createLocation(direccion, { code: `cfg${RUN}`, zone: "Prueba", x: 5, y: 5, w: 30, h: 20 });
+    const l = await s.createLocation(direccion, { code: `cfg${RUN}`, zone: "Prueba", x: 100, y: 20, w: 30, h: 20 });
     created.push(l.id);
     expect(l.code).toBe(`CFG${RUN}`);
-    await expect(s.createLocation(deposito, { code: `CFG${RUN}`, x: 5, y: 5, w: 30, h: 20 })).rejects.toThrow(/Ya existe/);
-    await expect(s.createLocation(deposito, { code: "A01", x: 5, y: 5, w: 30, h: 20 })).rejects.toThrow(/Ya existe/);
+    await expect(s.createLocation(deposito, { code: `CFG${RUN}`, x: 100, y: 20, w: 30, h: 20 })).rejects.toThrow(/Ya existe/);
+    await expect(s.createLocation(deposito, { code: "A01", x: 100, y: 20, w: 30, h: 20 })).rejects.toThrow(/Ya existe/);
     await expect(s.createLocation(deposito, { code: "OUT1", x: 390, y: 5, w: 30, h: 20 })).rejects.toThrow(/se sale del plano/);
-    await expect(s.createLocation(deposito, { code: "OVL1", x: 100, y: 20, w: 30, h: 20 })).rejects.toThrow(/se superpone con C01/);
+    await expect(s.createLocation(deposito, { code: "OVL1", x: 160, y: 20, w: 30, h: 20 })).rejects.toThrow(/se superpone con C02/);
     await expect(s.updateLocation(deposito, { id: l.id, x: 12, y: 106 })).rejects.toThrow(/se superpone con A01/);
-    await expect(s.createLocation(deposito, { code: "bad code!", x: 5, y: 5, w: 30, h: 20 })).rejects.toThrow(/letras, números/);
-    const moved = await s.updateLocation(deposito, { id: l.id, expectedVersion: l.version, x: 40, y: 50, w: 44, h: 30, zone: "Otra", sortOrder: 500 });
-    expect(moved).toMatchObject({ x: 40, y: 50, w: 44, h: 30, zone: "Otra", sortOrder: 500, version: l.version + 1 });
+    await expect(s.createLocation(deposito, { code: "bad code!", x: 100, y: 20, w: 30, h: 20 })).rejects.toThrow(/letras, números/);
+    const moved = await s.updateLocation(deposito, { id: l.id, expectedVersion: l.version, x: 100, y: 60, w: 44, h: 30, zone: "Otra", sortOrder: 500 });
+    expect(moved).toMatchObject({ x: 100, y: 60, w: 44, h: 30, zone: "Otra", sortOrder: 500, version: l.version + 1 });
     await expect(s.updateLocation(deposito, { id: l.id, expectedVersion: l.version, zone: "x" })).rejects.toThrow(/otra persona/);
     const renamed = await s.updateLocation(deposito, { id: l.id, code: `new${RUN}` });
     expect(renamed.code).toBe(`NEW${RUN}`);
@@ -579,7 +603,7 @@ describe.skipIf(Boolean(PROBLEM))(`Ubicaciones en Postgres real${PROBLEM ? ` —
     await expect(s.updateLocation(deposito, { id: l.id, code: `otro${RUN}` })).rejects.toThrow(/ocupada/);
     await expect(s.updateLocation(deposito, { id: l.id, active: false })).rejects.toThrow(/ocupada/);
     // Sí se puede mover/redimensionar una ocupada.
-    expect((await s.updateLocation(deposito, { id: l.id, x: 45, y: 60 })).x).toBe(45);
+    expect((await s.updateLocation(deposito, { id: l.id, x: 105, y: 62 })).x).toBe(105);
     await expect(s.addContent(deposito, { key: key(), locationId: l.id, lines: [line({ quantity: 1 })] })).resolves.toBeTruthy();
     await s.releaseLocation(deposito, { key: key(), locationId: l.id });
     const off = await s.updateLocation(deposito, { id: l.id, active: false });
