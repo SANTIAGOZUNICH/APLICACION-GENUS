@@ -18,6 +18,17 @@ describe("menú lateral — sin pestaña general «Semanas»", () => {
     for (const keep of ["ver_envasado_masivo", "ver_envasado_premium", "ver_elaboracion", "ver_codificado", "entregas", "dashboard"]) expect(items).toContain(keep);
   });
 
+  it("PRODUCCION: tiene «Ingresos ME» y NO «Inventario ME» ni «Inventario de Depósito»; MP intacto; Depósito conserva ambos", () => {
+    const items = resolveSectorHome("PRODUCCION").sidebarItems;
+    expect(items).toContain("ingresos_me");
+    expect(items).not.toContain("inventario_me");
+    expect(items).not.toContain("inventario_deposito");
+    expect(items).toContain("ver_materia_prima");
+    const dep = resolveSectorHome("DEPOSITO").sidebarItems;
+    expect(dep).toContain("ingresos_me");
+    expect(dep).toContain("inventario_me");
+  });
+
   it("Depósito conserva su «Plan semanal» de sector", () => {
     expect(resolveSectorHome("DEPOSITO").sidebarItems).toContain("semanas_produccion");
   });

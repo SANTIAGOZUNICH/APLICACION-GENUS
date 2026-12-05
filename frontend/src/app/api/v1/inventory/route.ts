@@ -11,11 +11,11 @@ import {
   resolveInventoryActor,
 } from "@/lib/inventory/http";
 import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryFromNeon } from "@/lib/inventory/neon-persist";
-import type { InventoryActor, InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
+import { InventoryForbiddenError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
 import { recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
 import { syncIngresoAfterWrite } from "@/lib/inventory/me-diferencia-db";
-import { ME_ALERT_NOTIFY_SECTORS } from "@/lib/inventory/rbac";
+import { ME_ALERT_NOTIFY_SECTORS, canViewMeInventarioScreen } from "@/lib/inventory/rbac";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,6 +62,7 @@ export async function GET(request: Request) {
     const actor = await resolveInventoryActor(request);
     const { searchParams } = new URL(request.url);
     const resource = searchParams.get("resource") ?? "me_ingresos";
+    if (resource === "me_inventario" && !canViewMeInventarioScreen(actor.sector, actor.isSuperadmin)) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_inventario.`);
     // Ingresos: el historial permanente (incluye anulados, marcados) se pide explícitamente; el listado clásico no cambia.
     let data =
       resource === "me_ingresos" && searchParams.get("includeAnulado") === "1"

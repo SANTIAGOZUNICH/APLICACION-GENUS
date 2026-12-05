@@ -126,7 +126,7 @@ export function TwinRouter() {
     case "salidas-me":
       return <MeSalidasView />;
     case "inventario-me":
-      return <MeInventarioView />;
+      return sectorId === "PRODUCCION" ? renderSectorHome(sectorId, SECTOR_VIEW_REGISTRY) : <MeInventarioView />;
     case "deposito-graneles":
       return <DepositoGranelesView />;
     case "entregas-produccion":
@@ -139,7 +139,8 @@ export function TwinRouter() {
     case "observaciones-produccion":
       return <ObservacionesProduccionView />;
     case "inventario-deposito":
-      return <InventarioDepositoView />;
+      // Producción ya no accede a Inventario ME (ni por menú, ni por URL ni por API).
+      return sectorId === "PRODUCCION" ? renderSectorHome(sectorId, SECTOR_VIEW_REGISTRY) : <InventarioDepositoView />;
     case "vista-mensual":
       return <VistaMensualView />;
     case "entregas-internas":

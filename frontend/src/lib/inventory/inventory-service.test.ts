@@ -16,6 +16,7 @@ import {
 import {
   ME_ALERT_NOTIFY_SECTORS,
   canReadInventory,
+  canViewMeInventarioScreen,
   canWriteInventory,
 } from "@/lib/inventory/rbac";
 import {
@@ -535,6 +536,18 @@ describe("InventoryService ME/MP", () => {
       InventoryForbiddenError
     );
     expect(repo.meIngresos).toHaveLength(0);
+  });
+
+  it("Inventario ME: Producción NO accede (pantalla/API); Depósito y demás sectores intactos; MP y consultas internas de stock no cambian", () => {
+    expect(canViewMeInventarioScreen("PRODUCCION")).toBe(false);
+    expect(canViewMeInventarioScreen("PRODUCCION", true)).toBe(true);
+    for (const sec of ["DEPOSITO", "CALIDAD", "MATERIA_PRIMA", "ENVASADO_MASIVO", "ENVASADO_PREMIUM", "DIRECCION"] as const) expect(canViewMeInventarioScreen(sec), sec).toBe(true);
+    expect(canViewMeInventarioScreen("COMERCIAL")).toBe(false);
+    // Consultas internas (servicios) y MP: sin cambios.
+    expect(canReadInventory("PRODUCCION", "me_stock")).toBe(true);
+    expect(canReadInventory("PRODUCCION", "me_ingresos")).toBe(true);
+    for (const m of ["mp_stock", "mp_ingresos", "mp_control", "mp_compras"] as const) expect(canReadInventory("PRODUCCION", m)).toBe(true);
+    expect(canWriteInventory("PRODUCCION", "mp_stock")).toBe(true);
   });
 
   it("PRODUCCION consulta ME pero no escribe movimientos", () => {
