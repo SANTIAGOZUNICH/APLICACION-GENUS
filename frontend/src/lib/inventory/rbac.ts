@@ -51,6 +51,15 @@ export function canReadInventory(sector: SectorId | undefined, module: Inventory
   return false;
 }
 
+/**
+ * Pantalla/endpoint «Inventario ME» (listado y libro de movimientos de materiales). Producción NO accede (menú, URL ni API);
+ * las consultas internas de stock del sistema (me_stock en servicios) no pasan por acá y siguen intactas.
+ */
+export function canViewMeInventarioScreen(sector: SectorId | undefined, isSuperadmin = false): boolean {
+  if (isSuperadmin) return true;
+  return sector !== "PRODUCCION" && canReadInventory(sector, "me_stock");
+}
+
 /** Escritura de salidas OA automáticas (entrega OA). */
 export function canWriteOaMeSalida(sector: SectorId | undefined): boolean {
   if (!sector) return false;
