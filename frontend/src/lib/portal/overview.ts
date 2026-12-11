@@ -24,6 +24,7 @@ import {
   STAGE_ESTIMATE_DAYS,
   STAGE_LABELS,
   STAGE_MESSAGES,
+  applyClientVisibilityGate,
   deriveProductStage,
   stageIndex,
   type DeliveryFact,
@@ -308,16 +309,19 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
       : rows.some((r) => (r.sector === "ELABORACION" && (r.operationalStatus !== "pendiente" || r.progressUpdatedAt != null || pedidoPastElaboracion(r.pedidoEstado))) || pedidoSentToElaboracion(r.pedidoEstado));
   // Entrega efectiva registrada a mano con trabajos todavía sin completar: Producción es la autoridad del «Entregado».
   const forced: PortalStageId | null = clientDelivered && derived.stage !== "ENTREGADO" ? "ENTREGADO" : null;
+  // VISIBILIDAD PARA EL CLIENTE: la etapa derivada (real) se retiene hasta que llegue la fecha asignada al sector siguiente (ver
+  // `applyClientVisibilityGate`). Portal, push y avisos leen este resultado: una sola regla; `internalStage` (GENUS OS) no cambia.
+  const visible = applyClientVisibilityGate(derived, facts, today);
   const stage: ProductStage = forced
     ? {
-        ...derived,
+        ...visible,
         stage: forced,
         substage: null,
         internalStage: "ENTREGADO",
         quantities: { ...derived.quantities, pending: 0 },
         milestones: { ...derived.milestones, entregado: derived.milestones.entregado ?? lastClientAt ?? estadoAt },
       }
-    : derived;
+    : visible;
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
   // Solicitado/entregado/pendiente: SIEMPRE desde el pedido original de Producción (no desde trabajos, asignaciones ni lotes).
   const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, closed: stage.stage === "ENTREGADO" && clientDelivered, produced, clientDelivered: clientQty, fallback: stage.quantities }) };

@@ -85,7 +85,7 @@ describe("caso PIELLE: asignar no es elaborar; elabora recién al llegar la fech
   });
   it("se mantiene EN ELABORACIÓN con fecha vencida hasta que Elaboración entrega a Envasado; ahí pasa a EN ENVASADO", () => {
     expect(both([w({})], new Date("2026-12-04T15:00:00Z")).genus).toBe("EN_ELABORACION");
-    const env = w({ id: "v1", sector: "ENVASADO_PREMIUM", plannedDate: null, operationalStatus: "pendiente" });
+    const env = w({ id: "v1", sector: "ENVASADO_PREMIUM", plannedDate: "2026-12-05", operationalStatus: "pendiente" });
     const r = both([w({ operationalStatus: "completo" }), env], new Date("2026-12-05T15:00:00Z"), handoff);
     expect(r.genus).toBe("EN_ENVASADO");
   });
@@ -130,7 +130,7 @@ describe("aviso «se está elaborando»: una sola vez, sin retroactivos (worker 
     expect(run(new Date("2026-12-03T12:00:00Z"))).toEqual([]);
     expect(state.get(KEY)!.lastRank).toBe(3);
     // Elaboración entrega → EN ENVASADO: aviso único
-    works = [w({ operationalStatus: "completo" }), w({ id: "v1", sector: "ENVASADO_PREMIUM", plannedDate: null })];
+    works = [w({ operationalStatus: "completo" }), w({ id: "v1", sector: "ENVASADO_PREMIUM", plannedDate: "2026-12-05" })];
     const run2 = runner(() => works, () => handoff, state);
     expect(run2(new Date("2026-12-05T15:00:00Z"))).toEqual(["ENVASADO"]);
     expect(run2(new Date("2026-12-05T15:02:00Z"))).toEqual([]);

@@ -49,7 +49,7 @@ describe("vista del cliente", () => {
 
   it("cadena Elaboración → Envasado del mismo pedido: UNA tarjeta, en Envasado, con la cuenta regresiva desde el ingreso real", () => {
     const e = row({ id: "w-e", operationalStatus: "completo", unit: "kg", plannedQuantity: "300" });
-    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "en_curso" });
+    const v = row({ id: "w-v", sector: "ENVASADO_MASIVO", operationalStatus: "en_curso", plannedDate: "2026-10-14" }); // fecha asignada al sector: ya llegó
     const o = build([e, v], { events: [assigned("w-e"), { workItemId: "w-v", type: "RECEIVED_FROM_ELABORACION", at: "2026-10-14T13:00:00Z" }] });
     expect(o.products).toHaveLength(1);
     const p = o.products[0]!;
@@ -270,7 +270,7 @@ describe("estado comercial y pedidos (vista del cliente)", () => {
 
   it("asignar a Envasado sin la entrega de Elaboración NO cambia el estado; con la entrega real pasa a «En envasado»", () => {
     const elab = mk("we", "PG", "Shampoo", { sector: "ELABORACION", operationalStatus: "en_curso", progressUpdatedAt: "2026-10-10T10:00:00Z" });
-    const env = mk("wv", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "pendiente" });
+    const env = mk("wv", "PG", "Shampoo", { sector: "ENVASADO_MASIVO", operationalStatus: "pendiente", plannedDate: "2026-10-14" }); // fecha del sector ya llegada
     const asig = [{ workItemId: "wv", type: "ITEM_ASSIGNED", at: "2026-10-12T10:00:00Z" }];
     expect(build([elab, env], { events: asig }).products[0]).toMatchObject({ commercial: { id: 3 }, stage: "ELABORACION" });
     const entrega = [...asig, { workItemId: "we", type: "SENT_TO_ENVASADO", at: "2026-10-14T10:00:00Z" }, { workItemId: "wv", type: "RECEIVED_FROM_ELABORACION", at: "2026-10-14T10:00:05Z" }];
