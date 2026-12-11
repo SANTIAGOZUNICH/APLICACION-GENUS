@@ -21,6 +21,7 @@ import {
 import { WorkItemProgressTable } from "../components/work-item-progress-table";
 import { WorkItemDrawer } from "../components/work-item-drawer";
 import { SyncStatusBar, OperationalTabs } from "../components/operational-ui";
+import { ElaboracionPoolsCrucePanel } from "../components/elaboracion-pools-cruce-panel";
 import { EnvasadoEntregadosPanel } from "../components/envasado-entregados-panel";
 import { OperationalDayNav } from "../components/operational-day-nav";
 import { OperationalMonthBoard } from "../components/operational-month-board";
@@ -993,6 +994,7 @@ export function ElaboracionOperationalView() {
           </span>
         </p>
         <p className="text-base font-medium text-[var(--os-text)]">{calendar.heading}</p>
+        {canAssignWork ? <ElaboracionPoolsCrucePanel /> : null}
         {assignSlot ? (
           <AssignWorkDialog
             sector="ELABORACION"
