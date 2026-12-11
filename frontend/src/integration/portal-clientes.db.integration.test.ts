@@ -261,6 +261,8 @@ describe.skipIf(Boolean(PROBLEM))(`Portal de Clientes en Postgres real${PROBLEM 
     expect((await stageOf()).stage).toBe("ELABORACION"); // terminada en traspaso: todavía no pasó a Envasado
     const env = await mkWork(NAME_A, "LOCION FLUJO", "ENVASADO_PREMIUM", { status: "pendiente", pedido: ped, qty: "800" });
     await event(env, "ITEM_ASSIGNED", "2026-10-08T10:00:00Z");
+    // Fecha de Envasado ya alcanzada (el portal no muestra el sector antes de su fecha planificada).
+    await q("update work_items set planned_date = '2026-10-09' where id = $1", [env]);
     // Asignado a Envasado, pero Elaboración todavía NO entregó: sigue en Elaboración.
     expect((await stageOf()).stage).toBe("ELABORACION");
     await event(elab, "SENT_TO_ENVASADO", "2026-10-09T10:00:00Z");

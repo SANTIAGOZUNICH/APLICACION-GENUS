@@ -88,7 +88,7 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito completo de punta a punta en Postgre
   }
   async function assignEnv(c: Chain, qty: number, sector: "ENVASADO_MASIVO" | "ENVASADO_PREMIUM" = "ENVASADO_MASIVO") {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const r = await assignWorkItemDurable({ sector, client: c.clientName, product: c.product, plannedQuantity: String(qty), unit: "un", line: "Línea 1", productionPedidoId: c.pedidoId, plannedDate: "2039-06-07", idempotencyKey: key("ev") } as never, produccion as never, randomUUID());
+    const r = await assignWorkItemDurable({ sector, client: c.clientName, product: c.product, plannedQuantity: String(qty), unit: "un", line: "Línea 1", productionPedidoId: c.pedidoId, plannedDate: "2025-06-07", idempotencyKey: key("ev") } as never, produccion as never, randomUUID());
     return r.item.id as string;
   }
   const sendToEnvasado = async (elabId: string, qty: number, k = key("sd")) =>
@@ -136,7 +136,7 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito completo de punta a punta en Postgre
     expect(await genusEstado(c)).toBe("EN_ELABORACION");
     expect(await outbox(c)).toEqual(["RECIBIDO", "ELABORACION"]);
     const env = await assignEnv(c, requested);
-    await q("update work_items set planned_date = '2039-07-01' where id = $1::uuid", [env]); // reprogramar Envasado no cambia nada
+    await q("update work_items set planned_date = '2025-07-01' where id = $1::uuid", [env]); // reprogramar Envasado no cambia nada
     await settle();
     await same(c, "ELABORACION"); // asignar/reprogramar NO es entregar
     expect(await outbox(c)).toEqual(["RECIBIDO", "ELABORACION"]);

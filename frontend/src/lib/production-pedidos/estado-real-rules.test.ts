@@ -26,7 +26,7 @@ function both(works: RawWorkRow[], events: RawEventRow[] = [], deliveries: RawDe
 }
 
 const elab = (over: Partial<RawWorkRow> = {}) => w({ id: "e1", operationalStatus: "completo", ...over });
-const envPremium = (over: Partial<RawWorkRow> = {}) => w({ id: "v1", sector: "ENVASADO_PREMIUM", operationalStatus: "pendiente", ...over });
+const envPremium = (over: Partial<RawWorkRow> = {}) => w({ id: "v1", sector: "ENVASADO_PREMIUM", operationalStatus: "pendiente", plannedDate: "2026-10-15", ...over }); // fecha asignada al sector (ya llegó): el cliente ve «En envasado»
 const handoff = [ev("e1", "ITEM_ASSIGNED", "2026-10-05T13:00:00Z"), ev("e1", "SENT_TO_ENVASADO"), ev("v1", "RECEIVED_FROM_ELABORACION")];
 
 describe("estado real de GENUS OS = Portal (caso PIELLE · SERUM AH+NIA+PDRN · 6.000 u · Envasado Premium)", () => {

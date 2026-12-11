@@ -144,6 +144,12 @@ export type ProductStage = {
    * lotes con fecha y ninguno llegó; null si no aplica (sin `today`, sin lotes con fecha, o el producto ya salió de Elaboración).
    */
   scheduleReached: boolean | null;
+  /**
+   * Retención de la etapa VISIBLE para el cliente (`applyClientVisibilityGate`): el producto ya fue derivado a Envasado
+   * internamente, pero todavía no llegó la fecha asignada a ese sector (o no tiene fecha). `stage`/`substage` ya vienen retenidos;
+   * `internalStage` conserva la etapa operativa real (GENUS OS no cambia). Ausente = sin retención.
+   */
+  clientHold?: { reason: "SIN_FECHA_ENVASADO" | "FECHA_ENVASADO_FUTURA"; plannedDate: string | null };
 };
 
 export const BA_TIME_ZONE = "America/Argentina/Buenos_Aires";
@@ -162,6 +168,52 @@ export function elaboracionScheduleReached(elab: readonly Pick<WorkFact, "planne
   const dates = elab.map((w) => (w.plannedDate ?? "").slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
   if (dates.length === 0) return null;
   return dates.some((d) => d <= today);
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * ÚNICA regla de VISIBILIDAD para el cliente (Portal y push): cuándo un producto derivado internamente a Envasado/Codificado
+ * ya puede mostrarse «En envasado». No toca el flujo operativo (los sectores reciben el trabajo cuando se les deriva) ni la etapa
+ * interna: solo decide qué se informa al cliente.
+ *
+ *  - Con Elaboración en el circuito, el avance a «En envasado» exige DOS cosas: Elaboración entregó (evidencia real, ya resuelta por
+ *    `deriveProductStage`) Y llegó la fecha asignada al sector siguiente (work_items.planned_date de Envasado, día calendario de
+ *    Buenos Aires: hoy >= fecha). Sin fecha asignada no se anticipa el sector. Pasar la fecha NO alcanza por sí solo: sin la entrega
+ *    de Elaboración el producto sigue en Elaboración (no avanza «falsamente»). Reprogramar cambia la fecha y se reevalúa solo.
+ *  - Varios lotes: alcanza con que ALGÚN trabajo del sector siguiente haya llegado a su fecha (misma convención que Elaboración).
+ *    Se consideran los trabajos de Envasado; si no hay ninguno, los de Codificado. Los de tránsito no cuentan.
+ *  - Productos que no pasan por Elaboración (sin trabajos de ese sector) no se retienen: el ingreso real es que el sector ya ejecutó.
+ *  - No se retiene nada que ya tenga evidencia real aguas abajo (entregas finales, traspaso a Codificado): LISTO y ENTREGADO
+ *    dependen siempre de la confirmación operativa real, nunca de la fecha.
+ *
+ * Mientras se retiene, el cliente ve «Elaboración finalizada» (etapa Elaboración, subetapa TERMINADA_EN_TRASPASO): sin hito de
+ * Envasado ni cuenta regresiva.
+ */
+export function applyClientVisibilityGate(stage: ProductStage, works: readonly WorkFact[], today: string | undefined): ProductStage {
+  if (!today || stage.stage !== "ENVASADO") return stage;
+  const elab = works.filter((w) => w.sector === "ELABORACION");
+  if (elab.length === 0) return stage;
+  const down = works.filter((w) => w.sector !== "ELABORACION");
+  // Evidencia REAL aguas abajo: no se retiene lo que ya produjo/entregó/traspasó.
+  if (stage.partialDelivery || stage.quantities.available > EPS || stage.quantities.delivered > EPS) return stage;
+  if (down.some((w) => hasDelivery(w) || w.sentToCodificadoAt != null || w.hasCodificadoChild === true)) return stage;
+  const live = down.filter((w) => !isTransitRule(w));
+  const envasado = live.filter((w) => w.sector === "ENVASADO_MASIVO" || w.sector === "ENVASADO_PREMIUM");
+  const considered = envasado.length ? envasado : live;
+  const dates = considered.map((w) => (w.plannedDate ?? "").slice(0, 10)).filter((d) => ISO_DAY.test(d)).sort();
+  if (dates.length > 0 && dates.some((d) => d <= today)) return stage; // llegó la fecha del sector: se informa «En envasado»
+  const elabStart = elab.map(elaboracionStart).filter((x) => x.at).sort((a, b) => (a.at! < b.at! ? -1 : 1))[0] ?? { at: null, source: null };
+  return {
+    ...stage,
+    stage: "ELABORACION",
+    substage: "TERMINADA_EN_TRASPASO",
+    // internalStage y circuito conservan la realidad operativa (GENUS OS no cambia).
+    stageStartedAt: elabStart.at,
+    stageStartSource: elabStart.source,
+    milestones: { ...stage.milestones, envasado: null },
+    clientHold: dates.length ? { reason: "FECHA_ENVASADO_FUTURA", plannedDate: dates[0]! } : { reason: "SIN_FECHA_ENVASADO", plannedDate: null },
+  };
 }
 
 /** Evidencia a nivel producto que no está en los trabajos. */

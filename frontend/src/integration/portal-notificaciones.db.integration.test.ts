@@ -402,7 +402,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     // Asignar el trabajo de Envasado NO cambia nada (asignar no es entregar)
     await transition(A, OPR, async () => {
       const p = (await q("select id::text as id from production_pedidos where op = $1", [OPR]))[0]!;
-      await assignWorkItemDurable({ sector: "ENVASADO_MASIVO", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", line: "Línea 1", productionPedidoId: String(p.id), plannedDate: "2039-05-06", idempotencyKey: `nt-r-env-asig-${RUN}` } as never, produccion as never, randomUUID());
+      await assignWorkItemDurable({ sector: "ENVASADO_MASIVO", client: A.name, product: "ACOND NT", plannedQuantity: "60", unit: "un", line: "Línea 1", productionPedidoId: String(p.id), plannedDate: "2025-05-06", idempotencyKey: `nt-r-env-asig-${RUN}` } as never, produccion as never, randomUUID());
     }, { portal: "En elaboración", events: ["RECIBIDO", "ELABORACION"], etagChanges: false, sourcePedido: "EN_ELABORACION" });
     await transition(A, OPR, () => sendElaboracionToEnvasadoDurable({ workItemId: elabId, destination: "ENVASADO_MASIVO", producedQuantity: "60", idempotencyKey: `nt-r-env-${RUN}` } as never, elab as never), { portal: "En envasado", events: ["RECIBIDO", "ELABORACION", "ENVASADO"], sourcePedido: "EN_ENVASADO" });
     const n = sentTo("/devA1").length;
