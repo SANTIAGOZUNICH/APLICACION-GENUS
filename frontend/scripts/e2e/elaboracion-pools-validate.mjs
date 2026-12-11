@@ -51,8 +51,7 @@ check("Probiotonic Hydra (NIZA) figura ASIGNADO y el resto NO ENCONTRADO/SIN ASI
 await page.screenshot({ path: `${OUT}/01-panel.png`, fullPage: true });
 const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("pools-cruce-csv").click()]);
 const csv = readFileSync(await dl.path(), "utf8");
-check("CSV con cabecera y 71 filas", csv.split("
-").length === 72 && csv.includes("Pool;Lote;Cliente;Producto;Fecha asignada;Estado;Observación") && csv.includes("1;D26010;NIZA;PROBIOTONIC HYDRA;"));
+check("CSV con cabecera y 71 filas", csv.split("\r\n").length === 72 && csv.includes("Pool;Lote;Cliente;Producto;Fecha asignada;Estado;Observación") && csv.includes("1;D26010;NIZA;PROBIOTONIC HYDRA;"));
 check("solo lectura: no se modificó ningún trabajo", JSON.stringify(await q("select count(*)::int n from work_items")) === before);
 await browser.close();
 await pool.end();
