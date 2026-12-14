@@ -18,6 +18,7 @@ import {
 import type { SectorId } from "@/types/operational/sector";
 import { patchInventoryCells } from "../adapters/inventory-client";
 import { buildCellsCommitResult } from "./sheet-commit-result";
+import { reloadInBackground } from "./background-reload";
 
 export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
   resource: MeSheetResource,
@@ -35,13 +36,16 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
       });
       const dropped = changes.filter((c) => !fieldOf[c.columnKey]).map((c) => ({ rowId: c.rowId, columnKey: c.columnKey }));
       const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }> };
-      // El servidor YA respondió: una recarga que falla (red, 503) NO puede convertir un guardado confirmado en «sin guardar»
-      // (el reintento chocaría con la versión nueva y quedaría un error eterno). La sincronización automática la repone.
-      try {
-        await reload();
-      } catch {
-        /* se actualiza en el próximo ciclo */
-      }
+      // El servidor YA respondió: una recarga que falla NO convierte un guardado confirmado en «sin guardar».
+      // Datos descriptivos: la recarga va en segundo plano (el guardado no espera). Lo que mueve stock espera la recarga:
+      // la próxima edición de esa fila necesita la versión nueva.
+      if (payload.some((c) => ME_STOCK_FIELDS.has(c.field))) {
+        try {
+          await reload();
+        } catch {
+          /* se actualiza en el próximo ciclo */
+        }
+      } else reloadInBackground(reload);
       return buildCellsCommitResult(payload, (f) => Object.keys(fieldOf).find((k) => fieldOf[k] === f) ?? "", res, dropped);
     },
     [resource, fieldOf, reload]

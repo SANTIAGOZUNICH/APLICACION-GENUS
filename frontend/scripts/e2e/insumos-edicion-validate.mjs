@@ -315,21 +315,26 @@ try {
   check("12c) ubicaciones: la recuperación no creó movimientos del mapa (no duplica)", (await q(`select 1 from deposito_ubicacion_movements where detail->>'ingresoId' = $1`, [idR1])).length === 0);
 
   // ─── 13) edición simultánea desde dos sesiones ───
+  // Datos descriptivos: gana la última edición válida (planilla), sin bloquear a nadie ni pedir recargar.
   await S.type(`${TAG}4`, "PRODUCTO", "VALOR-A");
   await S.settled();
-  const bPatch = [];
-  B.page.on("response", async (r) => { if (r.request().method() === "PATCH" && r.url().includes("/inventory/cells")) bPatch.push(r.status()); });
-  await SB.type(`${TAG}4`, "PRODUCTO", "VALOR-B");
-  await waitFor(async () => (await SB.failedBar().count()) > 0, 20_000);
-  check("13) la 2.ª sesión (con datos viejos) NO pisa el cambio de la 1.ª: Postgres conserva VALOR-A", (await dbField(`${TAG}4`, "producto")) === "VALOR-A");
-  check("13b) el conflicto se muestra con su motivo en la 2.ª sesión", (await SB.failedBar().count()) > 0 && /otr[ao]|conflicto|modific/i.test(await SB.failedBar().innerText()), (await SB.failedBar().count()) ? (await SB.failedBar().innerText()).slice(0, 160) : "sin barra");
+  await SB.type(`${TAG}4`, "PRODUCTO", "VALOR-B"); // la 2.ª sesión todavía tiene los datos viejos
+  await waitFor(async () => (await dbField(`${TAG}4`, "producto")) === "VALOR-B", 20_000);
+  check("13) descriptivo con datos viejos en la 2.ª sesión: gana la última edición (Postgres = VALOR-B), sin bloqueo", (await dbField(`${TAG}4`, "producto")) === "VALOR-B");
+  check("13b) y no aparece ningún conflicto ni barra roja en la 2.ª sesión", (await SB.failedBar().count()) === 0 && (await S.failedBar().count()) === 0);
   await B.page.screenshot({ path: `${OUT}/03-conflicto.png` });
+  // Cantidades (mueven stock): una 2.ª sesión con datos viejos NO pisa el valor de la 1.ª.
+  await S.type(`${TAG}4`, "CANTIDAD", "11", { confirm: true });
+  await S.settled();
+  await SB.type(`${TAG}4`, "CANTIDAD", "22", { confirm: true });
+  await waitFor(async () => (await SB.failedBar().count()) > 0, 20_000);
+  check("13c) cantidad con datos viejos: NO pisa (Postgres conserva 11) y se informa el motivo", (await dbField(`${TAG}4`, "cantidad")) === 11 && (await SB.failedBar().count()) > 0, (await SB.failedBar().count()) ? (await SB.failedBar().innerText()).slice(0, 160) : "sin barra");
   const reint = SB.failedBar().getByRole("button", { name: "Reintentar" });
   if (await reint.count()) { await reint.first().click(); await B.page.waitForTimeout(2500); }
-  check("13c) tras reintentar, el conflicto es permanente: solo Descartar (no Reintentar infinito) y Postgres sigue con VALOR-A", !(await SB.failedBar().getByRole("button", { name: "Reintentar" }).count()) && (await SB.failedBar().getByRole("button", { name: "Descartar" }).count()) > 0 && (await dbField(`${TAG}4`, "producto")) === "VALOR-A");
-  await SB.failedBar().getByRole("button", { name: "Descartar" }).first().click();
+  check("13d) tras reintentar, la cantidad sigue protegida (11) y solo queda Descartar", (await dbField(`${TAG}4`, "cantidad")) === 11 && !(await SB.failedBar().getByRole("button", { name: "Reintentar" }).count()));
+  if (await SB.failedBar().getByRole("button", { name: "Descartar" }).count()) await SB.failedBar().getByRole("button", { name: "Descartar" }).first().click();
   await B.page.waitForTimeout(500);
-  check("13d) Descartar limpia el aviso y la hoja muestra el valor vigente VALOR-A", (await SB.failedBar().count()) === 0 && (await SB.value(`${TAG}4`, "PRODUCTO")) === "VALOR-A");
+  check("13e) Descartar limpia el aviso y la hoja muestra el valor vigente 11", (await SB.failedBar().count()) === 0 && Number((await SB.value(`${TAG}4`, "CANTIDAD")).replace(",", ".")) === 11);
 
   // ─── errores permanentes de validación: una vez, sin «Reintentar» ───
   await S.type(`${TAG}6`, "REMITO Nº", `${TAG}5`); // mismo remito + código + cantidad + fecha que R5 → duplicado

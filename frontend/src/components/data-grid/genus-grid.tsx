@@ -62,7 +62,7 @@ import { SheetHScrollbar, SheetVScrollbar, SHEET_BAR_SIZE } from "./sheet-scroll
 import { ScrollGuard } from "./scroll-guard";
 import { EditSessionGuard, PENDING_GRACE_MS, relocateActiveRow, sameIdOrder } from "./edit-session";
 import { classifyKey } from "./keyboard";
-import { describeConflicts, reverseForUndo, splitByExpected } from "./cell-conflict";
+import { describeConflicts, reverseForUndo, sameCellValue, splitByExpected } from "./cell-conflict";
 import { findMatches as findAllMatches, planReplace, stepMatch, type FindCell } from "./find-replace";
 import { applyView, EMPTY_VIEW, isViewActive, nextSort, type GridViewState } from "./grid-view";
 import { autofitWidth, clampWidth, parseWidths } from "./column-width";
@@ -366,6 +366,12 @@ export interface GenusGridRowOps {
 }
 
 type SaveState = "idle" | "saving" | "saved" | "error";
+/**
+ * Valor mostrado por encima de la lista mientras se guarda. `seq` identifica la edición dueña de la celda: una confirmación vieja
+ * nunca borra lo que el usuario escribió después. `held` = ya confirmado por la base; se muestra hasta que la lista lo refleje
+ * (así una lista que llega tarde no hace «parpadear» el valor anterior).
+ */
+type OverlayEntry = { value: string; status: "saving" | "error" | "held"; seq?: number; at?: number };
 
 interface PreviewState {
   /** Pide motivo (texto de la pregunta) antes de aplicar. */
@@ -750,11 +756,12 @@ export function GenusGrid<T>({
     // solo al montar
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [overlay, setOverlay] = useState<Record<string, { value: string; status: "saving" | "error" }>>(() => {
-    const init: Record<string, { value: string; status: "saving" | "error" }> = {};
+  const [overlay, setOverlay] = useState<Record<string, OverlayEntry>>(() => {
+    const init: Record<string, OverlayEntry> = {};
     for (const b of restored) for (const c of b.changes) init[cellKey(c.rowId, c.columnKey)] = { value: c.oldValue, status: "error" };
     return init;
   });
+  const overlaySeq = useRef(0);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedCount, setSavedCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -873,6 +880,34 @@ export function GenusGrid<T>({
       view
     );
   }, [rows, view, columnByKey]);
+  // Valores ya confirmados que la lista aún no refleja: se sueltan cuando la lista los trae (o a los 8 s, para no quedar pegados).
+  useEffect(() => {
+    const held = Object.entries(overlay).filter(([, o]) => o.status === "held");
+    if (held.length === 0) return;
+    const byId = new Map(rows.map((r) => [rowId(r), r] as const));
+    const drop = (expired: boolean) =>
+      setOverlay((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [k, o] of Object.entries(prev)) {
+          if (o.status !== "held") continue;
+          const [id, key] = k.split("\u0000");
+          const row = id ? byId.get(id) : undefined;
+          const col = key ? columnByKey.get(key) : undefined;
+          const shown = row && col ? col.getValue(row) : null;
+          const reached = shown === null || sameCellValue(shown, o.value, col?.kind ?? "text");
+          if (reached || expired || Date.now() - (o.at ?? 0) > 8000) {
+            delete next[k];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    drop(false);
+    const t = window.setTimeout(() => drop(true), 8000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- solo cuando cambian la lista o los valores retenidos
+  }, [rows, overlay]);
   const plainRows = useMemo<GenusGridRow[]>(
     () =>
       (viewOrder ? viewOrder.map((i) => rows[i]!) : rows).map((row) => {
@@ -884,7 +919,7 @@ export function GenusGrid<T>({
           const ov = overlay[cellKey(id, col.key)];
           out[col.key] = ov ? ov.value : col.getValue(row);
           out.__prot[col.key] = canEdit ? (col.serverManaged ?? col.protection?.(row) ?? null) : (readOnlyReason ?? "Tu sector no puede editar esta tabla.");
-          if (ov) out.__st[col.key] = ov.status;
+          if (ov && ov.status !== "held") out.__st[col.key] = ov.status;
         }
         return out;
       }).concat(
@@ -1117,6 +1152,7 @@ export function GenusGrid<T>({
           return rest.length === prev.length ? prev : rest;
         });
       }
+      const seq = ++overlaySeq.current;
       guardRef.current?.lock(3000);
       {
         const at = Date.now();
@@ -1128,7 +1164,7 @@ export function GenusGrid<T>({
       }
       setOverlay((prev) => {
         const next = { ...prev };
-        for (const c of changes) next[cellKey(c.rowId, c.columnKey)] = { value: c.newValue, status: "saving" };
+        for (const c of changes) next[cellKey(c.rowId, c.columnKey)] = { value: c.newValue, status: "saving", seq };
         return next;
       });
       const job = queue.current.then(async () => {
@@ -1151,7 +1187,7 @@ export function GenusGrid<T>({
         if (conflicts.length > 0 && skipMode) {
           setOverlay((prev) => {
             const next = { ...prev };
-            for (const k of conflictKeys) delete next[k];
+            for (const k of conflictKeys) if (next[k]?.seq === seq) delete next[k];
             return next;
           });
           setNotice(`Deshacer/rehacer parcial: ${describeConflicts(conflicts)}. No se pisó el cambio ajeno.`);
@@ -1206,12 +1242,15 @@ export function GenusGrid<T>({
         const failedSet = new Set(failedChanges.map((c) => cellKey(c.rowId, c.columnKey)));
         setOverlay((prev) => {
           const next = { ...prev };
+          const now = Date.now();
           for (const c of changes) {
             const k = cellKey(c.rowId, c.columnKey);
+            // Otra edición posterior de la misma celda es la dueña del valor mostrado: esta confirmación no la toca.
+            if (next[k] && next[k]!.seq !== seq) continue;
             if (failedSet.has(k)) {
               // El valor mostrado vuelve al anterior; la celda queda marcada en rojo hasta reintentar/descartar.
               next[k] = { value: c.oldValue, status: "error" };
-            } else delete next[k];
+            } else next[k] = { value: c.newValue, status: "held", at: now };
           }
           return next;
         });
@@ -1303,9 +1342,20 @@ export function GenusGrid<T>({
         e.returnValue = "";
       }
     };
+    // Reintento automático cada 6 s de lo que falló por red/servidor; una sola tanda a la vez (nunca duplica un guardado en curso).
+    let busy = false;
+    const timer = window.setInterval(() => {
+      const next = failedRef.current.find((b) => !b.permanent);
+      if (!next || busy) return;
+      busy = true;
+      void runCommit(next.changes, { useLatestVersion: true, recordUndo: false, retryOf: next.id }).finally(() => {
+        busy = false;
+      });
+    }, 6000);
     window.addEventListener("online", onOnline);
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
@@ -3013,11 +3063,13 @@ export function GenusGrid<T>({
     >
       <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-live="polite">
         <span data-testid={`${testId}-status`} data-state={saveState} className="font-medium">
-          {saveState === "saving" && <span className="text-[var(--os-text-muted)]">Guardando...</span>}
+          {saveState === "saving" && <span className="text-[var(--os-text-muted)]">Guardando…</span>}
           {saveState === "saved" && (
-            <span className="text-[var(--os-teal)]">✓ Guardado{savedCount > 1 ? ` (${savedCount} celdas)` : ""}</span>
+            <span className="text-[var(--os-teal)]">Guardado</span>
           )}
-          {saveState === "error" && <span className="text-red-300">🔴 Error al guardar</span>}
+          {saveState === "error" && (
+            <span className="text-red-300">{failed.length > 0 && failed.every((f) => !f.permanent) ? "Sin conexión — cambios pendientes" : "No se pudo guardar"}</span>
+          )}
         </span>
         {notice && (
           <span className="text-red-300" role="alert" data-testid={`${testId}-notice`}>

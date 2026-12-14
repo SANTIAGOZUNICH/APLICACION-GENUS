@@ -152,7 +152,9 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (!isMeSheetField(resource, c.field)) return void (results[i] = { ok: false, code: "PROTECTED", message: "Columna calculada: no se edita." });
       const prot = meSheetProtection(resource, row as never, c.field, actor.sector, actor.isSuperadmin);
       if (prot) return void (results[i] = { ok: false, code: "PROTECTED", message: prot });
-      if (row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
+      // Planilla: gana el último guardado en datos descriptivos (la fila se actualiza campo por campo y queda auditada).
+      // La versión solo protege lo que mueve stock (cantidades / código): ahí una versión vieja sí se rechaza.
+      if (ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
       const v = validateMeSheetValue(resource, c.field, c.value);
       if (!v.ok) return void (results[i] = { ok: false, code: "INVALID", message: v.message });
       if (resource === "me_inventario" && ME_INVENTARIO_OPERATION_FIELDS.has(c.field)) {

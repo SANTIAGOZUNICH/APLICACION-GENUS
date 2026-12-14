@@ -245,13 +245,7 @@ export async function patchMpSheetCells(
       const prot = mpSheetProtection(resource, row as never, c.field, actor.sector, actor.isSuperadmin);
       if (prot) return void (results[i] = { ok: false, code: "PROTECTED", message: prot });
       // Ingresos MP se edita como una planilla: gana el último guardado (una versión vieja NO bloquea borrar ni corregir una celda).
-      if (resource === "mp_compras" && !sameVersion(row.updatedAt, c.expectedVersion)) {
-        return void (results[i] = {
-          ok: false,
-          code: "CONFLICT",
-          message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar.",
-        });
-      }
+      // Compras e Ingresos MP se editan como planilla: gana el último guardado (cada celda toca solo su campo y queda auditada).
       const v = validateMpSheetValue(resource, c.field, c.value);
       if (!v.ok) return void (results[i] = { ok: false, code: "INVALID", message: v.message });
       // Sin pedir motivo: si no viene uno, queda el automático (usuario, fecha, valor anterior y nuevo en la auditoría).
