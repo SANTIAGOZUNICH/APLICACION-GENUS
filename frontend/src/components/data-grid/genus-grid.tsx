@@ -70,8 +70,8 @@ import { planEdgeFill } from "./fill-edge";
 import { jumpToEdge, movingCorner } from "./selection";
 import { planSheetAction } from "./sheet-action";
 import { useSheetGestures, type FillPlan, type SheetRange } from "./sheet-gestures";
-import { DRAFT_PREFIX, applyPastedToDrafts, hasAnyValue, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
-import { needsLocalCopy, syncLabel, type DraftRemote } from "./draft-sync";
+import { DRAFT_PREFIX, applyPastedToDrafts, isDraftRowId, mapPastedToDrafts, missingRequired, newDraft, parseClipboardMatrix, parseDrafts, serializeDrafts, topUpDrafts, type DraftRow } from "./draft-rows";
+import { needsLocalCopy, type DraftRemote } from "./draft-sync";
 import { useDraftRemote } from "./use-draft-remote";
 
 export interface GenusGridColumn<T> {
@@ -326,32 +326,6 @@ const RowCheckContext = createContext<GenusGridRowCheck | null>(null);
 function RowCheckGutterCell({ rowData, rowIndex }: { rowData: GenusGridRow; rowIndex: number }) {
   const rc = useContext(RowCheckContext);
   const id = rowData.__id;
-  const draft = rowData.__draft;
-  if (draft) return (
-    <span className="flex size-full items-center gap-1 pl-1 pr-0.5 text-xs text-[var(--os-text-muted)]">
-      {rc ? rowIndex + 1 : null}
-      <span
-        className="genus-draft-badge"
-        data-testid="draft-badge"
-        data-sync={draft.sync}
-        data-complete={draft.complete ? "1" : "0"}
-        title={
-          draft.confirming
-            ? "Otra sesión la está confirmando."
-            : draft.sync === "error"
-              ? "Sin guardar en el servidor todavía: se conserva en este navegador y se reintenta solo."
-              : draft.sync === "pending"
-                ? "Guardando en el servidor…"
-                : draft.sync === "synced"
-                  ? `Guardada en el servidor${draft.by ? ` (${draft.by})` : ""}. Impacta el stock sola, una única vez, cuando tenga los datos indispensables.`
-                  : "Guardada en este navegador. Impacta el stock sola cuando tenga los datos indispensables."
-        }
-      >
-        {draft.confirming ? "Confirm…" : draft.label}
-        <i className="genus-draft-dot" aria-hidden="true" />
-      </span>
-    </span>
-  );
   if (!rc || isDraftRowId(id)) return <span className="px-2 text-xs text-[var(--os-text-muted)]">{rowIndex + 1}</span>;
   return (
     <label className="flex size-full cursor-pointer items-center gap-1.5 px-2 text-xs text-[var(--os-text-muted)]" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
@@ -610,11 +584,9 @@ function DraftInfo({
   onRetry: (id: string) => void;
 }) {
   const used = drafts.filter((d) => Object.values(d.values).some((v) => v.trim() !== ""));
-  const incomplete = used.filter((d) => d.status === "editing" && missingRequired(d, requiredKeys).length > 0);
   const failed = used.filter((d) => d.status === "error");
   const syncFailed = remote ? used.filter((d) => d.syncError) : [];
   const completePending = used.filter((d) => d.status === "editing" && !d.confirming && missingRequired(d, requiredKeys).length === 0);
-  const missingTitles = [...new Set(incomplete.flatMap((d) => missingRequired(d, requiredKeys)))].map(titleOf);
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--os-text-muted)]" data-testid={`${testId}-drafts-info`}>
       <span>
@@ -633,11 +605,6 @@ function DraftInfo({
         <button type="button" className="min-h-8 rounded border border-[var(--os-border)] px-2 font-medium text-[var(--os-text)]" onClick={() => onConfirm(completePending.map((d) => d.id))} data-testid={`${testId}-drafts-confirm`}>
           Confirmar ingreso{completePending.length === 1 ? "" : `s (${completePending.length})`}
         </button>
-      ) : null}
-      {incomplete.length > 0 ? (
-        <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200" data-testid={`${testId}-drafts-incomplete`}>
-          {incomplete.length} fila{incomplete.length === 1 ? "" : "s"} nueva{incomplete.length === 1 ? "" : "s"} con datos pendientes (falta {missingTitles.join(", ")}): quedan guardadas y no mueven stock hasta completarlas.
-        </span>
       ) : null}
       {failed.map((d) => (
         <span key={d.id} className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-error`}>
@@ -924,7 +891,6 @@ export function GenusGrid<T>({
         draftRows
           ? drafts.map((d) => {
               const out: GenusGridRow = { __id: `${DRAFT_PREFIX}${d.id}`, __version: "", __prot: {}, __st: {}, __note: {}, __cls: {} };
-              const miss = hasAnyValue(d) ? missingRequired(d, draftRows.requiredKeys) : [];
               for (const col of columns) {
                 out[col.key] = draftRows.computed?.[col.key]?.(d.values) ?? d.values[col.key] ?? "";
                 out.__prot[col.key] = !canEdit
@@ -932,10 +898,8 @@ export function GenusGrid<T>({
                   : draftRows.createKeys.includes(col.key)
                     ? null
                     : draftRows.computed?.[col.key] ? "Calculada: se actualiza sola." : "Se completa solo al crear el registro.";
-                if (miss.includes(col.key)) out.__cls![col.key] = "genus-cell-missing"; // dato indispensable que falta (discreto)
                 if (d.status !== "editing") out.__st[col.key] = d.status === "saving" ? "saving" : "error";
               }
-              if (hasAnyValue(d)) out.__draft = { label: draftRows.draftLabel ?? "", sync: draftRows.remote ? syncLabel(d) : "local", confirming: Boolean(d.confirming), by: d.editor ?? "", complete: missingRequired(d, draftRows.requiredKeys).length === 0 };
               return out;
             })
           : []
