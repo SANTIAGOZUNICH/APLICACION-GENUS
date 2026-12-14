@@ -19,6 +19,7 @@ import {
   updateRemitoDraftApi,
 } from "@/lib/remitos/remitos-client";
 import { RemitoLifecycleRowActions } from "../components/remito-lifecycle-row-actions";
+import { RemitosConsolidadoPanel } from "../components/remitos-consolidado-panel";
 import { RemitosGenerarPanel } from "../components/remitos-generar-panel";
 import { formatLoteVtoCell, lineTotalCajas, lineTotalUnitsFromCajas } from "@/lib/remitos/line-qty";
 import {
@@ -146,6 +147,7 @@ export function RemitosView({ initialRemitoId }: { initialRemitoId?: string } = 
   const canManage = canAccessRemitos(sectorId);
   const [tab, setTab] = useState<RemitoTab>("borradores");
   const [generar, setGenerar] = useState(false);
+  const [generarModo, setGenerarModo] = useState<"cliente" | "entrega">("cliente");
   const [q, setQ] = useState("");
   const [items, setItems] = useState<RemitoRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -511,6 +513,22 @@ export function RemitosView({ initialRemitoId }: { initialRemitoId?: string } = 
         ) : null}
 
         {generar ? (
+          <div className="flex gap-2 text-sm" role="tablist" aria-label="Modo de generación">
+            {([ ["cliente", "Por cliente"], ["entrega", "Por entrega"] ] as const).map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={generarModo === id} data-testid={`remitos-modo-${id}`} className={`rounded border px-3 py-1 ${generarModo === id ? "border-[var(--os-teal,#0d9488)] bg-[var(--os-bg-muted)] font-medium" : "border-[var(--os-border)]"}`} onClick={() => setGenerarModo(id)}>{label}</button>
+            ))}
+          </div>
+        ) : null}
+        {generar && generarModo === "cliente" ? (
+          <RemitosConsolidadoPanel
+            session={session}
+            canManage={canManage}
+            onCreated={() => {
+              void reload();
+            }}
+          />
+        ) : null}
+        {generar && generarModo === "entrega" ? (
           <RemitosGenerarPanel
             session={session}
             canManage={canManage}

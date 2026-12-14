@@ -276,6 +276,17 @@ export async function createRemitosFromDeliveriesApi(session: OrdersClientSessio
   return { remitos: body.remitos ?? [], skipped: body.skipped ?? [] };
 }
 
+/** Remito CONSOLIDADO de un cliente: un único borrador con todas las entregas elegidas (cantidades editables). */
+export async function createConsolidatedRemitoApi(
+  session: OrdersClientSession,
+  input: { client: string; items: Array<{ deliveryLineId: string; quantity: number }>; remitoDate?: string; observations?: string; requestId: string }
+): Promise<{ remito: RemitoRecord; replayed: boolean; sameDayRemitos: Array<{ id: string; number: string | null; status: string }> }> {
+  const res = await fetch("/api/v1/remitos/deliveries", { method: "POST", credentials: "include", headers: { ...headers(session), "content-type": "application/json" }, body: JSON.stringify({ action: "consolidated", ...input }) });
+  const body = (await res.json().catch(() => ({}))) as { remito?: RemitoRecord; replayed?: boolean; sameDayRemitos?: Array<{ id: string; number: string | null; status: string }>; error?: string };
+  if (!res.ok || !body.remito) throw new Error(body.error ?? "No se pudo crear el remito consolidado");
+  return { remito: body.remito, replayed: Boolean(body.replayed), sameDayRemitos: body.sameDayRemitos ?? [] };
+}
+
 export type MarkedDeliveryView = {
   deliveryLineId: string;
   mark: "EXCLUIDA" | "REMITO_EXTERNO";
