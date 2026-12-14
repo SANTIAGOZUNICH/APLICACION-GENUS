@@ -19,7 +19,7 @@ type Row = Record<string, unknown>;
 export async function GET(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
-    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     const res = await getDb().execute(sql`
       select l.id::text as id, l.work_item_id::text as work_item_id, l.quantity::float8 as quantity, l.kind, l.actual_delivered_at::text as at,
              w.client, w.product, w.packaging_lote as lote

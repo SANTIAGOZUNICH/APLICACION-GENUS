@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 import { ExcelOrList, excelCol } from "../components/operational-ui";
 import type { GenusGridCellChange, GenusGridCommitResult } from "@/components/data-grid/genus-grid";
 import {
@@ -67,7 +68,7 @@ export function DepositoGranelesView() {
   const { sectorId, email } = usePreviewSession();
   const { showToast } = usePreviewContext();
   const session = useMemo(() => ({ email, sector: sectorId }), [email, sectorId]);
-  const canEdit = sectorId === "DEPOSITO";
+  const canEdit = hasDepositoRights(sectorId);
 
   const [items, setItems] = useState<GranelRemainderRecord[]>([]);
   const [loading, setLoading] = useState(true);

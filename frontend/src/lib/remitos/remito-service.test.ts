@@ -90,7 +90,7 @@ describe("RemitoService memoria", () => {
   it("only PRODUCCION access", async () => {
     expect(canAccessRemitos("PRODUCCION")).toBe(true);
     expect(canAccessRemitos("CALIDAD")).toBe(false);
-    expect(canAccessRemitos("MATERIA_PRIMA")).toBe(false);
+    expect(canAccessRemitos("MATERIA_PRIMA")).toBe(true); // Depósito General
     await expect(getRemitoService().list(calidad)).rejects.toThrow(/PRODUCCIÓN|PRODUCCION/i);
   });
 

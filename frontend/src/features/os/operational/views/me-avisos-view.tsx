@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TwinShell } from "@/features/os/shell/twin-shell";
@@ -34,7 +35,7 @@ const ME_AVISOS_SORT_KEYS = ME_AVISOS_SORT_OPTIONS.map((o) => o.key);
 export function MeAvisosView() {
   const { sectorId } = usePreviewSession();
   const canWrite = canWriteInventory(sectorId, "me_avisos");
-  const isDeposito = sectorId === "DEPOSITO";
+  const isDeposito = hasDepositoRights(sectorId);
   const [alerts, setAlerts] = useState<MeAlert[]>([]);
   const [materials, setMaterials] = useState<MeMaterial[]>([]);
   const [banner, setBanner] = useState<string | null>(null);

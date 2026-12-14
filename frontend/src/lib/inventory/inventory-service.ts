@@ -63,6 +63,7 @@ import {
   type InventoryCellResource,
   type InventoryCellResult,
 } from "./cell-edit";
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 
 
 const DRAFT_NO_STOCK_MSG =
@@ -1357,8 +1358,8 @@ export class InventoryService {
     }
   ) {
     this.guard(actor, "me_avisos", true);
-    if (actor.sector !== "DEPOSITO") {
-      throw new InventoryForbiddenError("Solo DEPOSITO puede crear avisos manuales.");
+    if (!hasDepositoRights(actor.sector)) {
+      throw new InventoryForbiddenError("Solo Depósito o Depósito General pueden crear avisos manuales.");
     }
     const mat = this.repo.getMeMaterial(input.materialId);
     if (!mat) throw new InventoryNotFoundError("Material ME no encontrado.");

@@ -59,6 +59,8 @@ export function resolveRequestedPlanSectors(
   const allowed = getAllowedPlanSectors(actorSector);
   if (allowed.length === 0) return null;
 
+  // Depósito General (cuenta MP): pedir «Todos» explícitamente trae Elaboración + Envasado (lo de Depósito); sin parámetro rige el histórico de MP.
+  if (actorSector === "MATERIA_PRIMA" && (planSector === "ALL" || planSector === "TODOS")) return [...allowed];
   if (!planSector || planSector === "ALL" || planSector === "TODOS") {
     return [...(LEGACY_DEFAULT[actorSector] ?? allowed)];
   }

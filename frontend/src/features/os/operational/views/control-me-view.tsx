@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { TwinShell } from "@/features/os/shell/twin-shell";
 import { usePreviewSession } from "@/features/os/session/preview-context";
@@ -32,7 +33,7 @@ type MaterialHit = { codigo: string; descripcion: string; cliente: string; role:
  */
 export function ControlMeView() {
   const { email, sectorId } = usePreviewSession();
-  const canManage = String(sectorId).toUpperCase() === "DEPOSITO";
+  const canManage = hasDepositoRights(sectorId);
   const headers = useMemo(() => actorHeaders(email, sectorId), [email, sectorId]);
   const [initialFocus] = useState<MeControlFocus | null>(() => (typeof window === "undefined" ? null : takeFocus()));
   const [week, setWeek] = useState(initialFocus?.week ?? todayIso());

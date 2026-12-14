@@ -44,6 +44,7 @@ const deposito = {
   sector: "DEPOSITO" as SectorId,
 };
 const mp = { email: "mp@laboratoriogenus.com.ar", sector: "MATERIA_PRIMA" as SectorId };
+const calidad = { email: "calidad@laboratoriogenus.com.ar", sector: "CALIDAD" as SectorId };
 const produccion = {
   email: "produccion@laboratoriogenus.com.ar",
   sector: "PRODUCCION" as SectorId,
@@ -369,7 +370,7 @@ describe("InventoryService ME/MP", () => {
       bultos: 1,
       cantidad: 10,
     });
-    expect(() => svc.adjustMeStock(mp, ing.materialId!, 5, "no")).toThrow(InventoryForbiddenError);
+    expect(() => svc.adjustMeStock(calidad, ing.materialId!, 5, "no")).toThrow(InventoryForbiddenError);
     expect(() => svc.adjustMeStock(produccion, ing.materialId!, 5, "conteo")).toThrow(InventoryForbiddenError);
     svc.adjustMeStock(deposito, ing.materialId!, 5, "conteo");
     expect(svc.listMeMaterials(deposito)[0]?.stockActual).toBe(5);
@@ -848,7 +849,7 @@ describe("Permisos sectoriales inventario", () => {
     ["DEPOSITO", "me_ingresos", true],
     ["DEPOSITO", "mp_stock", false],
     ["MATERIA_PRIMA", "mp_compras", true],
-    ["MATERIA_PRIMA", "me_ingresos", false],
+    ["MATERIA_PRIMA", "me_ingresos", true],
     ["CALIDAD", "me_ingresos", false],
     ["CALIDAD", "mp_stock", false],
     ["ELABORACION", "me_avisos", false],
@@ -929,7 +930,7 @@ describe("Depósito ME — eliminación múltiple (bulkDeleteMe)", () => {
   it("permisos: otros sectores no pueden y no se borra nada", () => {
     const a = ingreso("BD-P-1", 5);
     expect(() => svc.bulkDeleteMe(produccion, "me_ingresos", { all: true })).toThrow(InventoryForbiddenError);
-    expect(() => svc.bulkDeleteMe(mp, "me_stock", { all: true })).toThrow(InventoryForbiddenError);
+    expect(() => svc.bulkDeleteMe(calidad, "me_stock", { all: true })).toThrow(InventoryForbiddenError);
     expect(svc.listMeIngresos(deposito).map((r) => r.id)).toEqual([a.id]);
   });
 });

@@ -144,7 +144,7 @@ describe("permisos por sector", () => {
     expect(canWriteReceipts("MATERIA_PRIMA", "MP")).toBe(true);
     expect(canWriteReceipts("DEPOSITO", "MP")).toBe(false);
     expect(canWriteReceipts("DEPOSITO", "ME")).toBe(true);
-    expect(canWriteReceipts("MATERIA_PRIMA", "ME")).toBe(false);
+    expect(canWriteReceipts("MATERIA_PRIMA", "ME")).toBe(true); // Depósito General hereda permisos de Depósito
     expect(canWriteReceipts("PRODUCCION", "MP")).toBe(true);
     expect(canWriteReceipts("PRODUCCION", "ME")).toBe(false);
     expect(canWriteReceipts("DIRECCION", "MP")).toBe(true);

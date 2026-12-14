@@ -31,3 +31,4 @@ portal-visibilidad-fecha
 deposito-integridad
 oe-lote-opcional
 oe-consumo-mp
+deposito-general
