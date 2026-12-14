@@ -917,7 +917,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
     r.status === "ANULADO"
       ? "Anulado"
       : r.status !== "CONFIRMADO"
-        ? "Datos pendientes (aún no mueve stock)"
+        ? ""
         : isOriginal
           ? "Ingreso · nuevo lote"
           : r.stockLotId
@@ -985,7 +985,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
       // Tipo de movimiento (solo lectura, deducido): un ingreso NO es un ajuste de saldo.
       key: "tipoMovimiento",
       header: "Tipo",
-      headerTitle: "Qué hace este renglón: nuevo lote, ingreso adicional a un lote existente, con datos pendientes (aún no mueve stock) o anulado. Los ajustes de saldo se hacen en Stock.",
+      headerTitle: "Qué hace este renglón: nuevo lote, ingreso adicional a un lote existente o anulado. Los ajustes de saldo se hacen en Stock.",
       excelOnly: true,
       text: (r: MpIngresoRow) => ingresoTipo(r, originalByLot.get(r.stockLotId ?? "")?.id === r.id),
       render: (r: MpIngresoRow) => ingresoTipo(r, originalByLot.get(r.stockLotId ?? "")?.id === r.id),
@@ -1459,18 +1459,6 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
 
       {tab === "Ingresos MP" && (
         <>
-          {pageRows.some(
-            (r) =>
-              (r as MpIngresoRow).status === "BORRADOR" &&
-              !(r as MpIngresoRow).stockImpacted &&
-              !(((r as MpIngresoRow).total ?? 0) > 0 || ((r as MpIngresoRow).cantidad ?? 0) > 0)
-          ) ? (
-            <div className="mb-3 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-              Hay ingresos guardados con datos pendientes (falta Cantidad/Total): suman al stock
-              solos, una única vez, apenas se completan. Los ingresos sin código de proveedor usan identidad
-              interna y aparecen en Stock con advertencia.
-            </div>
-          ) : null}
           <OperationalTable
             tableId="mp-ingresos"
             continuous
