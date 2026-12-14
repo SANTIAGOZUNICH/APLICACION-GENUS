@@ -31,16 +31,23 @@ const menuOf = async (user, shot) => {
 const mp = await menuOf(E2E_USERS.materiaPrima, "mp");
 check("MP se muestra como «Depósito General»", /Depósito General/.test(mp));
 for (const h of ["Materias Primas", "Materiales de Envase", "Gestión de Depósito"]) check(`sección «${h}»`, new RegExp(h, "i").test(mp));
-for (const i of ["Ingresos MP", "Compras MP", "Ingresos ME", "Salidas ME", "Depósito Graneles", "Ubicaciones", "Remitos"]) check(`menú incluye «${i}»`, mp.includes(i));
+for (const i of ["Ingresos MP", "Compras MP", "Inventario ME", "Ingresos ME", "Ubicaciones", "Pedidos", "Remitos"]) check(`menú incluye «${i}»`, mp.includes(i));
 
 const dep = await menuOf(E2E_USERS.deposito, "deposito");
 check("Depósito original conserva su menú", dep.includes("Ingresos ME") && dep.includes("Depósito Graneles"));
 check("Depósito original NO tiene Remitos ni secciones MP", !dep.includes("Remitos") && !/Ingresos MP/.test(dep));
 
+for (const i of ["Expedición", "Entregas Producción", "ME de Envasado", "Control de ME", "Plan semanal"]) check(`menú NO incluye «${i}»`, !mp.includes(i));
+check("Depósito original conserva Expedición/Entregas Producción/Control de ME", ["Expedición", "Entregas Producción", "Control de ME"].every((i) => dep.includes(i)));
+
 // API: Depósito General accede a Remitos; Depósito original no.
+const apiGet = async (u, path) => { const c = await pwRequest.newContext({ baseURL: BASE }); const l = await c.post("/api/v1/auth/login", { data: { email: u.email, password: E2E_PASSWORD } }); if (l.status() !== 200) throw new Error("login"); return (await c.get(path)).status(); };
 const api = async (u) => { const c = await pwRequest.newContext({ baseURL: BASE }); const l = await c.post("/api/v1/auth/login", { data: { email: u.email, password: E2E_PASSWORD } }); if (l.status() !== 200) throw new Error("login " + u.email); return (await c.get("/api/v1/remitos")).status(); };
 check("API /remitos: Depósito General 200", (await api(E2E_USERS.materiaPrima)) === 200);
 check("API /remitos: Depósito original 403", (await api(E2E_USERS.deposito)) === 403);
+
+check("API /despachos: Depósito General 403", (await apiGet(E2E_USERS.materiaPrima, "/api/v1/deposito-despachos")) === 403);
+check("API /despachos: Depósito original 200", (await apiGet(E2E_USERS.deposito, "/api/v1/deposito-despachos")) === 200);
 
 await browser.close();
 const failed = results.filter((x) => !x).length;

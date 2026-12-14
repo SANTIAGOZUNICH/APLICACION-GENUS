@@ -47,7 +47,7 @@ const VIEW_SCOPE: Record<string, readonly PlanSector[]> = {
   ENVASADO_PREMIUM: ["ENVASADO_PREMIUM"],
   CODIFICADO: ["ENVASADO_MASIVO", "ENVASADO_PREMIUM"],
   DEPOSITO: ["ENVASADO_MASIVO", "ENVASADO_PREMIUM"],
-  MATERIA_PRIMA: ["ELABORACION", "ENVASADO_MASIVO", "ENVASADO_PREMIUM"], // Depósito General: Elaboración (MP) + Envasado (Depósito)
+  MATERIA_PRIMA: ["ELABORACION"],
 };
 export function viewablePlanSectors(viewer: string | null | undefined): PlanSector[] {
   return [...(VIEW_SCOPE[viewer ?? ""] ?? [])];

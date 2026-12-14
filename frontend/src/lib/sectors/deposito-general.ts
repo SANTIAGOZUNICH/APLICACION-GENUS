@@ -20,10 +20,15 @@ export function isDepositoGeneral(sector: string | null | undefined): boolean {
 
 /** Secciones del menú de Depósito General (ids de sidebar). Los ids no listados caen en "General" arriba. */
 export const DEPOSITO_GENERAL_MENU_GROUPS: ReadonlyArray<{ title: string; items: readonly string[] }> = [
-  { title: "Materias Primas", items: ["stock", "mp_ingresos", "control_mp", "mp_compras", "ordenes_elaboracion", "historial", "plan_semanal"] },
-  { title: "Materiales de Envase", items: ["ingresos_me", "salidas_me", "inventario_me", "control_me", "me_envasado"] },
+  { title: "Materias Primas", items: ["stock", "mp_ingresos", "control_mp", "mp_compras", "ordenes_elaboracion", "historial"] },
+  { title: "Materiales de Envase", items: ["ingresos_me", "salidas_me", "inventario_me"] },
   {
     title: "Gestión de Depósito",
-    items: ["deposito_graneles", "entregas_produccion", "pedidos_deposito", "entregas", "semanas_produccion", "expedicion", "ingreso_cajas_genus", "ubicaciones", "remitos"],
+    items: ["deposito_graneles", "pedidos_deposito", "entregas", "ingreso_cajas_genus", "ubicaciones", "remitos"],
   },
 ];
+
+/** Módulos de Depósito/Plan retirados de Depósito General (menú + ruta). Los datos y la cuenta Depósito no cambian. */
+export const DEPOSITO_GENERAL_BLOCKED_NAV: readonly string[] = ["plan-semanal", "semanas-produccion", "expedicion", "entregas-produccion", "me-envasado", "control-me"];
+export const isNavBlockedForSector = (sector: string | null | undefined, nav: string): boolean =>
+  isDepositoGeneral(sector) && DEPOSITO_GENERAL_BLOCKED_NAV.includes(nav);

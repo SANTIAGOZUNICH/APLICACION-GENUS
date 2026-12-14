@@ -40,7 +40,6 @@ import {
 } from "./compute";
 import { classifyRole, isSectorEnvasado, keyOf, ME_ROLES, type MeRole } from "./families";
 import { buildAccessoryPrompt, deterministicSuggestions, parseAccessoryAnswer, type AccessoryGap, type CatalogMaterial, type CompatRow } from "./suggest";
-import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 
 export type MeControlActor = { email: string; sector: string; roleId?: string | null; isSuperadmin?: boolean };
 type Db = ReturnType<typeof getDb>;
@@ -50,9 +49,9 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const isSuper = (a: MeControlActor) => Boolean(a.isSuperadmin);
 const sectorOf = (a: MeControlActor) => String(a.sector ?? "").toUpperCase();
 /** Ver el control y las alertas: Depósito, Producción, Dirección (y superusuario). Solo lectura salvo Depósito. */
-export const canViewMeControl = (a: MeControlActor) => isSuper(a) || ["DEPOSITO", "MATERIA_PRIMA", "PRODUCCION", "DIRECCION"].includes(sectorOf(a));
+export const canViewMeControl = (a: MeControlActor) => isSuper(a) || ["DEPOSITO", "PRODUCCION", "DIRECCION"].includes(sectorOf(a));
 /** Confirmar/corregir asociaciones de ME y cerrar alertas: Depósito (y superadmin explícito). Producción y Dirección NO, aunque tengan rol supervisor. */
-export const canManageMeControl = (a: MeControlActor) => isSuper(a) || hasDepositoRights(sectorOf(a));
+export const canManageMeControl = (a: MeControlActor) => isSuper(a) || sectorOf(a) === "DEPOSITO";
 
 function assertView(a: MeControlActor) {
   if (!canViewMeControl(a)) throw new OrdersForbiddenError("Tu sector no puede consultar el Control de ME.");
