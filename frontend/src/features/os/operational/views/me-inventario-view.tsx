@@ -1,5 +1,6 @@
 "use client";
 
+import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { TwinShell } from "@/features/os/shell/twin-shell";
@@ -199,11 +200,7 @@ export function MeInventarioView() {
 
   return (
     <TwinShell title="Inventario ME">
-      {banner && (
-        <div className="mb-4 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-          {banner}
-        </div>
-      )}
+      {banner && <CompactAlertBar items={[{ id: "banner", summary: banner, critical: true }]} testId="view-alert-bar" />}
       <p className="mb-3 text-xs text-[var(--os-text-muted)]">
         Stock actual = Ingresos ME − consumos de OA entregadas − salidas manuales que descuentan (devolución, descarte,
         traslado, muestra) + ajustes, agrupado por CÓDIGO. El stock no se escribe a mano: abrí «Stock» para ver los

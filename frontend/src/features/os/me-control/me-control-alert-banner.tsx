@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePreviewContext, usePreviewSession } from "@/features/os/session/preview-context";
 import type { AlertDto } from "@/lib/me-control/service";
+import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { actorHeaders, fmtDate, fmtNum, meApi, setFocus } from "./me-control-client";
 
 const REFRESH_MS = 15_000;
@@ -66,26 +67,25 @@ export function MeControlAlertBanner() {
   };
 
   const MAX = 3;
-  const shown = expanded ? alerts : alerts.slice(0, MAX);
 
   return (
-    <section aria-label="Alertas de materiales de empaque" className="mb-4 space-y-3" data-testid="me-alert-banner">
+    <CompactAlertBar items={alerts.map((a) => ({ id: a.id, summary: `${a.product} · ${a.client}` }))} label="alerta de empaque" testId="me-alert-banner" className="mb-3">
       {error ? <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">{error}</p> : null}
-      {shown.map((a) => {
+      {(expanded ? alerts : alerts.slice(0, MAX)).map((a) => {
         const confirmed = a.shortages.filter((s) => s.confirmation === "CONFIRMADO");
         const suggested = a.shortages.filter((s) => s.confirmation === "SUGERIDO");
         const units = a.totalQty;
         return (
-          <article key={a.id} role="alert" className="rounded-lg border-2 border-rose-500 bg-rose-50 p-4 text-rose-950 shadow-sm dark:bg-rose-950/40 dark:text-rose-50" data-testid="me-alert" data-alert-key={a.alertKey}>
-            <h3 className="text-base font-bold tracking-wide">⚠ {confirmed.length || suggested.length ? "FALTAN MATERIALES DE EMPAQUE" : "REVISAR MATERIALES DE EMPAQUE"}</h3>
-            <dl className="mt-2 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+          <article key={a.id} role="alert" className="rounded border border-rose-300 bg-rose-50/60 p-2 text-xs text-rose-950 dark:bg-rose-950/30 dark:text-rose-50" data-testid="me-alert" data-alert-key={a.alertKey}>
+            <h3 className="text-xs font-bold tracking-wide">⚠ {confirmed.length || suggested.length ? "FALTAN MATERIALES DE EMPAQUE" : "REVISAR MATERIALES DE EMPAQUE"}</h3>
+            <dl className="mt-1 grid gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
               <div><dt className="inline font-semibold">Cliente: </dt><dd className="inline">{a.client}</dd></div>
               <div><dt className="inline font-semibold">Producto: </dt><dd className="inline">{a.product}</dd></div>
               <div><dt className="inline font-semibold">Trabajo: </dt><dd className="inline">{units == null ? "cantidad sin definir" : `${fmtNum(units)} unidades`}{a.jobs.length > 1 ? ` (${a.jobs.length} trabajos)` : ""}</dd></div>
               <div><dt className="inline font-semibold">Semana: </dt><dd className="inline">{fmtDate(a.weekStart)}</dd></div>
             </dl>
             {confirmed.length > 0 ? (
-              <div className="mt-3 text-sm" data-testid="me-alert-confirmed">
+              <div className="mt-1 text-xs" data-testid="me-alert-confirmed">
                 <p className="font-bold">FALTAN:</p>
                 <ul className="ml-5 list-disc">
                   {confirmed.map((s) => <li key={s.codigo}><strong>{fmtNum(s.faltante)}</strong> × {s.label} <span className="opacity-75">(necesario {fmtNum(s.needed)} · stock {fmtNum(s.stock)})</span></li>)}
@@ -93,7 +93,7 @@ export function MeControlAlertBanner() {
               </div>
             ) : null}
             {suggested.length > 0 ? (
-              <div className="mt-2 text-sm" data-testid="me-alert-suggested">
+              <div className="mt-1 text-xs" data-testid="me-alert-suggested">
                 <p className="font-semibold">Necesidades sugeridas por IA (sin confirmar):</p>
                 <ul className="ml-5 list-disc">
                   {suggested.map((s) => <li key={s.codigo}>{fmtNum(s.faltante)} × {s.label}</li>)}
@@ -101,17 +101,17 @@ export function MeControlAlertBanner() {
               </div>
             ) : null}
             {a.unidentified.length > 0 ? (
-              <div className="mt-2 text-sm" data-testid="me-alert-unidentified">
+              <div className="mt-1 text-xs" data-testid="me-alert-unidentified">
                 <p className="font-semibold">REVISAR — material sin identificar:</p>
                 <ul className="ml-5 list-disc">
                   {a.unidentified.map((u) => <li key={u.role}>{a.product} {a.client}: {u.reason || `${u.label}.`}{u.estimated != null ? ` Necesidad estimada: ${fmtNum(u.estimated)} (falta identificar el material exacto).` : ""}</li>)}
                 </ul>
               </div>
             ) : null}
-            {a.sinAsociacion ? <p className="mt-2 text-sm font-semibold">REVISAR: {a.product} {a.client} — no tiene materiales de empaque asociados.</p> : null}
+            {a.sinAsociacion ? <p className="mt-1 text-xs font-semibold">REVISAR: {a.product} {a.client} — no tiene materiales de empaque asociados.</p> : null}
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" className="rounded bg-rose-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-rose-800" onClick={() => detail(a)} data-testid="me-alert-detail">Ver detalle</button>
-              <button type="button" className="rounded border border-rose-700 px-3 py-1.5 text-sm font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-60 dark:text-rose-50 dark:hover:bg-rose-900/40" disabled={busy === a.id} onClick={() => void close(a)} data-testid="me-alert-close">Cerrar notificación</button>
+              <button type="button" className="rounded bg-rose-700 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-800" onClick={() => detail(a)} data-testid="me-alert-detail">Ver detalle</button>
+              <button type="button" className="rounded border border-rose-700 px-2 py-1 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-60 dark:text-rose-50 dark:hover:bg-rose-900/40" disabled={busy === a.id} onClick={() => void close(a)} data-testid="me-alert-close">Cerrar notificación</button>
               {a.reopenCount > 0 ? <span className="self-center text-xs opacity-75">Reabierta por un cambio en el faltante</span> : null}
             </div>
           </article>
@@ -122,6 +122,6 @@ export function MeControlAlertBanner() {
           {expanded ? "Mostrar menos" : `Ver ${alerts.length - MAX} alerta${alerts.length - MAX === 1 ? "" : "s"} más`}
         </button>
       ) : null}
-    </section>
+    </CompactAlertBar>
   );
 }

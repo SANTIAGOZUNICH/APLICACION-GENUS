@@ -339,12 +339,12 @@ function RowCheckGutterCell({ rowData, rowIndex }: { rowData: GenusGridRow; rowI
           draft.confirming
             ? "Otra sesión la está confirmando."
             : draft.sync === "error"
-              ? "Borrador SIN guardar en el servidor todavía: se conserva en este navegador y se reintenta solo."
+              ? "Sin guardar en el servidor todavía: se conserva en este navegador y se reintenta solo."
               : draft.sync === "pending"
-                ? "Guardando el borrador en el servidor…"
+                ? "Guardando en el servidor…"
                 : draft.sync === "synced"
-                  ? `Borrador guardado en el servidor${draft.by ? ` (${draft.by})` : ""}. NO es un ingreso: no suma stock hasta completar los datos obligatorios.`
-                  : "Borrador en este navegador. NO es un ingreso: no suma stock hasta completar los datos obligatorios."
+                  ? `Guardada en el servidor${draft.by ? ` (${draft.by})` : ""}. Impacta el stock sola, una única vez, cuando tenga los datos indispensables.`
+                  : "Guardada en este navegador. Impacta el stock sola cuando tenga los datos indispensables."
         }
       >
         {draft.confirming ? "Confirm…" : draft.label}
@@ -621,12 +621,12 @@ function DraftInfo({
         {requiredKeys.length === 0
           ? "Filas en blanco al final: escribí o pegá directo; cada fila se guarda sola (se puede completar después)."
           : remote
-            ? `Filas en blanco al final: se guardan solas como «Borrador» en el servidor (no suman stock). Se confirman solas cuando tienen ${requiredKeys.map(titleOf).join(", ")}.`
+            ? `Filas en blanco al final: se guardan solas en el servidor y se pueden completar después. Impactan el stock solas, una única vez, cuando tienen ${requiredKeys.map(titleOf).join(", ")}.`
             : `Filas en blanco al final: escribí directo y la fila se crea sola cuando tiene ${requiredKeys.map(titleOf).join(", ")}.`}
       </span>
       {syncFailed.length > 0 ? (
         <span className="rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-syncerror`}>
-          {syncFailed.length} borrador{syncFailed.length === 1 ? "" : "es"} sin guardar en el servidor ({syncFailed[0]!.syncError}): se conserva{syncFailed.length === 1 ? "" : "n"} en este navegador y se reintenta solo.
+          {syncFailed.length} fila{syncFailed.length === 1 ? "" : "s"} sin guardar en el servidor ({syncFailed[0]!.syncError}): se conserva{syncFailed.length === 1 ? "" : "n"} en este navegador y se reintenta solo.
         </span>
       ) : null}
       {remote && completePending.length > 0 && onConfirm ? (
@@ -636,7 +636,7 @@ function DraftInfo({
       ) : null}
       {incomplete.length > 0 ? (
         <span className="rounded bg-amber-500/20 px-2 py-0.5 text-amber-200" data-testid={`${testId}-drafts-incomplete`}>
-          {incomplete.length} fila{incomplete.length === 1 ? "" : "s"} nueva{incomplete.length === 1 ? "" : "s"} sin completar (falta {missingTitles.join(", ")}): no se guarda{incomplete.length === 1 ? "" : "n"} hasta completar{incomplete.length === 1 ? "la" : "las"}.
+          {incomplete.length} fila{incomplete.length === 1 ? "" : "s"} nueva{incomplete.length === 1 ? "" : "s"} con datos pendientes (falta {missingTitles.join(", ")}): quedan guardadas y no mueven stock hasta completarlas.
         </span>
       ) : null}
       {failed.map((d) => (
@@ -923,7 +923,8 @@ export function GenusGrid<T>({
       }).concat(
         draftRows
           ? drafts.map((d) => {
-              const out: GenusGridRow = { __id: `${DRAFT_PREFIX}${d.id}`, __version: "", __prot: {}, __st: {}, __note: {} };
+              const out: GenusGridRow = { __id: `${DRAFT_PREFIX}${d.id}`, __version: "", __prot: {}, __st: {}, __note: {}, __cls: {} };
+              const miss = hasAnyValue(d) ? missingRequired(d, draftRows.requiredKeys) : [];
               for (const col of columns) {
                 out[col.key] = draftRows.computed?.[col.key]?.(d.values) ?? d.values[col.key] ?? "";
                 out.__prot[col.key] = !canEdit
@@ -931,9 +932,10 @@ export function GenusGrid<T>({
                   : draftRows.createKeys.includes(col.key)
                     ? null
                     : draftRows.computed?.[col.key] ? "Calculada: se actualiza sola." : "Se completa solo al crear el registro.";
+                if (miss.includes(col.key)) out.__cls![col.key] = "genus-cell-missing"; // dato indispensable que falta (discreto)
                 if (d.status !== "editing") out.__st[col.key] = d.status === "saving" ? "saving" : "error";
               }
-              if (hasAnyValue(d)) out.__draft = { label: draftRows.draftLabel ?? "Borrador", sync: draftRows.remote ? syncLabel(d) : "local", confirming: Boolean(d.confirming), by: d.editor ?? "", complete: missingRequired(d, draftRows.requiredKeys).length === 0 };
+              if (hasAnyValue(d)) out.__draft = { label: draftRows.draftLabel ?? "", sync: draftRows.remote ? syncLabel(d) : "local", confirming: Boolean(d.confirming), by: d.editor ?? "", complete: missingRequired(d, draftRows.requiredKeys).length === 0 };
               return out;
             })
           : []

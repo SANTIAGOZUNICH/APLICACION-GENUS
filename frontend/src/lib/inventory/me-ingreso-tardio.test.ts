@@ -73,6 +73,8 @@ let svc: InventoryService;
 beforeEach(() => {
   repo = new MemoryInventoryRepo();
   svc = new InventoryService(repo);
+  // El material ME ya existe en Inventario ME (el consumo OA nunca crea materiales); su ingreso físico se carga después.
+  svc.createMeMaterial(deposito, { codigo: CODIGO, descripcion: "FRASCO X" });
 });
 
 function consumir(usados: string, id = "oa-1", number = "OA-2026-000001") {

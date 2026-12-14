@@ -1,5 +1,6 @@
 "use client";
 
+import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ClipboardPaste, History, Pencil, Plus, Trash2 } from "lucide-react";
@@ -340,12 +341,7 @@ export function MeSalidasView() {
 
   return (
     <TwinShell title="SALIDAS ME">
-      {banner && (
-        <div className="mb-4 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-          {banner}
-          {!persistence && " · Sin persistencia simulada."}
-        </div>
-      )}
+      {banner && <CompactAlertBar items={[{ id: "banner", summary: banner + (persistence ? "" : " · Sin persistencia simulada."), critical: true }]} testId="view-alert-bar" />}
       <p className="mb-3 text-xs text-[var(--os-text-muted)]">
         Incluye salidas manuales y salidas automáticas generadas al entregar una OA. Las salidas OA
         no se editan desde aquí; podés eliminarlas para revertir el descuento de stock.
