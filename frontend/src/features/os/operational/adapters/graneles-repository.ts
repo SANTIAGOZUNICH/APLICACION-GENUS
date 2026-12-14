@@ -2,6 +2,7 @@
  * Depósito Graneles — sobrantes de granel (localStorage).
  * Persistencia Neon diferida vía migración 0014 (no aplicar sin autorización).
  */
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 import type { SectorId } from "@/types/operational/sector";
 import { normalizeOptionalReason } from "@/lib/lifecycle";
 
@@ -114,7 +115,7 @@ export function listGranelAudit(granelId: string): GranelAuditEntry[] {
 }
 
 function canMutateGraneles(sector: SectorId): boolean {
-  return sector === "DEPOSITO";
+  return hasDepositoRights(sector);
 }
 
 /** Upsert idempotente por workItemId (envasado → sobrante). */

@@ -105,6 +105,7 @@ export function TwinShell({
         <OsSidebar
           sectorLabel={home.definition.title}
           sectorEmail={email}
+          sectorId={home.definition.id}
           activeNav={effectiveActiveNav}
           sidebarItems={home.sidebarItems}
           labelOverrides={home.sidebarLabelOverrides}
@@ -125,6 +126,7 @@ export function TwinShell({
             <OsSidebar
               sectorLabel={home.definition.title}
               sectorEmail={email}
+          sectorId={home.definition.id}
               activeNav={effectiveActiveNav}
               sidebarItems={home.sidebarItems}
               labelOverrides={home.sidebarLabelOverrides}

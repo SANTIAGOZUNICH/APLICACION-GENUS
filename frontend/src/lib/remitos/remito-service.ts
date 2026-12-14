@@ -96,13 +96,13 @@ function mem(): Mem {
 
 function assertRead(actor: RemitoActor) {
   if (!canReadRemitos(actor.sector)) {
-    throw new OrdersForbiddenError("Solo PRODUCCIÓN o ADMINISTRACIÓN pueden consultar Remitos.");
+    throw new OrdersForbiddenError("Solo PRODUCCIÓN, DEPÓSITO GENERAL o ADMINISTRACIÓN pueden consultar Remitos.");
   }
 }
 
 function assertAccess(actor: RemitoActor) {
   if (!canAccessRemitos(actor.sector)) {
-    throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+    throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
   }
 }
 

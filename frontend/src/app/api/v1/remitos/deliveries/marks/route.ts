@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
-    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN o ADMINISTRACIÓN pueden consultar Remitos.");
+    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN, DEPÓSITO GENERAL o ADMINISTRACIÓN pueden consultar Remitos.");
     if (!isDatabaseConfigured()) return NextResponse.json({ marked: [] });
     return NextResponse.json({ marked: await listMarkedDeliveries() });
   } catch (err) {

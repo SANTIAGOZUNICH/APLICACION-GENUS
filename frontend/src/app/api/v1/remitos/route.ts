@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canReadRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const url = new URL(request.url);
     const filters: RemitoListFilters = {
@@ -63,7 +63,7 @@ export async function POST(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canAccessRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const body = (await request.json()) as {
       action?: string;

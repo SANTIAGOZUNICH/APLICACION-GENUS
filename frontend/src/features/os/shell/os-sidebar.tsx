@@ -1,5 +1,7 @@
 "use client";
 
+import { DEPOSITO_GENERAL_MENU_GROUPS, DEPOSITO_GENERAL_SECTOR_ID } from "@/lib/sectors/deposito-general";
+
 import {
   Beaker,
   Boxes,
@@ -148,6 +150,7 @@ export const SIDEBAR_LABELS: Record<SidebarItemId, string> = {
 interface OsSidebarProps {
   sectorLabel: string;
   sectorEmail: string;
+  sectorId?: string;
   activeNav?: SidebarItemId;
   sidebarItems: SidebarItemId[];
   labelOverrides?: Partial<Record<SidebarItemId, string>>;
@@ -159,11 +162,22 @@ interface OsSidebarProps {
 export function OsSidebar({
   sectorLabel,
   sectorEmail,
+  sectorId,
   activeNav = "mi_trabajo",
   sidebarItems,
   labelOverrides,
   onNav,
 }: OsSidebarProps) {
+  const sections: { title?: string; items: SidebarItemId[] }[] =
+    sectorId === DEPOSITO_GENERAL_SECTOR_ID
+      ? [
+          { items: sidebarItems.filter((i) => !DEPOSITO_GENERAL_MENU_GROUPS.some((g) => g.items.includes(i))) },
+          ...DEPOSITO_GENERAL_MENU_GROUPS.map((g) => ({
+            title: g.title,
+            items: sidebarItems.filter((i) => g.items.includes(i)),
+          })).filter((g) => g.items.length > 0),
+        ].filter((g) => g.items.length > 0)
+      : [{ items: sidebarItems }];
   return (
     <aside
       className="flex h-full min-h-0 w-full shrink-0 flex-col bg-[var(--os-sidebar-bg)] text-[var(--os-sidebar-text)] md:w-[var(--os-sidebar-width)]"
@@ -193,32 +207,41 @@ export function OsSidebar({
           className="os-scroll-sidebar h-full space-y-0.5 overflow-y-scroll overscroll-contain px-2.5 pb-2"
           aria-label="Menú"
         >
-          {sidebarItems.map((itemId) => {
-            const Icon = ICONS[itemId];
-            const active = activeNav === itemId;
-            const label = labelOverrides?.[itemId] ?? SIDEBAR_LABELS[itemId];
-            return (
-              <button
-                key={itemId}
-                type="button"
-                onClick={() => onNav?.(itemId)}
-                aria-current={active ? "page" : undefined}
-                className={`os-nav-item flex w-full items-center gap-2.5 rounded-[var(--os-radius-sm)] px-2.5 py-2 text-left text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--os-teal)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--os-sidebar-bg)] ${
-                  active
-                    ? "bg-[var(--os-teal-muted)] font-medium text-white"
-                    : "text-[var(--os-sidebar-muted)] hover:bg-[var(--os-sidebar-hover)] hover:text-white"
-                }`}
-              >
-                <Icon
-                  className={`size-4 shrink-0 transition-transform duration-[var(--genus-duration-hover,140ms)] ${
-                    active ? "scale-105" : ""
+          {sections.map((section) => (
+            <div key={section.title ?? "main"} className="space-y-0.5">
+              {section.title ? (
+                <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-[var(--os-sidebar-muted)]">
+                  {section.title}
+                </p>
+              ) : null}
+              {section.items.map((itemId) => {
+              const Icon = ICONS[itemId];
+              const active = activeNav === itemId;
+              const label = labelOverrides?.[itemId] ?? SIDEBAR_LABELS[itemId];
+              return (
+                <button
+                  key={itemId}
+                  type="button"
+                  onClick={() => onNav?.(itemId)}
+                  aria-current={active ? "page" : undefined}
+                  className={`os-nav-item flex w-full items-center gap-2.5 rounded-[var(--os-radius-sm)] px-2.5 py-2 text-left text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--os-teal)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--os-sidebar-bg)] ${
+                    active
+                      ? "bg-[var(--os-teal-muted)] font-medium text-white"
+                      : "text-[var(--os-sidebar-muted)] hover:bg-[var(--os-sidebar-hover)] hover:text-white"
                   }`}
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 truncate">{label}</span>
-              </button>
-            );
-          })}
+                >
+                  <Icon
+                    className={`size-4 shrink-0 transition-transform duration-[var(--genus-duration-hover,140ms)] ${
+                      active ? "scale-105" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 truncate">{label}</span>
+                </button>
+              );
+            })}
+            </div>
+          ))}
         </nav>
       </div>
 

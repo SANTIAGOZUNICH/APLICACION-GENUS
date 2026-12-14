@@ -39,7 +39,7 @@ const assertRegularize = (a: ClientDeliveryActor) => {
   if (!canRegularizePedido(a)) throw new OrdersForbiddenError("Solo Producción, Administración o Dirección pueden reabrir o regularizar un pedido.");
 };
 
-const SECTORS = new Set(["PRODUCCION", "ADMINISTRACION", "DEPOSITO", "DIRECCION"]);
+const SECTORS = new Set(["PRODUCCION", "ADMINISTRACION", "DEPOSITO", "MATERIA_PRIMA", "DIRECCION"]);
 export function canManageClientDeliveries(a: ClientDeliveryActor): boolean {
   return isSuperadminEmail(a.email) || String(a.roleId ?? "").toUpperCase() === "ROL-SU" || SECTORS.has(String(a.sector ?? "").toUpperCase());
 }

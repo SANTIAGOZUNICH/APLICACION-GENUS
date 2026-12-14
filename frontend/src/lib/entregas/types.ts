@@ -237,7 +237,7 @@ export function canManageEntregas(sector: SectorId | string): boolean {
  * Dirección lo modifican (canManageEntregas). Los demás sectores no ven Entregas.
  */
 export function canViewEntregas(sector: SectorId | string): boolean {
-  return canManageEntregas(sector) || sector === "DEPOSITO" || sector === "ENVASADO_MASIVO" || sector === "ENVASADO_PREMIUM" || sector === "CODIFICADO";
+  return canManageEntregas(sector) || sector === "DEPOSITO" || sector === "MATERIA_PRIMA" || sector === "ENVASADO_MASIVO" || sector === "ENVASADO_PREMIUM" || sector === "CODIFICADO";
 }
 
 /** Sectores operativos que consultan el calendario sin recibir el diagnóstico global de recuperación (solo lectura). */

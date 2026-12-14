@@ -1,4 +1,5 @@
 import type { SectorId } from "@/types/operational/sector";
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 
 export type InventoryModule =
   | "me_ingresos"
@@ -26,7 +27,7 @@ export const ME_ALERT_NOTIFY_SECTORS: SectorId[] = [
 
 export function canReadInventory(sector: SectorId | undefined, module: InventoryModule): boolean {
   if (!sector) return false;
-  if (module === "semanas_ro") return sector === "DEPOSITO" || sector === "PRODUCCION";
+  if (module === "semanas_ro") return hasDepositoRights(sector) || sector === "PRODUCCION";
   if (sector === "DIRECCION" && (module.startsWith("me_") || module.startsWith("mp_"))) {
     return true;
   }
@@ -68,7 +69,7 @@ export function canWriteOaMeSalida(sector: SectorId | undefined): boolean {
     sector === "ENVASADO_PREMIUM" ||
     sector === "PRODUCCION" ||
     sector === "CALIDAD" ||
-    sector === "DEPOSITO"
+    hasDepositoRights(sector)
   );
 }
 
@@ -80,15 +81,15 @@ export function canWriteInventory(sector: SectorId | undefined, module: Inventor
     return true;
   }
   if (module === "me_ingresos" || module === "me_salidas") {
-    return sector === "DEPOSITO";
+    return hasDepositoRights(sector);
   }
   // Inventario ME (materiales, cantidades, ajustes): lo administra Depósito. Producción lo CONSULTA (Producción → Inventario de Depósito)
   // pero no crea, edita, elimina ni ajusta nada; el servidor lo rechaza aunque se llame a la API directo.
   if (module === "me_ajustes" || module === "me_stock") {
-    return sector === "DEPOSITO";
+    return hasDepositoRights(sector);
   }
   if (module === "me_avisos") {
-    return sector === "DEPOSITO" || sector === "PRODUCCION";
+    return hasDepositoRights(sector) || sector === "PRODUCCION";
   }
   if (module.startsWith("mp_")) {
     // Producción edita Stock MP e Ingresos MP completo (igual que Materia Prima), sin motivos ni bloqueos administrativos.
@@ -98,7 +99,7 @@ export function canWriteInventory(sector: SectorId | undefined, module: Inventor
 }
 
 export function canAdjustMeStock(sector: SectorId | undefined): boolean {
-  return sector === "DEPOSITO";
+  return hasDepositoRights(sector);
 }
 
 export function assertInventoryActor(

@@ -32,7 +32,7 @@ export async function GET(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canReadRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const { id } = await ctx.params;
     const persistenceReady = await isRemitoSchemaReady();
@@ -59,7 +59,7 @@ export async function PATCH(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canAccessRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const { id } = await ctx.params;
     const body = (await request.json()) as {
@@ -142,7 +142,7 @@ export async function DELETE(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canAccessRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const { id } = await ctx.params;
     await getRemitoService().deleteDraft(

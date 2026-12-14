@@ -1,5 +1,6 @@
 "use client";
 
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePreviewContext, usePreviewSession } from "@/features/os/session/preview-context";
 import type { AlertDto } from "@/lib/me-control/service";
@@ -15,7 +16,7 @@ const REFRESH_MS = 15_000;
 export function MeControlAlertBanner() {
   const { email, sectorId } = usePreviewSession();
   const { navigateSidebar } = usePreviewContext();
-  const isDeposito = String(sectorId).toUpperCase() === "DEPOSITO";
+  const isDeposito = hasDepositoRights(sectorId);
   const headers = useMemo(() => actorHeaders(email, sectorId), [email, sectorId]);
   const [alerts, setAlerts] = useState<AlertDto[]>([]);
   const [error, setError] = useState<string | null>(null);

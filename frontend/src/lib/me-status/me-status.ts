@@ -28,7 +28,7 @@ export function meAppliesToSector(sector: string | null | undefined): boolean {
 /** Quién puede MODIFICAR el estado: Depósito y Dirección (autorización administrativa equivalente). */
 export function canSetMeStatus(actorSector: string | null | undefined): boolean {
   const s = String(actorSector ?? "").toUpperCase();
-  return s === "DEPOSITO" || s === "DIRECCION";
+  return s === "DEPOSITO" || s === "MATERIA_PRIMA" || s === "DIRECCION";
 }
 
 /** Valor de la base (NULL / «OK» / «NO_OK») → estado de pantalla. */

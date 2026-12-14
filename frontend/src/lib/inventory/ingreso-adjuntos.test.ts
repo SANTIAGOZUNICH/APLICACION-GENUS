@@ -53,7 +53,7 @@ describe("Fotos de remito en ingresos MP/ME", () => {
     expect(canManageAdjuntos("DIRECCION", "MP")).toBe(true);
     expect(canManageAdjuntos("DIRECCION", "ME")).toBe(true);
     expect(canManageAdjuntos("DEPOSITO", "MP")).toBe(false);
-    expect(canManageAdjuntos("MATERIA_PRIMA", "ME")).toBe(false);
+    expect(canManageAdjuntos("MATERIA_PRIMA", "ME")).toBe(true); // Depósito General también opera ME
     expect(canManageAdjuntos("PRODUCCION", "MP")).toBe(true);
     expect(canViewAdjuntos("PRODUCCION", "MP")).toBe(true);
     expect(canViewAdjuntos("ELABORACION", "MP")).toBe(false);

@@ -43,6 +43,7 @@ import {
   type ProductionPedidoStatus,
   type ProductionPedidosActor,
 } from "./types";
+import { hasDepositoRights } from "@/lib/sectors/deposito-general";
 
 type Mem = {
   rows: ProductionPedidoRecord[];
@@ -131,7 +132,7 @@ export type PedidoDepositoRow = { id: string; producto: string; cliente: string;
 
 /** Lectura de Pedidos: Producción/Superadmin (como siempre) y Depósito (solo consulta, vía `listForDeposito`). */
 function canReadPedidosDeposito(actor: ProductionPedidosActor): boolean {
-  return canAccessProductionPedidos(actor) || String(actor.sector ?? "").toUpperCase() === "DEPOSITO";
+  return canAccessProductionPedidos(actor) || hasDepositoRights(actor.sector);
 }
 
 function assertAccess(actor: ProductionPedidosActor): ProductionPedidosActor {

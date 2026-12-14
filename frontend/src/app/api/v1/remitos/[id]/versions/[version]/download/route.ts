@@ -29,7 +29,7 @@ export async function GET(request: Request, ctx: Ctx) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canReadRemitos(actor.sector)) {
-      throw new OrdersForbiddenError("Solo PRODUCCIÓN puede acceder a Remitos.");
+      throw new OrdersForbiddenError("Solo PRODUCCIÓN o DEPÓSITO GENERAL pueden acceder a Remitos.");
     }
     const { id, version: versionRaw } = await ctx.params;
     const version = Number.parseInt(versionRaw, 10);

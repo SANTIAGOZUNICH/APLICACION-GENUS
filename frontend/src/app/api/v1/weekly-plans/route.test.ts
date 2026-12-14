@@ -66,6 +66,7 @@ describe("GET /api/v1/weekly-plans", () => {
   it("informa el permiso REAL de ME del usuario autenticado: solo Depósito y Dirección pueden modificar", async () => {
     const can = async (email: string) => (await (await GET(req(`${email}@laboratoriogenus.com.ar`, "?weekStart=2026-08-03"))).json()).canEditMe;
     expect(await can("deposito")).toBe(true);
-    for (const e of ["mp", "codificado", "elaboracion"]) expect(await can(e)).toBe(false);
+    expect(await can("mp")).toBe(true); // Depósito General
+    for (const e of ["codificado", "elaboracion"]) expect(await can(e)).toBe(false);
   });
 });

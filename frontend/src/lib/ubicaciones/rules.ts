@@ -11,9 +11,9 @@ import { OPERATIONAL_SECTOR_IDS, type SectorId } from "@/types/operational/secto
 /** Consultan el mapa (solo lectura): TODOS los sectores operativos (la lista sale de OPERATIONAL_SECTOR_IDS, no de una lista fija). */
 export const UBICACIONES_READ_SECTORS: readonly SectorId[] = OPERATIONAL_SECTOR_IDS;
 /** Asignan, mueven y liberan contenido. */
-export const UBICACIONES_WRITE_SECTORS = ["DEPOSITO"] as const satisfies readonly SectorId[];
+export const UBICACIONES_WRITE_SECTORS = ["DEPOSITO", "MATERIA_PRIMA"] as const satisfies readonly SectorId[];
 /** Configuran el mapa (posiciones, geometría, forma del plano). */
-export const UBICACIONES_CONFIG_SECTORS = ["DEPOSITO", "DIRECCION"] as const satisfies readonly SectorId[];
+export const UBICACIONES_CONFIG_SECTORS = ["DEPOSITO", "MATERIA_PRIMA", "DIRECCION"] as const satisfies readonly SectorId[];
 
 const has = (list: readonly string[], s: string | null | undefined) => Boolean(s && list.includes(s));
 export const canReadUbicaciones = (s: string | null | undefined) => has(UBICACIONES_READ_SECTORS, s);

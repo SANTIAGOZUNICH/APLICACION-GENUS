@@ -12,13 +12,15 @@ export type RemitoTab = "borradores" | "generados" | "anulados";
 
 /** Solo PRODUCCIÓN puede ver/mutar remitos (server + UI). */
 export function canAccessRemitos(sector: SectorId | string | null | undefined): boolean {
-  return String(sector ?? "").toUpperCase() === "PRODUCCION";
+  const s = String(sector ?? "").toUpperCase();
+  // Depósito General (id interno MATERIA_PRIMA) gestiona remitos con el mismo módulo que Producción.
+  return s === "PRODUCCION" || s === "MATERIA_PRIMA";
 }
 
 /** Producción gestiona remitos; Administración / Facturación solo los consulta (nunca crea, edita ni anula). */
 export function canReadRemitos(sector: SectorId | string | null | undefined): boolean {
   const s = String(sector ?? "").toUpperCase();
-  return s === "PRODUCCION" || s === "ADMINISTRACION";
+  return s === "PRODUCCION" || s === "ADMINISTRACION" || s === "MATERIA_PRIMA";
 }
 
 /** Trazabilidad Cliente → Pedido → Producto → Entrega → Remito de una línea creada desde una entrega real. */

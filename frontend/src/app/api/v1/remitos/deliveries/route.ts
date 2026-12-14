@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
-    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN o ADMINISTRACIÓN pueden consultar Remitos.");
+    if (!canReadRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN, DEPÓSITO GENERAL o ADMINISTRACIÓN pueden consultar Remitos.");
     if (!isDatabaseConfigured()) return NextResponse.json({ deliveries: [], groups: [] });
     if (!(await isRemitoSchemaReady())) return NextResponse.json(remitoSchemaPendingResponse(), { status: 503 });
     // ?workItemId=… → TODAS las entregas del trabajo, una por una, con cajas, remitido y disponible (incluye las ya remitidas por completo).
