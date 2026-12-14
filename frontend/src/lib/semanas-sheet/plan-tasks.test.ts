@@ -87,7 +87,7 @@ describe("plan-tasks: proyección por sector (misma para Producción, sectores y
     expect(viewablePlanSectors("ENVASADO_PREMIUM")).toEqual(["ENVASADO_PREMIUM"]);
     expect(viewablePlanSectors("CODIFICADO")).toEqual(["ENVASADO_MASIVO", "ENVASADO_PREMIUM"]);
     expect(viewablePlanSectors("DEPOSITO")).toEqual(["ENVASADO_MASIVO", "ENVASADO_PREMIUM"]);
-    expect(viewablePlanSectors("MATERIA_PRIMA")).toEqual(["ELABORACION", "ENVASADO_MASIVO", "ENVASADO_PREMIUM"]);
+    expect(viewablePlanSectors("MATERIA_PRIMA")).toEqual(["ELABORACION"]);
     expect(viewablePlanSectors("PRODUCCION")).toHaveLength(3);
     expect(viewablePlanSectors("CALIDAD")).toEqual([]);
     expect(viewablePlanSectors("COMERCIAL")).toEqual([]);

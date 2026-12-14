@@ -62,12 +62,16 @@ import {
 import { CodificadoOperationalView } from "@/features/os/operational/views/codificado-operational-view";
 import { ExpedicionView } from "@/features/os/operational/views/expedicion-view";
 import { DashboardView } from "@/features/os/operational/views/dashboard-view";
+import { isNavBlockedForSector } from "@/lib/sectors/deposito-general";
 import { TwinShell } from "@/features/os/shell/twin-shell";
 
 /** Router del Digital Twin — navegación entre Home, utilidades y detalle. */
 export function TwinRouter() {
   const { currentNav } = usePreviewContext();
   const { sectorId } = usePreviewSession();
+
+  // Depósito General: módulos retirados (menú + ruta); un enlace viejo aterriza en su Home.
+  if (isNavBlockedForSector(sectorId, currentNav.view)) return renderSectorHome(sectorId, SECTOR_VIEW_REGISTRY);
 
   switch (currentNav.view) {
     case "mi-trabajo":

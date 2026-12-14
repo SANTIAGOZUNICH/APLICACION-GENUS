@@ -229,7 +229,7 @@ const BASE_SECTOR_DEFINITIONS: SectorDefinition[] = [
     visibleEntities: ["insumo", "oe", "lote", "pedido"],
     workItemSources: ["semanas_2026"],
     allowedActions: ["Registrar entrega MP", "Reportar faltante", "Consultar OE"],
-    sidebarItems: ["stock", "mp_ingresos", "control_mp", "mp_compras", "ordenes_elaboracion", "historial", "plan_semanal", "ingresos_me", "salidas_me", "inventario_me", "control_me", "me_envasado", "deposito_graneles", "entregas_produccion", "pedidos_deposito", "entregas", "semanas_produccion", "expedicion", "ingreso_cajas_genus", "ubicaciones", "remitos", "avisos", "vista_mensual", "dashboard", "procedimientos", "insumos"],
+    sidebarItems: ["stock", "mp_ingresos", "control_mp", "mp_compras", "ordenes_elaboracion", "historial", "ingresos_me", "salidas_me", "inventario_me", "deposito_graneles", "pedidos_deposito", "entregas", "ingreso_cajas_genus", "ubicaciones", "remitos", "avisos", "vista_mensual", "dashboard", "procedimientos", "insumos"],
     creamyContext: {
       role: "Copiloto de materia prima",
       topics: ["stock MP", "ingresos MP", "control semanal", "compras MP"],

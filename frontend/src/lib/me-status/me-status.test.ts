@@ -28,8 +28,7 @@ describe("estado de ME", () => {
   it("solo Depósito y Dirección modifican", () => {
     expect(canSetMeStatus("DEPOSITO")).toBe(true);
     expect(canSetMeStatus("DIRECCION")).toBe(true);
-    expect(canSetMeStatus("MATERIA_PRIMA")).toBe(true); // Depósito General
-    for (const s of ["PRODUCCION", "ELABORACION", "ENVASADO_MASIVO", "ENVASADO_PREMIUM", "CODIFICADO", "CALIDAD", "ADMINISTRACION", "COMERCIAL", null]) expect(canSetMeStatus(s)).toBe(false);
+    for (const s of ["PRODUCCION", "MATERIA_PRIMA", "ELABORACION", "ENVASADO_MASIVO", "ENVASADO_PREMIUM", "CODIFICADO", "CALIDAD", "ADMINISTRACION", "COMERCIAL", null]) expect(canSetMeStatus(s)).toBe(false);
   });
   it("observación vacía = null", () => {
     expect(buildMeInfo({ meStatus: "NO_OK", meObservation: "  " }).observation).toBeNull();
