@@ -1,5 +1,6 @@
 "use client";
 
+import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SyncStatus, listSignature, useAutoSync } from "../lib/use-auto-sync";
@@ -418,12 +419,7 @@ export function MeIngresosView() {
 
   return (
     <TwinShell title="INGRESOS DE MATERIAL DE EMPAQUE">
-      {banner && (
-        <div className="mb-4 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-          {banner}
-          {!persistence && " · Tablas vacías; sin simulación de persistencia."}
-        </div>
-      )}
+      {banner && <CompactAlertBar items={[{ id: "banner", summary: banner + (persistence ? "" : " · Tablas vacías; sin simulación de persistencia."), critical: true }]} testId="view-alert-bar" />}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <IngresoConRemitoButtons module="ME" canWrite={canWrite} onChanged={() => { void reload(); fotos.reload(); }} />
         <SyncStatus lastSyncAt={autoSync.lastSyncAt} error={autoSync.error} deferred={autoSync.deferred} />
@@ -590,7 +586,7 @@ export function MeIngresosView() {
               {form.id ? "Editar ingreso ME" : "Nuevo ingreso ME"}
             </h3>
             <p className="mb-3 text-xs text-[var(--os-text-muted)]">
-              Se permiten borradores incompletos. TOTAL = BULTOS × CANTIDAD (solo lectura).
+              Se permiten filas incompletas: quedan guardadas. TOTAL = BULTOS × CANTIDAD (solo lectura).
             </p>
             <div className="grid grid-cols-2 gap-3 text-sm">
               {(

@@ -307,7 +307,7 @@
 .genus-sheet .genus-draft-row .dsg-cell { background: color-mix(in srgb, var(--os-teal, #0d9488) 5%, transparent); }
 /* Borrador guardado: se distingue CLARAMENTE de un registro confirmado (borde punteado + etiqueta «Borrador»). */
 .genus-sheet .genus-draft-row .dsg-cell { border-top: 1px dashed color-mix(in srgb, #f59e0b 55%, transparent); }
-.genus-draft-badge { position: relative; display: inline-flex; align-items: center; white-space: nowrap; border: 1px dashed #d97706; border-radius: 4px; padding: 0 3px; font-size: 9.5px; font-weight: 700; line-height: 17px; letter-spacing: -0.1px; color: var(--os-text, #0f172a); background: color-mix(in srgb, #f59e0b 22%, transparent); }
+.genus-draft-badge { position: relative; display: inline-flex; min-width: 9px; min-height: 17px; align-items: center; white-space: nowrap; border: 1px dashed #d97706; border-radius: 4px; padding: 0 3px; font-size: 9.5px; font-weight: 700; line-height: 17px; letter-spacing: -0.1px; color: var(--os-text, #0f172a); background: color-mix(in srgb, #f59e0b 22%, transparent); }
 .genus-draft-badge .genus-draft-dot { position: absolute; top: -3px; right: -3px; width: 7px; height: 7px; border-radius: 50%; background: #16a34a; border: 1px solid var(--os-bg, #0b1220); }
 .genus-draft-badge[data-sync="pending"] .genus-draft-dot { background: #f59e0b; }
 .genus-draft-badge[data-sync="local"] .genus-draft-dot { background: #94a3b8; }
@@ -346,3 +346,6 @@
 @container (max-width: 120px) { .genus-head-btn { display: none; } }
 .genus-grid .genus-head-btn:not(.is-on) { pointer-events: none; }
 .genus-grid .dsg-cell-header:hover .genus-head-btn { pointer-events: auto; }
+
+/* Dato indispensable pendiente en una fila ya guardada: indicación discreta (sin etiquetas ni fondos). */
+.genus-grid .genus-cell-missing { box-shadow: inset 0 -2px 0 0 color-mix(in srgb, #f59e0b 70%, transparent); }

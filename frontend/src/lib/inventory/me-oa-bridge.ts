@@ -12,6 +12,7 @@ import {
   InventoryValidationError,
 } from "@/lib/inventory/inventory-service";
 import type { MeSalidaRow } from "@/lib/inventory/types";
+import { normalizeMeCodigo } from "@/lib/inventory/me-codigo";
 import { normalizeOptionalReason } from "@/lib/lifecycle/reason";
 
 export type OaMeShortage = {
@@ -79,6 +80,8 @@ export function previewOaMeShortages(
   const shortages: OaMeShortage[] = [];
 
   for (const line of lines) {
+    // Código inexistente: error claro ANTES de entregar (no se crea material).
+    service.requireMeMaterialForConsumption(invActor, { codigo: line.codigo, materialId: line.materialId });
     const mat =
       (line.materialId ? service.getMeMaterialById(invActor, line.materialId) : null) ??
       service.getMeMaterialByCodigo(invActor, line.codigo);
@@ -119,6 +122,15 @@ export function applyOaDeliveryToMe(
   const invActor = toInvActor(actor);
   const created: MeSalidaRow[] = [];
 
+  // Líneas que ya no consumen (borradas / en 0) o con otro código: se revierte su consumo previo con trazabilidad.
+  const keep = new Set(lines.map((l) => l.materialLineId));
+  for (const s of service.listMeSalidasByOaId(order.id)) {
+    if (s.origen === "OA" && !s.reverted && s.materialLineId && !keep.has(s.materialLineId)) {
+      service.markMeSalidaReverted(invActor, s.id, "Corrección OA — la línea ya no consume este material");
+      if (s.materialId) service.syncMeAlertsPublic(invActor, s.materialId);
+    }
+  }
+
   for (const line of lines) {
     let qty = line.cantidadUtilizada;
     if (opts?.includeDesechados) qty += line.cantidadDesechada;
@@ -139,7 +151,8 @@ export function applyOaDeliveryToMe(
       service.markMeSalidaReplaced(invActor, priorActive.id, "Corrección OA — reemplazo por nueva versión");
     }
 
-    if (delta === 0 && priorActive) {
+    const sameCode = !!priorActive && normalizeMeCodigo(priorActive.codigo ?? "") === normalizeMeCodigo(line.codigo);
+    if (delta === 0 && priorActive && sameCode) {
       // Solo re-etiquetar con nueva key
       const updated = service.upsertMeSalida(
         invActor,
@@ -172,13 +185,8 @@ export function applyOaDeliveryToMe(
       continue;
     }
 
-    const mat = service.resolveMeMaterialByCodigo(invActor, {
-      codigo: line.codigo,
-      descripcion: line.material,
-      cliente: line.cliente,
-      // Solo pasar materialId si el bridge lo tiene; el servicio lo ignora si el código no coincide.
-      materialId: line.materialId,
-    });
+    // Solo un material EXISTENTE del código cargado en la OA: jamás se crea ni se re-describe uno (causa raíz de filas nuevas).
+    const mat = service.requireMeMaterialForConsumption(invActor, { codigo: line.codigo, materialId: line.materialId });
 
     const row = service.createOaMeSalida(invActor, {
       codigo: line.codigo,

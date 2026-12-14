@@ -661,10 +661,7 @@ describe("ME Stock — eliminar material (archivo lógico)", () => {
   });
 
   it("elimina material manual sin movimientos: queda archivado y oculto del listado", () => {
-    const mat = svc.resolveMeMaterialByCodigo(deposito, {
-      codigo: "DEL-MANUAL-1",
-      descripcion: "Cajas manuales",
-    });
+    const mat = svc.createMeMaterial(deposito, { codigo: "DEL-MANUAL-1", descripcion: "Cajas manuales" });
     const archived = svc.deleteMeMaterial(deposito, mat.id, "sin uso");
     expect(archived.archived).toBe(true);
     expect(archived.archivedReason).toBe("sin uso");

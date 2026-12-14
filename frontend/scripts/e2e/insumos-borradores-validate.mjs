@@ -150,7 +150,7 @@ try {
   check("1c) NO es un ingreso: no existe en inv_me_ingresos ni creó material", (await ingresos("BR-000789")).length === 0 && Number((await q("select count(*)::int n from inv_me_ingresos"))[0].n) === nIngresos0 && Number((await q("select count(*)::int n from inv_me_materials"))[0].n) === nMaterials0);
   check("1d) no suma stock (API de inventario sin ese código)", (await stockOf(pa.request, "BR-000789")) === 0);
   const badge = badges(pa).first();
-  check("1e) la fila se distingue con la etiqueta «Borrador» con punto de estado", (await badge.count()) === 1 && /Borrador/.test(await badge.innerText()) && (await badge.getAttribute("data-sync")) === "synced");
+  check("1e) la fila guardada muestra solo el punto de estado, SIN la palabra «Borrador»", (await badge.count()) === 1 && !/borrador/i.test(await badge.innerText()) && (await badge.getAttribute("data-sync")) === "synced");
   await waitDb(async () => (await localKeep(pa)) === null, 8000);
   check("1f) la copia local se limpia solo tras confirmar el servidor", (await localKeep(pa)) === null);
   await pa.screenshot({ path: `${OUT}/01-borrador.png` });

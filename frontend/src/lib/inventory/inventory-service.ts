@@ -3,7 +3,7 @@
  * Persistencia vía MemoryInventoryRepo (tests) o Drizzle (Neon).
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SectorId } from "@/types/operational/sector";
 import {
   calcControlEstado,
@@ -204,6 +204,12 @@ export type MeLedgerEntry = {
 };
 
 type NotifyFn = (payload: InventoryNotificationPayload) => void | Promise<void>;
+
+/** UUID estable (formato v5) derivado de una clave de idempotencia. */
+function uuidFromKey(key: string): string {
+  const h = createHash("sha1").update(`genus-me-oa:${key}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
 
 export class InventoryService {
   private notifyFn: NotifyFn | null = null;
@@ -1199,20 +1205,30 @@ export class InventoryService {
     return mat ? this.recalculateMeStock(mat.id) : null;
   }
 
-  resolveMeMaterialByCodigo(
+  /**
+   * Material ME EXISTENTE para un consumo (OA). Identifica SOLO por código normalizado (el materialId se acepta únicamente si su
+   * código coincide). NUNCA crea un material ni modifica sus metadatos: si el código no existe, informa el error.
+   */
+  requireMeMaterialForConsumption(
     actor: InventoryActor,
-    input: { codigo: string; descripcion: string; cliente?: string; materialId?: string | null }
-  ) {
+    input: { codigo: string; materialId?: string | null }
+  ): MeMaterial {
     if (!canWriteOaMeSalida(actor.sector) && !canWriteInventory(actor.sector, "me_ingresos")) {
       throw new InventoryForbiddenError("Sector no puede resolver materiales ME.");
     }
-    return this.resolveOrCreateMeMaterial(actor, {
-      materialId: input.materialId ?? null,
-      codigo: input.codigo,
-      descripcion: input.descripcion,
-      ubicacion: "",
-      cliente: input.cliente,
-    });
+    const codigo = normalizeMeCodigo(input.codigo);
+    if (!codigo) throw new InventoryValidationError(ME_CODIGO_REQUIRED_MSG);
+    if (input.materialId) {
+      const byId = this.repo.getMeMaterial(input.materialId);
+      if (byId && normalizeMeCodigo(byId.codigo) === codigo) return byId;
+    }
+    const byCode = this.repo.findMeMaterialByCodigo(codigo);
+    if (!byCode) {
+      throw new InventoryValidationError(
+        `El código ME «${codigo}» no existe en Inventario ME. Cargá el ingreso de ese material (o corregí el código en la OA); no se crea ningún material automáticamente.`
+      );
+    }
+    return byCode;
   }
 
   createOaMeSalida(
@@ -1242,7 +1258,9 @@ export class InventoryService {
     const existing = this.repo.listMeSalidas().find((s) => s.idempotencyKey === input.idempotencyKey);
     const now = nowIso();
     const row: MeSalidaRow = {
-      id: existing?.id ?? randomUUID(),
+      // Id DETERMINISTA por clave de idempotencia: dos sesiones que aplican la misma OA a la vez escriben la MISMA fila (upsert por id),
+      // nunca dos descuentos (el saldo se deriva del ledger).
+      id: existing?.id ?? uuidFromKey(input.idempotencyKey),
       fecha: todayIso(),
       egresoNro: existing?.egresoNro ?? this.nextMeEgresoNro(),
       cliente: input.cliente,

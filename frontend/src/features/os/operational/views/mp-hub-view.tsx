@@ -4,6 +4,7 @@
  * Hub MP — pestañas: Stock | Ingresos MP | Control semanal | Control semanal total | Compras MP | COA'S.
  */
 
+import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { MP_TRACE_FIELDS, ingresoTraceNote, originalIngresoByLot, stockTraceNote, type MpTraceField } from "@/features/os/operational/lib/mp-trazabilidad";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -749,8 +750,8 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
       r.status === "BORRADOR" &&
       ((r.total != null && r.total > 0) || (r.cantidad != null && r.cantidad > 0))
   );
-  /** Alta por pegado/planilla = borrador; recién al confirmar suma al stock (lote + libro mayor, en una transacción). */
-  async function confirmBorradores() {
+  /** Alta por pegado/planilla: se guarda siempre; recién al tener los datos mínimos suma al stock (lote + libro mayor, una transacción). */
+  async function confirmBorradores(auto = false) {
     try {
       const res = await mutateInventory({
         action: "confirm",
@@ -758,13 +759,25 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
         payload: { items: borradoresConfirmables.map((r) => ({ id: r.id, expectedVersion: r.updatedAt })) },
       });
       const n = Array.isArray(res.data) ? res.data.length : borradoresConfirmables.length;
-      showToast(`${n} ingreso(s) confirmado(s): ya suman al stock.`);
+      showToast(`${n} ingreso(s) completo(s): ya suman al stock.`);
       setBanner(null);
     } catch (e) {
-      setBanner(e instanceof InventoryClientError ? e.message : "No se pudieron confirmar los borradores.");
+      if (!auto) setBanner(e instanceof InventoryClientError ? e.message : "No se pudieron impactar los ingresos.");
     }
     await reload();
   }
+
+  // Impacto automático y ÚNICO: cuando una fila guardada reúne los datos mínimos, se aplica sola (el servidor es idempotente por
+  // id + versión; este registro evita reintentar la misma versión en bucle).
+  const autoAppliedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!canWrite || tab !== "Ingresos MP") return;
+    const fresh = borradoresConfirmables.filter((r) => !autoAppliedRef.current.has(`${r.id}:${r.updatedAt}`));
+    if (fresh.length === 0) return;
+    for (const r of fresh) autoAppliedRef.current.add(`${r.id}:${r.updatedAt}`);
+    void confirmBorradores(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canWrite, tab, borradoresConfirmables.map((r) => `${r.id}:${r.updatedAt}`).join("|")]);
 
   // Columnas de la planilla original. «Stock código» (libro mayor) ya no se muestra: el libro mayor se sigue
   // calculando internamente (Control semanal, relaciones por lote, stock físico) pero no es una columna de la planilla.
@@ -861,6 +874,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
 
   function statusChip(status: MpIngresoRow["status"] | undefined) {
     const s = status ?? "BORRADOR";
+    if (s !== "CONFIRMADO" && s !== "ANULADO") return null; // sin etiqueta de «borrador»: la fila solo muestra sus datos
     const cls =
       s === "CONFIRMADO"
         ? "bg-[var(--genus-success-soft)] text-[var(--genus-success)]"
@@ -903,7 +917,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
     r.status === "ANULADO"
       ? "Anulado"
       : r.status !== "CONFIRMADO"
-        ? "Borrador (no mueve stock)"
+        ? "Datos pendientes (aún no mueve stock)"
         : isOriginal
           ? "Ingreso · nuevo lote"
           : r.stockLotId
@@ -971,7 +985,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
       // Tipo de movimiento (solo lectura, deducido): un ingreso NO es un ajuste de saldo.
       key: "tipoMovimiento",
       header: "Tipo",
-      headerTitle: "Qué hace este renglón: nuevo lote, ingreso adicional a un lote existente, borrador (no mueve stock) o anulado. Los ajustes de saldo se hacen en Stock.",
+      headerTitle: "Qué hace este renglón: nuevo lote, ingreso adicional a un lote existente, con datos pendientes (aún no mueve stock) o anulado. Los ajustes de saldo se hacen en Stock.",
       excelOnly: true,
       text: (r: MpIngresoRow) => ingresoTipo(r, originalByLot.get(r.stockLotId ?? "")?.id === r.id),
       render: (r: MpIngresoRow) => ingresoTipo(r, originalByLot.get(r.stockLotId ?? "")?.id === r.id),
@@ -1192,12 +1206,7 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
 
   return (
     <TwinShell title={`Materias Primas — ${tab}`}>
-      {banner && (
-        <div className="mb-4 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-          {banner}
-          {!persistence && " · Vista vacía sin persistencia simulada."}
-        </div>
-      )}
+      {banner && <CompactAlertBar items={[{ id: "banner", summary: banner + (persistence ? "" : " · Vista vacía sin persistencia simulada."), critical: true }]} testId="view-alert-bar" />}
 
       <div className="mb-4 flex flex-wrap gap-2 border-b border-[var(--os-border)] pb-2">
         {MP_TABS.map((t) => (
@@ -1457,20 +1466,9 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
               !(((r as MpIngresoRow).total ?? 0) > 0 || ((r as MpIngresoRow).cantidad ?? 0) > 0)
           ) ? (
             <div className="mb-3 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]">
-              Hay borradores sin afectar Stock (falta Cantidad/Total). Completá y confirmá
-              para impactar inventario. Los ingresos sin código de proveedor usan identidad
+              Hay ingresos guardados con datos pendientes (falta Cantidad/Total): suman al stock
+              solos, una única vez, apenas se completan. Los ingresos sin código de proveedor usan identidad
               interna y aparecen en Stock con advertencia.
-            </div>
-          ) : null}
-          {canWrite && borradoresConfirmables.length > 0 ? (
-            <div className="mb-3 flex flex-wrap items-center gap-3 rounded border border-[var(--os-border)] bg-[var(--os-surface)] px-3 py-2 text-sm" data-testid="mp-ingresos-borradores">
-              <span>
-                {borradoresConfirmables.length} ingreso(s) en borrador listos para confirmar. Revisalos en la planilla:
-                recién al confirmar suman al stock.
-              </span>
-              <Button type="button" size="sm" variant="primary" onClick={() => void confirmBorradores()} data-testid="mp-ingresos-confirmar-borradores">
-                Confirmar {borradoresConfirmables.length} borrador(es)
-              </Button>
             </div>
           ) : null}
           <OperationalTable
@@ -1927,8 +1925,8 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
           if (tab === "Ingresos MP") {
             setBanner(
               rejected.length
-                ? `${pasted} ingreso(s) cargado(s) como borrador · ${rejected.length} omitido(s): ${rejected.slice(0, 3).join(" · ")}`
-                : `${pasted} ingreso(s) cargado(s) como borrador. Revisalos y confirmalos para que sumen al stock.`
+                ? `${pasted} ingreso(s) cargado(s) · ${rejected.length} omitido(s): ${rejected.slice(0, 3).join(" · ")}`
+                : `${pasted} ingreso(s) cargado(s). Suman al stock solos cuando tienen los datos mínimos.`
             );
           }
           await reload();
