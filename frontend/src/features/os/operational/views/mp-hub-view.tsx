@@ -1366,15 +1366,6 @@ export function MpHubView({ initialTab = "Stock" as MpHubTab }: { initialTab?: M
 
       {tab === "Stock" && (
         <>
-        {stock.some((r) => r.codigoPendiente || isMpInternalCodigo(r.codigo)) ? (
-          <div
-            className="mb-3 rounded border border-[var(--genus-warning)]/30 bg-[var(--genus-warning-soft)] px-3 py-2 text-sm text-[var(--genus-warning)]"
-            data-testid="mp-stock-codigo-pendiente-banner"
-          >
-            Hay filas de Stock con identidad interna (sin código de proveedor). Completá el
-            código desde Ingresos MP cuando esté disponible.
-          </div>
-        ) : null}
         <OperationalTable
           tableId="mp-stock"
           continuous

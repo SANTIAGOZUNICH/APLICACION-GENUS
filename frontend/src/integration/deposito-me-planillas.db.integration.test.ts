@@ -114,6 +114,21 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     expect([60, 70]).toContain((await payload("inv_me_ingresos", ids.ing2)).total);
   });
 
+  it("datos descriptivos con versión vieja (escribir y borrar una letra seguidas): no hay conflicto falso, gana el último; las cantidades siguen protegidas", async () => {
+    const { patchMeSheetCells } = await mod();
+    const v0 = String((await payload("inv_me_ingresos", ids.ing2)).updatedAt);
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "ubicacion", value: "h", expectedVersion: v0 }]);
+    // la pantalla todavía tiene la versión anterior (sincronización lenta): borrar la letra igual se guarda
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "ubicacion", value: "", expectedVersion: v0 }]);
+    expect((await payload("inv_me_ingresos", ids.ing2)).ubicacion).toBe("");
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "proveedor", value: "PROV V", expectedVersion: v0 }]);
+    expect((await payload("inv_me_ingresos", ids.ing2)).proveedor).toBe("PROV V");
+    // …pero una cantidad con versión vieja SÍ se rechaza (mueve stock)
+    const stockBefore = (await payload("inv_me_ingresos", ids.ing2)).total;
+    await expect(patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: "999", expectedVersion: v0 }])).rejects.toMatchObject({ status: 409 });
+    expect((await payload("inv_me_ingresos", ids.ing2)).total).toBe(stockBefore);
+  });
+
   it("duplicados: un ingreso no puede quedar igual a otro (mismo remito, código, cantidad y fecha)", async () => {
     const { patchMeSheetCells } = await mod();
     const i1 = await payload("inv_me_ingresos", ids.ing1);

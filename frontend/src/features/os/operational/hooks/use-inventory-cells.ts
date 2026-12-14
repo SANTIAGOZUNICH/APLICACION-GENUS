@@ -15,6 +15,7 @@ import {
   type InventoryCellResource,
 } from "@/lib/inventory/cell-edit";
 import { patchInventoryCells } from "../adapters/inventory-client";
+import { reloadInBackground } from "./background-reload";
 
 /**
  * Edición por celda para tablas de inventario. `fieldOf` traduce la clave de columna de la tabla
@@ -34,7 +35,8 @@ export function useInventoryCellEditing<R extends { id?: string; updatedAt: stri
         return field ? [{ id: c.rowId, field, value: c.newValue, expectedVersion: c.rowVersion ?? "", reason: c.reason || (INVENTORY_AUTO_REASON_FIELDS.has(field) ? INVENTORY_AUTO_REASON : undefined), expectedValue: c.oldValue }] : [];
       });
       const res = await patchInventoryCells(resource, payload);
-      await reload(); // lo mostrado es lo que la base confirmó
+      // La grilla muestra lo escrito mientras tanto y suelta el valor cuando la lista lo refleja: guardar NO espera la recarga.
+      reloadInBackground(reload);
       const failures = res.results.flatMap((r, i) =>
         r.ok ? [] : [{ rowId: payload[i]?.id ?? "", columnKey: payload[i]?.field ?? "", message: r.message ?? "Error" }]
       );

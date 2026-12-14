@@ -17,6 +17,7 @@ import {
 import type { SectorId } from "@/types/operational/sector";
 import { patchInventoryCells } from "../adapters/inventory-client";
 import { buildCellsCommitResult } from "./sheet-commit-result";
+import { reloadInBackground } from "./background-reload";
 
 export function useMpSheetEditing<R extends { id?: string; updatedAt: string; status?: string; estado?: string }>(
   resource: MpSheetResource,
@@ -35,12 +36,7 @@ export function useMpSheetEditing<R extends { id?: string; updatedAt: string; st
       });
       const dropped = changes.filter((c) => !fieldOf[c.columnKey]).map((c) => ({ rowId: c.rowId, columnKey: c.columnKey }));
       const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }> };
-      // Ver use-me-sheet-cells: una recarga fallida no desmiente lo que el servidor ya confirmó.
-      try {
-        await reload();
-      } catch {
-        /* se actualiza en el próximo ciclo */
-      }
+      reloadInBackground(reload); // sin esperar: el valor escrito queda a la vista hasta que la lista lo refleje
       return buildCellsCommitResult(payload, (f) => Object.keys(fieldOf).find((k) => fieldOf[k] === f) ?? "", res, dropped);
     },
     [resource, fieldOf, reload]

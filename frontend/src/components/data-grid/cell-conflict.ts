@@ -47,17 +47,27 @@ export function splitByExpected<C extends ExpectedChange>(
   const conflicts: ConflictInfo<C>[] = [];
   for (const change of changes) {
     const current = currentOf(change.rowId, change.columnKey);
+    // La fila no está en la lista que se ve AHORA: casi siempre es una recarga/orden en curso (la lista se reemplaza), no un
+    // borrado. No se declara conflicto: se envía y el servidor responde NOT_FOUND solo si el registro de verdad ya no existe.
     if (current === null) {
-      conflicts.push({ change, current });
+      ok.push(change);
       continue;
     }
     const kind = kindOf(change.columnKey);
+    // Datos descriptivos (texto, fecha, casilla): gana la última edición válida, como en una planilla. La lista que ve la
+    // pantalla puede ir DETRÁS de lo que ya guardamos (sincronización lenta, respuestas fuera de orden): compararla con lo
+    // esperado producía «conflictos» contra las propias ediciones. Solo las cantidades se comparan; el servidor las protege igual.
+    if (kind !== "number") {
+      ok.push(change);
+      continue;
+    }
     if (sameCellValue(current, change.oldValue, kind)) {
       ok.push(change);
       continue;
     }
+    // Editar encima de NUESTRO propio último guardado nunca es un conflicto, cualquiera sea el estado de la lista.
     const own = lastOwn?.get(`${change.rowId}\u0000${change.columnKey}`);
-    if (own && sameCellValue(current, own.oldValue, kind) && sameCellValue(change.oldValue, own.newValue, kind)) {
+    if (own && sameCellValue(change.oldValue, own.newValue, kind)) {
       ok.push(change);
       continue;
     }

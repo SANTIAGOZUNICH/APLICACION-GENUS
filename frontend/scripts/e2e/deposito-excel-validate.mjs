@@ -232,6 +232,10 @@ async function lockScan(page, gid, allowed = []) {
     snap.h.forEach((t) => seen.add(t.toLowerCase()));
   }
   await grid.evaluate((g) => { const c = g.querySelector(".dsg-container"); if (c) c.scrollLeft = 0; });
+  // La guardia de scroll revierte los desplazamientos sin gesto: se vuelve al borde izquierdo con la rueda, como una persona.
+  const gb = await grid.locator(".dsg-container").first().boundingBox();
+  if (gb) { await page.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2); for (let i = 0; i < 12; i++) await page.mouse.wheel(-600, 0); }
+  await page.waitForTimeout(400);
   return { seen, locked: [...lockedTitles].filter((t) => !allowed.some((a) => a.toLowerCase() === t.toLowerCase())) };
 }
 const download = async (page, clickFn) => {
@@ -265,7 +269,7 @@ try {
     }
     await openTab(page, "Ingresos ME", GI);
     check(`${pre} Ingresos ME abre como planilla con barra (columnas, filtros, exportar) y SIN paginación`, (await page.locator(`[data-testid=${GI}-viewbar]`).count()) === 1 && (await page.getByText(/Página \d+ \/ \d+/).count()) === 0);
-    const scan = await lockScan(page, GI);
+    const scan = await lockScan(page, GI, ["UNIDAD", "DIFERENCIA", "ESTADO", "REGISTRÓ"]); // columnas calculadas: protegidas por diseño
     check(`${pre} ninguna celda de datos tiene candado (incl. TOTAL)`, ["fecha", "ingreso nº", "proveedor", "cliente", "remito nº", "código", "descripción insumo", "bultos", "cantidad", "total", "ubicación"].every((w) => scan.seen.has(w)) && scan.locked.length === 0, `bloqueadas=${scan.locked.join("/")} vistas=${[...scan.seen].join("/")}`);
     // TOTAL de un ingreso existente: corrige la cantidad por bulto
     if (kind === "tablet") {
@@ -276,7 +280,7 @@ try {
       await page.keyboard.press("Enter");
       const apply = page.locator(`[data-testid=${GI}-preview-apply]`);
       if (await apply.waitFor({ timeout: 4000 }).then(() => true).catch(() => false)) await apply.click();
-      check("TOTAL 120 ÷ 4 bultos → cantidad 30, total 120 y el stock sube a 180", await waitDb(async () => Number((await ingByRemito("DEPX-R1"))?.cantidad) === 30 && Number((await ingByRemito("DEPX-R1"))?.total) === 120) && (await stockOf(COD)) === 180);
+      check("TOTAL 120 ÷ 4 bultos → cantidad 30, total 120 y el stock sube a 180", await waitDb(async () => Number((await ingByRemito("DEPX-R1"))?.cantidad) === 30 && Number((await ingByRemito("DEPX-R1"))?.total) === 120) && (await stockOf(COD)) === 180, JSON.stringify({ r1: await ingByRemito("DEPX-R1").then((r) => r && { c: r.cantidad, t: r.total, b: r.bultos }), stock: await stockOf(COD) }));
     }
     // Fila en blanco: escribir directo crea el ingreso (una sola vez) y suma al stock
     const rem = kind === "tablet" ? "DEPX-R4" : "DEPX-R8";

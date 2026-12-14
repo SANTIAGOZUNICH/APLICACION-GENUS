@@ -284,10 +284,11 @@ describe.skipIf(Boolean(PROBLEM))(`Materias Primas: planillas transaccionales en
     );
     const [saved] = (await patchMpSheetCells(mp, "mp_compras", [{ id: compra.id, field: "estado", value: "en camino", expectedVersion: compra.updatedAt }])).items;
     expect((saved as { estado: string }).estado).toBe("En camino");
-    await expect(
-      patchMpSheetCells(mp, "mp_compras", [{ id: compra.id, field: "nota", value: "vieja", expectedVersion: compra.updatedAt }])
-    ).rejects.toMatchObject({ status: 409 });
-    expect(await q("select 1 from inv_audit where payload->>'entityId' = $1", [compra.id])).toHaveLength(2);
+    // Planilla: una versión vieja NO bloquea un dato descriptivo (gana el último guardado; la celda queda auditada).
+    const [again] = (await patchMpSheetCells(mp, "mp_compras", [{ id: compra.id, field: "nota", value: "vieja", expectedVersion: compra.updatedAt }])).items;
+    expect((again as { nota: string }).nota).toBe("vieja");
+    expect((again as { estado: string }).estado).toBe("En camino"); // el otro campo NO se pisó
+    expect(await q("select 1 from inv_audit where payload->>'entityId' = $1", [compra.id])).toHaveLength(3);
   });
 
   it("permisos: Producción no edita ingresos ni compras (403) ni registra saldos iniciales", async () => {
