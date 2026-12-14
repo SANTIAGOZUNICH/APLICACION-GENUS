@@ -5,6 +5,7 @@ import { resolveOrdersActor } from "@/lib/orders/actor";
 import { ordersErrorResponse } from "@/lib/orders/http";
 import { OrdersForbiddenError, OrdersValidationError } from "@/lib/orders/types";
 import { createRemitoDraftsFromDeliveries, groupDeliveries, listEligibleDeliveries, previewRemitosFromDeliveries } from "@/lib/remitos/from-deliveries";
+import { createConsolidatedRemito } from "@/lib/remitos/consolidated";
 import { listDeliveriesOfWork, prepareRemitoFromDelivery } from "@/lib/remitos/delivery-remittance";
 import { canAccessRemitos, canReadRemitos } from "@/lib/remitos/types";
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
   try {
     const actor = await resolveOrdersActor(request);
     if (!canAccessRemitos(actor.sector)) throw new OrdersForbiddenError("Solo PRODUCCIÓN puede hacer remitos.");
-    const body = (await request.json().catch(() => ({}))) as { action?: string; lineIds?: unknown; lineId?: unknown; quantity?: unknown; packingGroups?: unknown; observations?: unknown; requestId?: unknown };
+    const body = (await request.json().catch(() => ({}))) as { client?: unknown; remitoDate?: unknown; items?: unknown; action?: string; lineIds?: unknown; lineId?: unknown; quantity?: unknown; packingGroups?: unknown; observations?: unknown; requestId?: unknown };
     const lineIds = Array.isArray(body.lineIds) ? body.lineIds.map(String) : [];
     if (!isDatabaseConfigured()) throw new OrdersValidationError("Los remitos desde entregas requieren la base de datos.");
     if (!(await isRemitoSchemaReady())) return NextResponse.json(remitoSchemaPendingResponse(), { status: 503 });
@@ -48,6 +49,15 @@ export async function POST(request: Request) {
           observations: body.observations == null ? null : String(body.observations),
           requestId: body.requestId == null ? null : String(body.requestId),
         }
+      );
+      return NextResponse.json(out, { status: out.replayed ? 200 : 201 });
+    }
+    // Remito CONSOLIDADO de un cliente: un único borrador con todas las entregas elegidas (cantidades editables). No registra entregas.
+    if (body.action === "consolidated") {
+      const items = Array.isArray(body.items) ? (body.items as Array<{ deliveryLineId?: unknown; quantity?: unknown }>).map((i) => ({ deliveryLineId: String(i?.deliveryLineId ?? ""), quantity: i?.quantity == null ? undefined : (i.quantity as number | string) })) : [];
+      const out = await createConsolidatedRemito(
+        { email: actor.email, sector: actor.sector },
+        { client: String(body.client ?? ""), remitoDate: body.remitoDate == null ? null : String(body.remitoDate), items, observations: body.observations == null ? null : String(body.observations), requestId: body.requestId == null ? null : String(body.requestId) }
       );
       return NextResponse.json(out, { status: out.replayed ? 200 : 201 });
     }

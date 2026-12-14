@@ -83,6 +83,7 @@ try {
   if (!page.url().includes("/mi-trabajo")) await page.goto("/mi-trabajo");
   await page.getByRole("button", { name: /^Remitos$/ }).or(page.getByRole("link", { name: /^Remitos$/ })).first().click({ timeout: 120_000 });
   await page.locator("[data-testid=remitos-tab-generar]").click({ timeout: 60_000 });
+  await page.locator("[data-testid=remitos-modo-entrega]").click();
   await page.locator("[data-testid=remitos-generar-row]").first().waitFor({ timeout: 60_000 });
   check("la pestaña «Generar remitos» lista las 4 entregas reales, agrupadas por cliente y fecha", (await page.locator("[data-testid=remitos-generar-row]").count()) === 4 && (await page.locator("[data-testid=remitos-generar-group]").count()) === 2);
   check("muestra cajas distintas por entrega (2 cajas de 100 + 1 caja de 100)", /3 cajas|2 cajas de 100/.test(await page.locator("[data-testid=remitos-generar-group]").first().innerText()));
@@ -109,6 +110,7 @@ try {
   await deliver("crema", 600, [{ cajas: 6, unidadesPorCaja: 100 }]);
   await page.locator("[data-testid=remitos-tab-borradores]").click();
   await page.locator("[data-testid=remitos-tab-generar]").click();
+  await page.locator("[data-testid=remitos-modo-entrega]").click();
   await page.waitForTimeout(1500);
   check("el saldo entregado después aparece aparte (600 u.), sin las 400 ya remitidas", (await page.locator("[data-testid=remitos-generar-row]").filter({ hasText: "CREMA FACIAL REM" }).count()) === 1 && /600/.test(await page.locator("[data-testid=remitos-generar-row]").filter({ hasText: "CREMA FACIAL REM" }).innerText()));
   // Doble solicitud directa a la API con la misma entrega ya remitida: se rechaza sin duplicar.

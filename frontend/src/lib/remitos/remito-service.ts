@@ -467,6 +467,72 @@ export class RemitoService {
   }
 
   /**
+   * Remito CONSOLIDADO de un cliente: UN borrador propio (nunca se funde con otro borrador ni queda bloqueado por un remito emitido del
+   * mismo cliente y fecha: es un remito adicional) con un renglón por entrega elegida, aunque vengan de distintos pedidos, OP, lotes o
+   * fechas. Guarda los renglones y sus vínculos de entrega juntos. No toca stock ni registra entregas: es solo un documento en BORRADOR.
+   */
+  async createConsolidatedDraft(
+    actor: RemitoActor,
+    input: { clientId: string; clientDisplay?: string; deliveryDate: string; lines: RemitoApprovalInput[] }
+  ): Promise<RemitoRecord> {
+    assertAccess(actor);
+    await assertRemitoWritesEnabled();
+    if (input.lines.length === 0) throw new OrdersValidationError("Elegí al menos un producto.");
+    const clientDisplay = (input.clientDisplay ?? input.clientId).trim();
+    const clientIdNormalized = normalizeClientId(input.clientId || clientDisplay);
+    if (!clientIdNormalized) throw new OrdersValidationError("clientId obligatorio.");
+    const deliveryDate = normalizeDeliveryDate(input.deliveryDate);
+    for (const l of input.lines) {
+      if (await this.findRemitoIdByWorkItem(l.workItemId)) throw new OrdersValidationError(`El renglón «${l.product}» ya figura en otro remito.`);
+    }
+    const all = await this.loadAll();
+    const group = remitoGroupKey(clientIdNormalized, deliveryDate);
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const lines: RemitoLine[] = input.lines.map((l, i) => ({
+      id: randomUUID(),
+      remitoId: id,
+      workItemId: l.workItemId,
+      product: String(l.product ?? "").trim(),
+      lote: String(l.lote ?? "").trim(),
+      vto: String(l.vto ?? "").trim(),
+      ...qtyToLineFields(parseUnits(l)),
+      sortOrder: i,
+      ...(l.trace ? { trace: l.trace } : {}),
+    }));
+    const totals = recomputeTotals(lines);
+    const remito: RemitoRecord = {
+      id,
+      remitoNumber: null,
+      displayName: null,
+      clientIdNormalized,
+      clientDisplay,
+      deliveryDate,
+      status: "BORRADOR",
+      version: all.filter((r) => remitoGroupKey(r.clientIdNormalized, r.deliveryDate) === group).reduce((m, r) => Math.max(m, r.version), 0) + 1,
+      totalUnits: totals.totalUnits,
+      totalCajas: totals.totalCajas,
+      totalBultos: totals.totalBultos,
+      snapshot: {},
+      createdBy: actor.email,
+      createdBySector: actor.sector,
+      updatedBy: actor.email,
+      generatedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      generatedAt: null,
+      lines,
+      versions: emptyRemitoVersions(),
+    };
+    await this.persistRemito(remito);
+    for (const line of lines) {
+      await this.persistLine(line);
+      await this.persistWorkLink(id, line.workItemId);
+    }
+    return remito;
+  }
+
+  /**
    * Edita borrador libremente. No muta work items originales;
    * `applyToWorkItem` solo queda auditado (confirmación en UI).
    */

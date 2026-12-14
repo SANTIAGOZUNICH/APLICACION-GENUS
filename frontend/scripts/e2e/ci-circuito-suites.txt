@@ -33,3 +33,4 @@ oe-lote-opcional
 oe-consumo-mp
 deposito-general
 me-oa-consumo
+remito-consolidado
