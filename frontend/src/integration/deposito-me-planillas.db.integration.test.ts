@@ -101,20 +101,20 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     expect(err.status).toBe(403);
   });
 
-  it("dos ediciones simultáneas de la misma celda: una gana, la otra CONFLICTO (nada se pisa)", async () => {
+  it("dos ediciones simultáneas de la misma celda de un ingreso (como Ingresos MP): se serializan, gana la última, sin 409 falso y sin duplicar stock", async () => {
     const { patchMeSheetCells } = await mod();
     const v = String((await payload("inv_me_ingresos", ids.ing2)).updatedAt);
     const res = await Promise.allSettled([
       patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: "60", expectedVersion: v }]),
       patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: "70", expectedVersion: v }]),
     ]);
-    expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    const lost = res.find((r) => r.status === "rejected") as PromiseRejectedResult;
-    expect(lost.reason.status).toBe(409);
-    expect([60, 70]).toContain((await payload("inv_me_ingresos", ids.ing2)).total);
+    expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    const after = await payload("inv_me_ingresos", ids.ing2);
+    expect([60, 70]).toContain(after.cantidad);
+    expect(after.total).toBe(Number(after.cantidad) * Number(after.bultos ?? 1)); // el stock es calculado: nunca se duplica
   });
 
-  it("datos descriptivos con versión vieja (escribir y borrar una letra seguidas): no hay conflicto falso, gana el último; las cantidades siguen protegidas", async () => {
+  it("datos descriptivos con versión vieja (escribir y borrar una letra seguidas): no hay conflicto falso, gana el último (también en cantidades de Ingresos: el stock ME es calculado)", async () => {
     const { patchMeSheetCells } = await mod();
     const v0 = String((await payload("inv_me_ingresos", ids.ing2)).updatedAt);
     await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "ubicacion", value: "h", expectedVersion: v0 }]);
@@ -123,10 +123,14 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     expect((await payload("inv_me_ingresos", ids.ing2)).ubicacion).toBe("");
     await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "proveedor", value: "PROV V", expectedVersion: v0 }]);
     expect((await payload("inv_me_ingresos", ids.ing2)).proveedor).toBe("PROV V");
-    // …pero una cantidad con versión vieja SÍ se rechaza (mueve stock)
-    const stockBefore = (await payload("inv_me_ingresos", ids.ing2)).total;
-    await expect(patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: "999", expectedVersion: v0 }])).rejects.toMatchObject({ status: 409 });
-    expect((await payload("inv_me_ingresos", ids.ing2)).total).toBe(stockBefore);
+    // Ingresos (como Ingresos MP): una cantidad con versión vieja tampoco da conflicto falso; gana la última y el stock calculado la sigue.
+    const orig = (await payload("inv_me_ingresos", ids.ing2)).cantidad;
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: "999", expectedVersion: v0 }]);
+    const fin = await payload("inv_me_ingresos", ids.ing2);
+    expect(fin.cantidad).toBe(999);
+    expect(fin.total).toBe(999 * Number(fin.bultos ?? 1));
+    // se deja como estaba: los demás tests de este archivo comparten el código
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: String(orig), expectedVersion: String(fin.updatedAt) }]);
   });
 
   it("duplicados: un ingreso no puede quedar igual a otro (mismo remito, código, cantidad y fecha)", async () => {

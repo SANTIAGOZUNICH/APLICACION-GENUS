@@ -103,6 +103,10 @@ try {
   check("9b) los ingresos NO se borran: siguen en la base, anulados, con motivo de la baja", after.length === 2 && after.every((r) => r.anulado === true && /baja/i.test(r.anuladoReason ?? "")), JSON.stringify(after.map((r) => [r.anulado, r.anuladoReason])));
   await page.reload();
   await nav(page, "Ingresos ME");
+  // Vista normal: los anulados NO ocupan la hoja (sin tachados); «Ver anulados» los muestra (historial permanente).
+  check("9c0) vista normal: el anulado no aparece ni hay tachados", !(await gridHas(page, "R-IH-1")) && (await page.locator(".genus-cell-anulado").count()) === 0);
+  await page.locator("[data-testid=me-ingresos-show-anulados]").check();
+  await page.waitForTimeout(400);
   check("9c) siguen visibles en Ingresos marcados como ANULADO", (await gridHas(page, "R-IH-1")) && (await page.evaluate(() => [...document.querySelectorAll(".dsg-row")].filter((r) => /ANULADO · Material dado de baja/.test(r.textContent + [...r.querySelectorAll("input")].map((i) => i.value).join(" "))).length)) >= 2);
   await page.screenshot({ path: `${OUT}/2-anulados-visibles.png` });
   await page.locator("[data-testid=me-ingresos-show-anulados]").uncheck();

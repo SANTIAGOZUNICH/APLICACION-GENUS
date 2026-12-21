@@ -276,6 +276,9 @@ try {
   await pageA.waitForTimeout(800);
   await pageA.reload();
   await openIngresos(pageA);
+  check("10c0) vista normal: el anulado no se muestra (sin tachados)", (await S.grid().locator('.genus-cell-anulado').count()) === 0);
+  await pageA.locator("[data-testid=me-ingresos-show-anulados]").check();
+  await pageA.waitForTimeout(500);
   check("10c) el anulado sigue visible (atenuado) con estilo de anulado y el interruptor «Ver anulados»", (await S.value(`${TAG}1`, "REMITO Nº")) === `${TAG}1` && (await pageA.locator("[data-testid=me-ingresos-show-anulados]").count()) === 1 && (await S.grid().locator('.genus-cell-anulado').count()) > 0);
   // fila anulada no editable: no sale ningún guardado ni barra de error
   await pageA.waitForTimeout(2500);

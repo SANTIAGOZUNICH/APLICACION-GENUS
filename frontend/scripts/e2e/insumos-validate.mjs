@@ -78,12 +78,12 @@ try {
   await nav(p, "Insumos");
   await T(p, "insumos-paso-1").waitFor({ timeout: 60_000 });
   const names = await p.locator("[data-testid^=insumo-fila-] span").allTextContents();
-  check("paso 1: los seis insumos del catálogo (FILM y STRETCH FILM distintos)", JSON.stringify(names) === JSON.stringify(["PAPEL HIGIENICO", "BOBINA DE PAPEL", "GUANTES", "CINTA", "FILM", "STRETCH FILM"]), names.join("|"));
+  check("paso 1: los siete insumos del catálogo (FILM y STRETCH FILM distintos)", JSON.stringify(names) === JSON.stringify(["PAPEL HIGIENICO", "BOBINA DE PAPEL", "GUANTES", "CINTA", "FILM", "STRETCH FILM", "COFIAS"]), names.join("|"));
   const qtys = await p.locator("[data-testid^=insumo-cantidad-]").allTextContents();
-  check("todas las cantidades arrancan en 0", qtys.length === 6 && qtys.every((x) => x.trim() === "0"));
+  check("todas las cantidades arrancan en 0", qtys.length === 7 && qtys.every((x) => x.trim() === "0"));
   check("SIGUIENTE deshabilitado sin cantidades", await T(p, "insumos-siguiente").isDisabled());
   const sizes = await p.evaluate(() => [...document.querySelectorAll("[data-testid^=insumo-mas-], [data-testid^=insumo-menos-]")].map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); }));
-  check("botones −/+ de al menos 44 px", sizes.length === 12 && sizes.every((s) => s >= 44), `mín ${Math.min(...sizes)}`);
+  check("botones −/+ de al menos 44 px", sizes.length === 14 && sizes.every((s) => s >= 44), `mín ${Math.min(...sizes)}`);
   check("sin desborde horizontal en 390 px", await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
   await p.screenshot({ path: `${OUT}/m-paso1.png` });
 
@@ -91,6 +91,7 @@ try {
   await tap(p, "insumo-mas-film", 1);
   await tap(p, "insumo-mas-stretch-film", 3);
   await tap(p, "insumo-menos-stretch-film", 1);
+  await tap(p, "insumo-mas-cofias", 4); // COFIAS: un insumo más del mismo circuito
   check("−/+ ajustan y no bajan de 0", (await T(p, "insumo-cantidad-guantes").innerText()) === "2" && (await T(p, "insumo-cantidad-stretch-film").innerText()) === "2" && (await T(p, "insumo-menos-cinta").isDisabled()));
   check("SIGUIENTE se habilita con al menos una cantidad > 0", await T(p, "insumos-siguiente").isEnabled());
 
@@ -111,7 +112,7 @@ try {
   await T(p, "insumos-paso-3").waitFor();
   check("paso 3: muestra sector y responsable", (await T(p, "confirm-sector").innerText()) === "Envasado Masivo" && (await T(p, "confirm-responsable").innerText()) === "GABO");
   const lineas = await T(p, "confirm-lineas").innerText();
-  check("paso 3: muestra insumos y cantidades", /GUANTES\s+2/.test(lineas) && /FILM\s+1/.test(lineas) && /STRETCH FILM\s+2/.test(lineas) && !/CINTA/.test(lineas), lineas.replace(/\n/g, " "));
+  check("paso 3: muestra insumos y cantidades", /GUANTES\s+2/.test(lineas) && /FILM\s+1/.test(lineas) && /STRETCH FILM\s+2/.test(lineas) && /COFIAS\s+4/.test(lineas) && !/CINTA/.test(lineas), lineas.replace(/\n/g, " "));
   check("paso 3: REGISTRAR RETIRO, VOLVER y CANCELAR", (await T(p, "insumos-registrar").isVisible()) && (await T(p, "insumos-volver").isVisible()) && (await T(p, "insumos-cancelar").isVisible()));
   await p.screenshot({ path: `${OUT}/m-paso3.png` });
 
@@ -122,7 +123,7 @@ try {
   await new Promise((r) => setTimeout(r, 800));
   check("el doble toque registró UN solo retiro", (await count(E2E_USERS.envasado.email)) === 1);
   const row = (await q("select r.sector, r.responsable_id, r.responsable_name, r.registrado_por_email, r.status, (select count(*)::int from insumo_retiro_items i where i.retiro_id = r.id) lineas from insumo_retiros r where registrado_por_email = $1", [E2E_USERS.envasado.email]))[0];
-  check("persistido: sector, responsable (id estable), usuario que registra y 3 renglones", row?.sector === "ENVASADO_MASIVO" && row.responsable_id === "envasado-masivo-gabo" && row.responsable_name === "GABO" && row.status === "ACTIVO" && row.lineas === 3, JSON.stringify(row));
+  check("persistido: sector, responsable (id estable), usuario que registra y 4 renglones (incluye COFIAS)", row?.sector === "ENVASADO_MASIVO" && row.responsable_id === "envasado-masivo-gabo" && row.responsable_name === "GABO" && row.status === "ACTIVO" && row.lineas === 4, JSON.stringify(row));
   await p.screenshot({ path: `${OUT}/m-exito.png` });
   await env.ctx.close();
 
@@ -153,7 +154,7 @@ try {
   await T(a, "insumos-tab-consumos").click();
   await a.locator("[data-testid^=retiro-]").first().waitFor({ timeout: 30_000 });
   check("Administración ve los retiros recién registrados (sin recargar la app)", (await a.locator("[data-testid^=retiro-][data-status]").count()) >= 2);
-  check("KPI: 2 retiros y 9 unidades (2+1+2 de Envasado, 4 de Codificado)", (await T(a, "kpi-retiros").innerText()) === "2" && (await T(a, "kpi-unidades").innerText()) === "9", `${await T(a, "kpi-retiros").innerText()} / ${await T(a, "kpi-unidades").innerText()}`);
+  check("KPI: 2 retiros y 13 unidades (2+1+2+4 COFIAS de Envasado, 4 de Codificado)", (await T(a, "kpi-retiros").innerText()) === "2" && (await T(a, "kpi-unidades").innerText()) === "13", `${await T(a, "kpi-retiros").innerText()} / ${await T(a, "kpi-unidades").innerText()}`);
   check("hay gráficos y tablas resumen", (await T(a, "grafico-insumos").isVisible()) && (await T(a, "grafico-serie").isVisible()) && (await T(a, "tabla-responsables").isVisible()));
   await a.screenshot({ path: `${OUT}/admin-reportes.png`, fullPage: true });
 
@@ -262,7 +263,7 @@ try {
   await nav(d, "Insumos");
   await T(d, "insumos-paso-1").waitFor({ timeout: 60_000 });
   const dnames = await d.locator("[data-testid^=insumo-fila-] span").allTextContents();
-  check("Depósito: los mismos seis insumos del catálogo general", JSON.stringify(dnames) === JSON.stringify(["PAPEL HIGIENICO", "BOBINA DE PAPEL", "GUANTES", "CINTA", "FILM", "STRETCH FILM"]), dnames.join("|"));
+  check("Depósito: los mismos siete insumos del catálogo general", JSON.stringify(dnames) === JSON.stringify(["PAPEL HIGIENICO", "BOBINA DE PAPEL", "GUANTES", "CINTA", "FILM", "STRETCH FILM", "COFIAS"]), dnames.join("|"));
   await tap(d, "insumo-mas-guantes", 3);
   await T(d, "insumos-siguiente").tap();
   await T(d, "insumos-paso-2").waitFor();

@@ -153,8 +153,8 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const prot = meSheetProtection(resource, row as never, c.field, actor.sector, actor.isSuperadmin);
       if (prot) return void (results[i] = { ok: false, code: "PROTECTED", message: prot });
       // Planilla: gana el último guardado en datos descriptivos (la fila se actualiza campo por campo y queda auditada).
-      // La versión solo protege lo que mueve stock (cantidades / código): ahí una versión vieja sí se rechaza.
-      if (ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
+      // La versión solo protege lo que mueve stock en Salidas / Inventario. Ingresos (como Ingresos MP): el stock ME es CALCULADO desde los ingresos y la fila queda bloqueada en la transacción → gana el último guardado, sin falsos conflictos.
+      if (resource !== "me_ingresos" && ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
       const v = validateMeSheetValue(resource, c.field, c.value);
       if (!v.ok) return void (results[i] = { ok: false, code: "INVALID", message: v.message });
       if (resource === "me_inventario" && ME_INVENTARIO_OPERATION_FIELDS.has(c.field)) {
@@ -188,7 +188,9 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
     }
     // Armar cada fila nueva y validar reglas de negocio (anti doble descuento, duplicados).
     const prepared: Array<{ id: string; before: AnyRow; next: AnyRow; changed: string[] }> = [];
-    const all = resource === "me_ingresos" ? ((await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos)).map((r) => r.payload as MeIngresoRow)) : [];
+    // Solo si la edición puede crear un duplicado (remito / código / cantidades / fecha): editar proveedor, cliente… no lee toda la tabla.
+    const needsDupScan = resource === "me_ingresos" && [...patches.values()].some((pt) => ["remitoNro", "codigo", "bultos", "cantidad", "total", "fecha"].some((f) => f in pt));
+    const all = needsDupScan ? ((await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos)).map((r) => r.payload as MeIngresoRow)) : [];
     for (const [id, patch] of patches) {
       const before = rows.get(id)!;
       const next: AnyRow = { ...before, ...patch, updatedBy: actor.email, updatedAt: nextVersion(before.updatedAt) };

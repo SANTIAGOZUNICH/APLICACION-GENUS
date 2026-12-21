@@ -729,6 +729,13 @@
       "when": 1793986435000,
       "tag": "0107_ubicaciones_columna_izquierda",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1794072835000,
+      "tag": "0108_insumos_cofias",
+      "breakpoints": true
     }
   ]
 }

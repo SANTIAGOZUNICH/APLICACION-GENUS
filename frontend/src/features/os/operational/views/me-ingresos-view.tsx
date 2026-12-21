@@ -4,14 +4,12 @@ import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SyncStatus, listSignature, useAutoSync } from "../lib/use-auto-sync";
-import { ClipboardPaste, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { ClipboardPaste, History, Plus, RotateCcw } from "lucide-react";
 import { MeHistoryDialog } from "@/features/os/operational/components/me-history-dialog";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
 import { isPermanentHttpStatus } from "@/features/os/operational/hooks/sheet-commit-result";
 import { Button } from "@/components/ui/button";
 import { TwinShell } from "@/features/os/shell/twin-shell";
-import { LifecycleConfirmDialog } from "@/features/os/operational/components/lifecycle-confirm-dialog";
-import { syntheticLifecycleItem } from "@/features/os/operational/components/lifecycle-synthetic";
 import {
   fetchInventory,
   bulkDeleteInventory,
@@ -124,11 +122,10 @@ export function MeIngresosView() {
   const [search, setSearch] = useState("");
   const [form, setForm] = useState<FormState | null>(null);
   const [ubicacionId, setUbicacionId] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<{ id: string; label: string } | null>(null);
   const [pendingRecover, setPendingRecover] = useState<{ id: string; label: string } | null>(null);
   const [pasteOpen, setPasteOpen] = useState(false);
-  // Historial permanente: por defecto se ven TODOS los ingresos, también los anulados (marcados). Nada se oculta solo.
-  const [showAnulados, setShowAnulados] = useState(true);
+  // Igual que Ingresos MP: los anulados no ocupan la hoja (siguen en el historial; «Ver anulados» los muestra).
+  const [showAnulados, setShowAnulados] = useState(false);
   const savingRef = useRef(false);
 
   const lastSig = useRef("");
@@ -315,8 +312,8 @@ export function MeIngresosView() {
     cellClassName: (row: MeIngresoRow) => (row.anulado ? "genus-cell-anulado" : undefined),
   } as OperationalTableColumn<MeIngresoRow>);
   const fmtWhen = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("es-AR") : "");
-  columns.push(
-    {
+  if (showAnulados)
+    columns.push({
       key: "ESTADO",
       header: "ESTADO",
       minWidth: 150,
@@ -330,7 +327,8 @@ export function MeIngresosView() {
         ) : (
           <span className="text-xs text-[var(--os-text-muted)]" data-testid="ingreso-registrado">Registrado</span>
         ),
-    } as OperationalTableColumn<MeIngresoRow>,
+    } as OperationalTableColumn<MeIngresoRow>);
+  columns.push(
     {
       key: "REGISTRO",
       header: "REGISTRÓ",
@@ -449,10 +447,12 @@ export function MeIngresosView() {
           options={ME_INGRESO_SORT_OPTIONS}
           testId="me-ingresos-sort"
         />
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={showAnulados} onChange={(e) => setShowAnulados(e.target.checked)} data-testid="me-ingresos-show-anulados" />
-          Ver anulados{rows.some((r) => r.anulado) ? ` (${rows.filter((r) => r.anulado).length})` : ""}
-        </label>
+        {rows.some((r) => r.anulado) && (
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={showAnulados} onChange={(e) => setShowAnulados(e.target.checked)} data-testid="me-ingresos-show-anulados" />
+            Ver anulados ({rows.filter((r) => r.anulado).length})
+          </label>
+        )}
       </div>
 
       {del.bar}
@@ -497,65 +497,8 @@ export function MeIngresosView() {
                       {!row.anulado && (
                         <>
                       <MePedidoPicker ingresoId={row.id} row={dif.data.ingresos[row.id]} onChanged={() => void dif.reload()} />
-                      <button
-                        type="button"
-                        aria-label="Editar"
-                        className="inline-flex size-8 items-center justify-center"
-                        onClick={() =>
-                          setForm({
-                            id: row.id,
-                            requestId: row.id,
-                            fecha: row.fecha,
-                            ingresoNro: row.ingresoNro,
-                            proveedor: row.proveedor,
-                            cliente: row.cliente,
-                            remitoNro: row.remitoNro,
-                            codigo: row.codigo,
-                            descripcionInsumo: row.descripcionInsumo,
-                            bultos: row.bultos == null ? "" : String(row.bultos),
-                            cantidad: row.cantidad == null ? "" : String(row.cantidad),
-                            ubicacion: row.ubicacion,
-                          })
-                        }
-                      >
-                        <Pencil className="size-4" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Duplicar"
-                        onClick={() =>
-                          setForm({
-                            ...emptyForm(),
-                            fecha: row.fecha,
-                            ingresoNro: row.ingresoNro,
-                            proveedor: row.proveedor,
-                            cliente: row.cliente,
-                            remitoNro: row.remitoNro,
-                            codigo: row.codigo,
-                            descripcionInsumo: row.descripcionInsumo,
-                            bultos: row.bultos == null ? "" : String(row.bultos),
-                            cantidad: row.cantidad == null ? "" : String(row.cantidad),
-                            ubicacion: row.ubicacion,
-                          })
-                        }
-                      >
-                        <Plus className="size-4" />
-                      </button>
                       <button type="button" aria-label="Historial" title="Historial de cambios" onClick={() => setHistoryFor({ id: row.id, label: `Ingreso ${row.ingresoNro} · ${row.codigo}` })} data-testid="me-history-open">
                         <History className="size-4" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Eliminar"
-                        title="Eliminar"
-                        onClick={() =>
-                          setPendingDelete({
-                            id: row.id,
-                            label: row.descripcionInsumo || row.codigo || row.id,
-                          })
-                        }
-                      >
-                        <Trash2 className="size-4 text-red-700" />
                       </button>
                         </>
                       )}
@@ -633,32 +576,6 @@ export function MeIngresosView() {
           </div>
         </div>
       )}
-
-      <LifecycleConfirmDialog
-        pending={
-          pendingDelete
-            ? syntheticLifecycleItem(
-                "eliminar",
-                "Eliminar ingreso ME",
-                "Se revertirá el impacto en stock y el registro dejará de mostrarse en la lista activa."
-              )
-            : null
-        }
-        entityLabel={pendingDelete?.label}
-        onClose={() => setPendingDelete(null)}
-        onConfirm={async (reason) => {
-          if (!pendingDelete) return;
-          const id = pendingDelete.id;
-          await mutateInventory({
-            action: "delete",
-            resource: "me_ingresos",
-            id,
-            reason,
-          });
-          setRows((prev) => prev.filter((row) => row.id !== id));
-          await reload();
-        }}
-      />
 
       <ExcelPasteDialog
         open={pasteOpen}

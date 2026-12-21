@@ -77,6 +77,34 @@ describe.skipIf(Boolean(PROBLEM))(`Stock de insumos en Postgres real${PROBLEM ? 
     expect((await q("select count(*)::int n from insumo_stock_config where id = 'main'"))[0]!.n).toBe(1);
   });
 
+  it("COFIAS está en el catálogo (unidades) SIN stock ni movimientos inventados; ingreso, retiro desde Depósito, descuento e historial funcionan como los demás insumos", async () => {
+    const s = await stk();
+    const it0 = (await q("select id, name, unit, active from insumo_items where id = 'cofias'"))[0]!;
+    expect(it0).toMatchObject({ name: "COFIAS", unit: "unidades", active: true });
+    // Sin stock inicial ni movimientos históricos inventados (solo existen los de ESTA prueba, que se limpian al final).
+    expect(await movs("cofias")).toHaveLength(0);
+    expect(await row("cofias")).toMatchObject({ configured: false, stock: null, status: "SIN_CONFIGURAR" });
+    try {
+      await s.setInitialStock(admin, { insumoId: "cofias", quantity: 100, key: key() });
+      await s.registerIngreso(admin, { insumoId: "cofias", cantidad: 40, key: key() });
+      expect(await row("cofias")).toMatchObject({ stock: 140, ingresos: 40 });
+      const r = await retiro(deposito, "DEPOSITO", "BETO", [{ insumoId: "cofias", cantidad: 30 }]);
+      expect(r.created).toBe(true);
+      expect(await row("cofias")).toMatchObject({ stock: 110, retiros: 30 });
+      const kinds = (await movs("cofias")).map((m) => m.kind);
+      expect(kinds).toEqual(["STOCK_INICIAL", "INGRESO", "EGRESO_RETIRO"]);
+      // Corregir el retiro ajusta el stock por la diferencia; anularlo lo devuelve.
+      await (await ins()).correctRetiro(admin, r.retiro.id, { motivo: "Conteo", lines: [{ insumoId: "cofias", cantidad: 10 }] });
+      expect((await row("cofias")).stock).toBe(130);
+      await (await ins()).anularRetiro(admin, r.retiro.id, "Prueba");
+      expect((await row("cofias")).stock).toBe(140);
+    } finally {
+      await q("delete from insumo_stock_movements where insumo_id = 'cofias'").catch(() => undefined);
+      await q("delete from insumo_stock_audit where insumo_id = 'cofias'").catch(() => undefined);
+      await q("update insumo_items set min_stock = 0, alert_state = 'NORMAL' where id = 'cofias'").catch(() => undefined);
+    }
+  });
+
   it("stock inicial: «sin configurar» (null, sin alerta) es distinto de «stock 0»; queda auditado con antes/después", async () => {
     const s = await stk();
     const it = await newItem("INI");
