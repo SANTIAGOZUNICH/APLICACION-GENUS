@@ -34,7 +34,7 @@ export const ME_STOCK_FIELDS: ReadonlySet<string> = new Set(["codigo", "bultos",
 export const ME_INVENTARIO_OPERATION_FIELDS: ReadonlySet<string> = new Set(["codigo", "stockTotal", "bultosStock"]);
 /** Motivo automático del ajuste generado al escribir el stock en la planilla (queda en el libro y la auditoría). */
 export const ME_SHEET_AUTO_ADJUST_REASON = "Edición directa en la planilla de Inventario ME";
-export const MAX_ME_SHEET_CHANGES = 200;
+export const MAX_ME_SHEET_CHANGES = 1000; // igual que Materias Primas: el cliente guarda en lotes de hasta 400 celdas (pegar 500 = 2 lotes)
 export const MIN_AJUSTE_MOTIVO = 8;
 
 /** Motivos de una salida MANUAL. `descuenta` define si resta stock. */

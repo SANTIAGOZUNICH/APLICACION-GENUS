@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { getInventoryService, memoryInventoryRepo } from "@/lib/inventory/get-inventory-service";
 import { MAX_INVENTORY_CELL_CHANGES, type InventoryCellChange } from "@/lib/inventory/cell-edit";
 import { ensureInventoryPersistenceReady, inventoryErrorResponse, resolveInventoryActor } from "@/lib/inventory/http";
@@ -6,6 +6,7 @@ import { hydrateInventoryFromNeon, persistInventorySnapshot } from "@/lib/invent
 import { MpSheetPatchError, patchMpSheetCells, patchMpStockCells } from "@/lib/inventory/mp-planilla-db";
 import type { MpSheetResource } from "@/lib/inventory/mp-sheet-edit";
 import { MeSheetPatchError, patchMeSheetCells } from "@/lib/inventory/me-planilla-db";
+import { ME_STOCK_FIELDS } from "@/lib/inventory/me-sheet-edit";
 import type { MeSheetResource } from "@/lib/inventory/me-sheet-edit";
 import type { InventoryActor } from "@/lib/inventory/inventory-service";
 
@@ -46,7 +47,14 @@ export async function PATCH(request: Request) {
     if (ME_SHEETS.has(body.resource)) {
       try {
         const { items } = await patchMeSheetCells(actor, body.resource as MeSheetResource, body.changes);
-        await refreshMeAlerts(actor, items.flatMap((i) => [String(i.materialId ?? ""), body.resource === "me_inventario" ? i.id : ""]).filter(Boolean));
+        // Los avisos de stock solo dependen de lo que mueve stock (código / cantidades) o del mínimo del inventario: una edición
+        // descriptiva (proveedor, cliente, remito…) NO recalcula nada. Ingresos: el recálculo va DESPUÉS de responder (el guardado no espera).
+        const affectsAlerts = body.resource === "me_inventario" || body.changes.some((c) => ME_STOCK_FIELDS.has(String(c.field)));
+        if (affectsAlerts) {
+          const ids = items.flatMap((i) => [String(i.materialId ?? ""), body.resource === "me_inventario" ? i.id : ""]).filter(Boolean);
+          if (body.resource === "me_ingresos") after(() => refreshMeAlerts(actor, ids));
+          else await refreshMeAlerts(actor, ids);
+        }
         return NextResponse.json({ ok: true, results: body.changes.map(() => ({ ok: true })), items });
       } catch (err) {
         if (err instanceof MeSheetPatchError) return NextResponse.json({ ok: false, error: err.message, results: err.results }, { status: err.status });
