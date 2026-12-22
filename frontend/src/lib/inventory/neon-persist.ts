@@ -3,7 +3,9 @@
  */
 import "server-only";
 
-import { asc } from "drizzle-orm";
+import { asc, sql } from "drizzle-orm";
+import { assertNoNewNegatives, MeNegativeStockError, type MeLedger } from "./me-stock-guard";
+import { normalizeMeCodigo } from "./me-codigo";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
 import { ensureMpLoadOrderBackfill, MP_SEQ_ALTA } from "./mp-load-order";
 import {
@@ -304,6 +306,37 @@ export async function persistInventorySnapshot(repo: MemoryInventoryRepo): Promi
   const ajustes = [...repo.ajustes];
   const audit = [...repo.audit];
 
+  // TODA la persistencia en UNA transacción de Postgres: o se guarda todo o nada. Con movimientos de stock ME se bloquean los
+  // códigos afectados y se verifica ANTES de escribir que ninguno quede en negativo por esta operación (regla central de stock).
+  const touchesLedger = meIngresos.length > 0 || meSalidas.length > 0 || meMaterials.length > 0;
+  try {
+  await db.transaction(async (db) => {
+    let before: MeLedger | null = null;
+    let codes: string[] = [];
+    if (touchesLedger) {
+      const read = async (): Promise<MeLedger> => {
+        const [i, sa, m, aj] = await Promise.all([
+          db.select({ payload: invMeIngresos.payload }).from(invMeIngresos),
+          db.select({ payload: invMeSalidas.payload }).from(invMeSalidas),
+          db.select({ payload: invMeMaterials.payload }).from(invMeMaterials),
+          db.select({ payload: invAjustes.payload }).from(invAjustes),
+        ]);
+        return { ingresos: i.map((r) => r.payload as MeIngresoRow), salidas: sa.map((r) => r.payload as MeSalidaRow), materials: m.map((r) => r.payload as MeMaterial), ajustes: aj.map((r) => r.payload as StockAjuste) };
+      };
+      // Códigos afectados: los de las filas escritas, tanto como están ahora como como estaban en la base.
+      const prevById = new Map<string, string>();
+      const pre = await read();
+      for (const r of [...pre.ingresos, ...pre.salidas, ...pre.materials]) prevById.set(r.id, r.codigo ?? "");
+      const set = new Set<string>();
+      for (const r of [...meIngresos, ...meSalidas, ...meMaterials]) {
+        set.add(normalizeMeCodigo(r.codigo ?? ""));
+        set.add(normalizeMeCodigo(prevById.get(r.id) ?? ""));
+      }
+      set.delete("");
+      codes = [...set].sort();
+      for (const c of codes) await db.execute(sql`select pg_advisory_xact_lock(hashtext(${`genus-me-stock:${c}`}))`);
+      before = await read(); // ya con los códigos bloqueados
+    }
   async function upsertIdPayload(
     table:
       | typeof invMeIngresos
@@ -372,5 +405,20 @@ export async function persistInventorySnapshot(repo: MemoryInventoryRepo): Promi
         target: invAudit.id,
         set: { payload: row },
       });
+  }
+    if (before) {
+      const [i, sa, m, aj] = await Promise.all([
+        db.select({ payload: invMeIngresos.payload }).from(invMeIngresos),
+        db.select({ payload: invMeSalidas.payload }).from(invMeSalidas),
+        db.select({ payload: invMeMaterials.payload }).from(invMeMaterials),
+        db.select({ payload: invAjustes.payload }).from(invAjustes),
+      ]);
+      assertNoNewNegatives(codes, before, { ingresos: i.map((r) => r.payload as MeIngresoRow), salidas: sa.map((r) => r.payload as MeSalidaRow), materials: m.map((r) => r.payload as MeMaterial), ajustes: aj.map((r) => r.payload as StockAjuste) });
+    }
+  });
+  } catch (err) {
+    // Operación rechazada (p. ej. stock negativo): la base no cambió; se descarta lo mutado en memoria para que NO se reintente en el próximo guardado.
+    if (err instanceof MeNegativeStockError) await hydrateInventoryFromNeon(repo, { force: true }).catch(() => undefined);
+    throw err;
   }
 }

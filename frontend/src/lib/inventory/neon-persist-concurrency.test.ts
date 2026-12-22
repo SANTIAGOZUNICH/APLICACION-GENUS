@@ -17,7 +17,7 @@ vi.mock("@/lib/db/client", () => {
   };
   return {
     isDatabaseConfigured: () => true,
-    getDb: () => ({
+    getDb: () => { const dbo: Record<string, unknown> = {
       // Las lecturas de MP piden `orderBy(load_seq)`: el mock devuelve el orden de inserción (igual que la secuencia).
       select: () => ({
         from: (t: object) => {
@@ -27,7 +27,7 @@ vi.mock("@/lib/db/client", () => {
       }),
       // Backfill del orden de carga de MP: sin filas históricas pendientes.
       execute: async () => ({ rows: [] }),
-      transaction: async (fn: (tx: unknown) => unknown) => fn({ execute: async () => ({ rows: [] }) }),
+      transaction: async (fn: (tx: unknown) => unknown) => fn(dbo),
       insert: (t: object) => ({
         values: (v: { id?: string; payload: unknown }) => ({
           onConflictDoUpdate: async () => {
@@ -38,7 +38,7 @@ vi.mock("@/lib/db/client", () => {
           },
         }),
       }),
-    }),
+    }; return dbo; },
   };
 });
 

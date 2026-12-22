@@ -200,23 +200,25 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     expect((await payload("inv_me_ingresos", ids.ing2)).remitoNro).toBe(i2.remitoNro); // nada se escribió
   });
 
-  it("stock negativo por error de registro: se ve negativo, NO se lleva a 0 solo; se corrige con ajuste (motivo) o corrigiendo el movimiento", async () => {
+  it("negativo HISTÓRICO (cargado antes de la regla): se ve tal cual, NO se lleva a 0 solo; empeorarlo se rechaza y corregir el movimiento de origen lo mejora", async () => {
     const { patchMeSheetCells, adjustMeStockDb, meStockByCodigoDb, meMovementsDb } = await mod();
-    // caso real: la OA consumió 300 antes de que se cargue bien el ingreso (se tipeó 1 en vez de 120)
+    // caso real histórico: la OA consumió 300 antes de que se cargue bien el ingreso (la salida entró por SQL directo, como los datos viejos)
     const oaLate = randomUUID();
     await q("insert into inv_me_salidas (id, payload) values ($1, $2)", [oaLate, { id: oaLate, fecha: "2026-10-03", egresoNro: "E-LATE", cliente: "", remitoNro: "", descripcion: "Tapas IT", bultos: null, cantidad: 300, total: 300, control: false, entregado: true, comentarios: "Salida automática OA", materialId: ids.mat, codigo: COD, unidad: "u", origen: "OA", oaId: "oa-late", oaNumber: "OA-2026-001000", oaVersion: 1, materialLineId: "l", idempotencyKey: "oa-late:1:l", reverted: false, revertedAt: null, revertReason: null, createdBy: "it", updatedBy: "it", createdAt: T, updatedAt: T }]);
-    const i1 = await payload("inv_me_ingresos", ids.ing1);
-    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing1, field: "cantidad", value: "1", expectedVersion: String(i1.updatedAt) }]);
+    const { meMovementsDb: mm } = await mod();
     const neg = await meStockByCodigoDb(COD);
     expect(neg).toBeLessThan(0);
-    const { movimientos, stockActual } = await meMovementsDb(produccion, ids.mat);
+    const { movimientos, stockActual } = await mm(produccion, ids.mat);
     expect(stockActual).toBe(neg); // se muestra negativo, no se oculta ni se lleva a 0
     expect(movimientos.at(-1)!.saldo).toBe(neg);
-    // corrección del movimiento de origen (el ingreso real era de 420) → el saldo vuelve solo, sin forzar nada
-    const i1b = await payload("inv_me_ingresos", ids.ing1);
-    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing1, field: "cantidad", value: "420", expectedVersion: String(i1b.updatedAt), reason: "IT corrección de registro" }]);
-    expect(await meStockByCodigoDb(COD)).toBe(neg + 419);
-    expect(await meStockByCodigoDb(COD)).toBeGreaterThan(0);
+    // Empeorarlo (bajar un ingreso) se rechaza: el stock nunca queda más negativo
+    const i1 = await payload("inv_me_ingresos", ids.ing1);
+    await expect(patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing1, field: "cantidad", value: "1", expectedVersion: String(i1.updatedAt) }])).rejects.toThrow(/Stock insuficiente de IT-ME-TAPA/);
+    expect(await meStockByCodigoDb(COD)).toBe(neg);
+    // corrección del movimiento de origen (el ingreso real era de 420) → el saldo mejora solo, sin forzar nada
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing1, field: "cantidad", value: "420", expectedVersion: String(i1.updatedAt), reason: "IT corrección de registro" }]);
+    expect(await meStockByCodigoDb(COD)).toBe(neg + 300);
+    expect(await meStockByCodigoDb(COD)).toBeGreaterThanOrEqual(0);
     void adjustMeStockDb;
   });
 

@@ -232,19 +232,12 @@ export function assertNoSilentNegative(
   opts?: { allowNegativeStock?: boolean; negativeReason?: string }
 ): void {
   if (shortages.length === 0) return;
-  if (!opts?.allowNegativeStock) {
-    const detail = shortages
-      .map(
-        (s) =>
-          `${s.codigo} ${s.material}: stock ${s.stockDisponible}, solicitado ${s.cantidadSolicitada}, falta ${s.diferencia}`
-      )
-      .join("; ");
-    throw new InventoryValidationError(
-      `Stock ME insuficiente para entregar la OA. ${detail}`,
-      shortages
-    );
-  }
-  // El motivo es opcional (solo trazabilidad de la advertencia): un consumo real no se bloquea.
+  // El stock ME NUNCA queda negativo: ya no existe autorización para entregar con faltante (`allowNegativeStock` se ignora).
+  void opts;
+  const detail = shortages
+    .map((s) => `${s.codigo}: disponible ${s.stockDisponible}, faltan ${s.diferencia}`)
+    .join("; ");
+  throw new InventoryValidationError(`Stock ME insuficiente para entregar la OA. ${detail}`, shortages);
 }
 
 void randomUUID;

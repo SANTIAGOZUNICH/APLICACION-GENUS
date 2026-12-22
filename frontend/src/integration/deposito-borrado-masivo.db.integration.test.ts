@@ -147,6 +147,13 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito: borrado masivo en Postgres real${P
     await insertIngreso(51, 20);
     const salidaId = randomUUID();
     await q("insert into inv_me_salidas (id, payload) values ($1,$2)", [salidaId, { id: salidaId, fecha: "2026-10-02", egresoNro: "E-IT-BM", cliente: "", remitoNro: "", descripcion: "x", bultos: null, cantidad: 3, total: 3, control: false, entregado: false, comentarios: "", materialId: keep.matId, codigo: keep.codigo, unidad: "u", origen: "MANUAL", descuentaStock: true, motivoSalida: "DESCARTE", oaId: null, oaNumber: null, oaVersion: null, materialLineId: null, idempotencyKey: null, reverted: false, revertedAt: null, revertReason: null, createdBy: "it", updatedBy: "it", createdAt: T, updatedAt: T }]);
+    // Con una salida real que descuenta de ese ingreso, borrar TODO dejaría el código en negativo: se rechaza y no se borra nada.
+    const blocked = await call(DEP, { action: "bulk_delete", resource: "me_ingresos", payload: { scope: "all" } });
+    expect(blocked.status).toBe(422);
+    expect(blocked.json.error).toMatch(/Stock insuficiente de IT-BM-50/);
+    expect((await activeIngresoIds()).length).toBeGreaterThan(0);
+    // Sin esa salida descontando (solo registro), el borrado masivo procede.
+    await q("update inv_me_salidas set payload = payload || '{\"descuentaStock\": false}'::jsonb where id = $1", [salidaId]);
     const res = await call(DEP, { action: "bulk_delete", resource: "me_ingresos", payload: { scope: "all" } });
     expect(res.status).toBe(200);
     expect(res.json.data!.failed).toEqual([]);
@@ -156,7 +163,7 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito: borrado masivo en Postgres real${P
     // la salida es de OTRA tabla: sigue activa
     expect((await q("select payload from inv_me_salidas where id = $1", [salidaId]))[0]!.payload).toMatchObject({ reverted: false });
     const { meStockByCodigoDb } = await import("@/lib/inventory/me-planilla-db");
-    expect(await meStockByCodigoDb(keep.codigo)).toBe(-3); // sin ingresos vigentes, la salida real queda visible como saldo negativo (no se oculta ni se fuerza a 0)
+    expect(await meStockByCodigoDb(keep.codigo)).toBe(0); // sin ingresos vigentes ni salidas que descuenten: saldo 0 (nunca negativo)
     // repetir «toda la tabla» no falla ni duplica
     const again = await call(DEP, { action: "bulk_delete", resource: "me_ingresos", payload: { scope: "all" } });
     expect(again.json.data!.deleted).toEqual([]);

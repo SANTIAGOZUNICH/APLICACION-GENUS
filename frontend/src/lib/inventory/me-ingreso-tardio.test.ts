@@ -249,12 +249,12 @@ describe("Consumo OA no bloqueante (ledger)", () => {
     expect(consumos()).toHaveLength(1);
   });
 
-  it("assertNoSilentNegative: confirmar alcanza; el motivo es opcional", () => {
+  it("assertNoSilentNegative: el stock nunca queda negativo, ni siquiera con «confirmar» (la autorización ya no existe)", () => {
     const shortage = [
       { codigo: CODIGO, material: "FRASCO X", materialId: null, stockDisponible: 0, cantidadSolicitada: 600, diferencia: 600 },
     ];
     expect(() => assertNoSilentNegative(shortage, {})).toThrow();
-    expect(() => assertNoSilentNegative(shortage, { allowNegativeStock: true })).not.toThrow();
+    expect(() => assertNoSilentNegative(shortage, { allowNegativeStock: true })).toThrow(/Stock ME insuficiente/);
   });
 
   it("B/C: luego ingreso +1000 → 400, y reconsultar desde filas persistidas sigue en 400", () => {

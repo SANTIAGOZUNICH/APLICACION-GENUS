@@ -173,6 +173,23 @@ try {
   const dx = await env.page.request.post(`/api/v1/orders/${oaX}/deliver`, { data: { confirm: true, allowIncomplete: true, allowNegativeMeStock: true } });
   check("Código inexistente: error claro (400) y no se crea ningún material", dx.status() === 400 && /no existe en Inventario ME/.test(await dx.text()) && (await mats()).length === n0 && !(await matOf("ZZOA-NO-EXISTE")), `${dx.status()}`);
 
+  // ===== Stock insuficiente: nunca negativo, la OA conserva su contenido y NO queda entregada =====
+  const stBefore = await stockOf("ZZOA-ENV-002");
+  const oaS = await createOa(env.page, [{ codigo: "ZZOA-ENV-002", usados: String(stBefore + 100) }]);
+  const ds = await env.page.request.post(`/api/v1/orders/${oaS}/deliver`, { data: { confirm: true, allowIncomplete: true, allowNegativeMeStock: true, negativeMeStockReason: "forzar" } });
+  const dsText = await ds.text();
+  const rowS = await oaRow(oaS);
+  check("OA con stock insuficiente (aun con «permitir negativo»): rechazada con código, disponible y faltante", !ds.ok() && /ZZOA-ENV-002/.test(dsText) && new RegExp(`disponible ${stBefore}`).test(dsText) && /faltan 100/.test(dsText), `${ds.status()} ${dsText.slice(0, 160)}`);
+  check("La OA NO queda entregada, conserva lo cargado y el stock no cambió (nunca negativo)", rowS.status !== "COMPLETA" && rowS.status !== "COMPLETA_CON_PENDIENTES" && rowS.form_data.materials[0].usados === String(stBefore + 100) && (await stockOf("ZZOA-ENV-002")) === stBefore && (await salidasOa(oaS)).length === 0, String(rowS.status));
+  // Exacto: consume todo y deja exactamente 0
+  const oaE = await createOa(env.page, [{ codigo: "ZZOA-ENV-002", usados: String(stBefore) }]);
+  const de = await env.page.request.post(`/api/v1/orders/${oaE}/deliver`, { data: { confirm: true, allowIncomplete: true } });
+  check("Consumir todo el stock deja exactamente 0", de.ok() && (await waitDb(async () => (await stockOf("ZZOA-ENV-002")) === 0)), String(de.status()));
+  // Con 0 unidades ya no se puede entregar otra
+  const oaZ = await createOa(env.page, [{ codigo: "ZZOA-ENV-002", usados: "1" }]);
+  const dz = await env.page.request.post(`/api/v1/orders/${oaZ}/deliver`, { data: { confirm: true, allowIncomplete: true } });
+  check("Con 0 unidades no hay nuevo egreso", !dz.ok() && (await stockOf("ZZOA-ENV-002")) === 0 && (await salidasOa(oaZ)).length === 0, String(dz.status()));
+
   // ===== Anular: devuelve =====
   const pr = await openAs(E2E_USERS.produccion);
   const an = await pr.page.request.post(`/api/v1/orders/${oaId}/annul`, { data: { reason: "Anulada por prueba E2E" } });
