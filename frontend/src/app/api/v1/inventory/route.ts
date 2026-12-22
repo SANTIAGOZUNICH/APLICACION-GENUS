@@ -2,7 +2,8 @@ import { syncMeAfterWrite } from "@/lib/ubicaciones/me-sync-hooks";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
-import { mpStockBalances, osNotifications } from "@/lib/db/schema";
+import { invMeMaterials, mpStockBalances, osNotifications } from "@/lib/db/schema";
+import { eq } from "drizzle-orm";
 import { isFeatureSchemaReady } from "@/lib/db/feature-schema";
 import type { MpStockRow } from "@/lib/inventory/types";
 import { getInventoryService, memoryInventoryRepo } from "@/lib/inventory/get-inventory-service";
@@ -13,9 +14,9 @@ import {
 } from "@/lib/inventory/http";
 import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryFromNeon } from "@/lib/inventory/neon-persist";
 import { placeNewMeIngresos } from "@/lib/inventory/sheet-rows";
-import { InventoryForbiddenError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
+import { InventoryForbiddenError, InventoryValidationError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
-import { listMeIngresosDb, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
+import { listMeIngresosDb, patchMeSheetCells, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
 import { syncIngresoAfterWrite } from "@/lib/inventory/me-diferencia-db";
 import { ME_ALERT_NOTIFY_SECTORS, canViewMeInventarioScreen } from "@/lib/inventory/rbac";
 
@@ -133,8 +134,22 @@ export async function POST(request: Request) {
       await syncMeAfterWrite(actor, { resource: body.resource === "me_stock" ? "me_inventario" : body.resource, ids: [...(result.deleted ?? []), ...ids] });
       return NextResponse.json({ data: result, persistence: true });
     }
+    // Alta de un material directo en Inventario ME con stock inicial: el material se crea y el stock se carga como AJUSTE auditado (sin ingreso ficticio).
+    let stockInicial = 0;
+    if ((body.resource === "me_stock" || body.resource === "me_inventario") && body.action === "create" && body.payload && "stockInicial" in body.payload) {
+      const { stockInicial: raw, ...rest } = body.payload;
+      const n = Number(raw);
+      if (raw != null && raw !== "" && (!Number.isFinite(n) || n < 0 || n > 1_000_000_000)) throw new InventoryValidationError("Cantidad total: tiene que ser un número ≥ 0.");
+      stockInicial = Number.isFinite(n) ? n : 0;
+      body.payload = rest;
+    }
     const result = await mutateResource(ready.service, actor, body);
     await persistInventorySnapshot(memoryInventoryRepo);
+    if (stockInicial > 0) {
+      const mid = String((result as { id?: string } | null)?.id ?? "");
+      const [row] = await getDb().select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, mid));
+      if (row) await patchMeSheetCells(actor, "me_inventario", [{ id: mid, field: "stockTotal", value: String(stockInicial), expectedVersion: (row.payload as { updatedAt: string }).updatedAt, expectedValue: "" }]);
+    }
     if (body.resource === "me_ingresos" && body.action === "upsert") {
       // Alta o edición de un ingreso: se resuelve su pedido y se toma el snapshot de DIFERENCIA (best-effort, no deshace el ingreso).
       await syncIngresoAfterWrite(actor, (result as { id?: string }).id);

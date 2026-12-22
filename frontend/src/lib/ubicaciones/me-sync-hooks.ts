@@ -3,8 +3,8 @@ import { isDatabaseConfigured } from "@/lib/db/client";
 import { normalizeMeCodigo } from "@/lib/inventory/me-codigo";
 import type { InventoryActor } from "@/lib/inventory/inventory-service";
 import { getDb } from "@/lib/db/client";
-import { invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { inArray } from "drizzle-orm";
+import { depositoUbicacionItems, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
+import { eq, inArray } from "drizzle-orm";
 import { reconcileMeCodes, syncIngresoToMap, syncMaterialToMap } from "./service";
 
 /** Campos de una planilla que pueden cambiar el vínculo con el mapa. */
@@ -38,6 +38,13 @@ export async function syncMeAfterWrite(
         const p = m.payload as { codigo?: string; ubicacion?: string };
         codes.add(normalizeMeCodigo(p.codigo ?? ""));
         if (!input.fields || input.fields.includes("ubicacion")) await syncMaterialToMap(ubActor, m.id, p.ubicacion ?? "");
+        else if (input.fields.some((f) => f === "stockTotal" || f === "bultosStock")) {
+          // Ajuste manual del stock: si el material está ubicado en UNA sola posición (la declarada en la planilla), el cambio se refleja ahí; nunca se reparte entre posiciones.
+          const where = await db.select({ locationId: depositoUbicacionItems.locationId }).from(depositoUbicacionItems).where(eq(depositoUbicacionItems.meMaterialId, m.id));
+          const locs = [...new Set(where.map((w) => w.locationId))];
+          const declared = String(p.ubicacion ?? "").trim();
+          if (locs.length === 1 && declared && !/[,;/]/.test(declared)) await syncMaterialToMap(ubActor, m.id, declared);
+        }
       }
     }
     if (touchesIngreso) for (const id of ingresoIds) await syncIngresoToMap(ubActor, id);

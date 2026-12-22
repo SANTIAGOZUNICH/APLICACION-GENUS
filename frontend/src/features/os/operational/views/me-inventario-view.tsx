@@ -129,7 +129,7 @@ export function MeInventarioView() {
   );
 
   const cells = useMeSheetEditing<MeInventarioViewRow>("me_inventario", sectorId, canWrite, ME_CELL_FIELDS, reload);
-  // Filas en blanco al final: alta de un material nuevo (el stock arranca en 0; se carga con ingresos o escribiendo CANTIDAD TOTAL).
+  // Filas en blanco al final: alta de un material nuevo (CANTIDAD TOTAL opcional: se carga como ajuste auditado; sin ella arranca en 0).
   const draftRows = useMemo<GenusGridDraftRows | undefined>(
     () =>
       canWrite
@@ -148,7 +148,7 @@ export function MeInventarioView() {
               try {
                 await mutateInventory({ action: "create", resource: "me_stock", payload: r.payload });
                 await reload();
-                return { ok: true, message: "Material creado en el inventario (stock 0)." };
+                return { ok: true, message: "Material creado en el inventario." };
               } catch (e) {
                 return { ok: false, message: e instanceof InventoryClientError ? e.message : "No se pudo crear el material." };
               }
@@ -202,9 +202,7 @@ export function MeInventarioView() {
     <TwinShell title="Inventario ME">
       {banner && <CompactAlertBar items={[{ id: "banner", summary: banner, critical: true }]} testId="view-alert-bar" />}
       <p className="mb-3 text-xs text-[var(--os-text-muted)]">
-        Stock actual = Ingresos ME − consumos de OA entregadas − salidas manuales que descuentan (devolución, descarte,
-        traslado, muestra) + ajustes, agrupado por CÓDIGO. El stock no se escribe a mano: abrí «Stock» para ver los
-        movimientos, corregir el de origen o registrar un ajuste con motivo. Un stock negativo se muestra tal cual.
+        Se edita como una planilla: escribí la CANTIDAD TOTAL deseada (queda como ajuste auditado), agregá materiales en las filas en blanco y completá las columnas en cualquier orden. Los ingresos, egresos y consumos de OA siguen sumando y restando sobre el mismo stock.
       </p>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
