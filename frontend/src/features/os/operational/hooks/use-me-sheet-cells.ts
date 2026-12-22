@@ -26,7 +26,9 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
   canWrite: boolean,
   /** clave de columna de la tabla → campo del dominio (las que no estén quedan de solo lectura). */
   fieldOf: Record<string, string>,
-  reload: () => Promise<void> | void
+  reload: () => Promise<void> | void,
+  /** Se avisa apenas el servidor confirma un guardado (antes de recargar): la vista descarta listados que salieron ANTES de esa confirmación. */
+  onWritten?: (items: Array<Record<string, unknown> & { id?: string }>) => void
 ) {
   const onCellsCommit = useCallback(
     async (changes: GenusGridCellChange[]): Promise<GenusGridCommitResult> => {
@@ -35,7 +37,8 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
         return field ? [{ id: c.rowId, field, value: c.newValue, expectedVersion: c.rowVersion ?? "", reason: c.reason, expectedValue: c.oldValue }] : [];
       });
       const dropped = changes.filter((c) => !fieldOf[c.columnKey]).map((c) => ({ rowId: c.rowId, columnKey: c.columnKey }));
-      const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }> };
+      const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }>, items: [] as Array<Record<string, unknown> & { id?: string }> };
+      onWritten?.(res.items ?? []);
       // El servidor YA respondió: una recarga que falla NO convierte un guardado confirmado en «sin guardar».
       // Datos descriptivos: la recarga va en segundo plano (el guardado no espera). Salidas/Inventario: lo que mueve stock espera la recarga (Ingresos no: igual que Ingresos MP):
       // la próxima edición de esa fila necesita la versión nueva.
@@ -48,7 +51,7 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
       } else reloadInBackground(reload);
       return buildCellsCommitResult(payload, (f) => Object.keys(fieldOf).find((k) => fieldOf[k] === f) ?? "", res, dropped);
     },
-    [resource, fieldOf, reload]
+    [resource, fieldOf, reload, onWritten]
   );
 
   const edit = useCallback(

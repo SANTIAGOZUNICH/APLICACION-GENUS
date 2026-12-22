@@ -189,11 +189,22 @@ try {
   await c1.click();
   await dp.keyboard.press("Delete");
   check("vaciar UNA celda (Delete) se guarda vacía en la base", await waitDb(async () => (await q("select payload from inv_me_ingresos where id = $1", [ids[20].iid]))[0].payload.proveedor === ""));
-  await c1.click();
+  await dp.waitForTimeout(1500); // la hoja termina de acomodarse (scroll/recarga) antes del siguiente clic
+  const c1b = await cell(dp, nro(20), "PROVEEDOR"); // se vuelve a ubicar por el texto de la fila (la grilla virtualiza: un índice viejo apunta a otra fila)
+  await c1b.scrollIntoViewIfNeeded();
+  await dp.waitForTimeout(700);
+  await c1b.click();
   await dp.keyboard.press("Shift+ArrowDown");
   await dp.keyboard.press("Shift+ArrowDown");
+  await dp.screenshot({ path: `${OUT}/dbg-multi.png` });
+  console.log("DEBUG sel:", JSON.stringify(await dp.evaluate(() => [...document.querySelectorAll(".dsg-selection-rect")].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; }))), JSON.stringify(await dp.evaluate(() => [...document.querySelectorAll(".dsg-row:not(.dsg-row-header)")].map((r) => { const b = r.getBoundingClientRect(); return [Math.round(b.y), (r.querySelector(".genus-col-INGRESO\\ Nº input, input")?.value ?? "").slice(0, 14)]; }).filter((x) => x[0] > 0 && x[0] < 1200).slice(0, 14))));
+  dp.on("request", (rq) => { if (/inventory\/cells/.test(rq.url()) && rq.method() === "PATCH") console.log("DEBUG PATCH:", (rq.postData() ?? "").slice(0, 600)); });
+  dp.on("response", async (rs) => { if (/inventory\/cells/.test(rs.url()) && rs.request().method() === "PATCH") console.log("DEBUG RESP:", (await rs.text().catch(() => "")).slice(0, 600)); });
   await dp.keyboard.press("Delete");
+  await dp.waitForTimeout(2500);
+  console.log("DEBUG body:", JSON.stringify((await dp.evaluate(() => document.body.innerText)).split("\n").filter((l) => /protegid|no se vac|guard|error|conflicto/i.test(l)).slice(0, 6)));
   const multi = await waitDb(async () => (await Promise.all([20, 21, 22].map(async (n) => (await q("select payload from inv_me_ingresos where id = $1", [ids[n].iid]))[0].payload.proveedor))).every((v) => v === ""));
+  if (!multi) console.log("DEBUG multi:", JSON.stringify(await Promise.all([20, 21, 22, 23].map(async (n) => (await q("select payload->>'proveedor' p, payload->>'ingresoNro' i from inv_me_ingresos where id = $1", [ids[n].iid]))[0]))), JSON.stringify(await dp.evaluate(() => ({ sel: document.querySelectorAll(".dsg-selection-rect, .dsg-selection-col-marker").length, active: document.querySelector(".dsg-active-cell")?.closest(".dsg-row")?.textContent?.slice(0, 60), toasts: [...document.querySelectorAll("[data-testid=notif-toaster]")].map((e) => e.textContent?.slice(0, 200)) }))));
   check("vaciar VARIAS celdas seleccionadas se guarda en las 3 filas", multi);
   await dp.reload();
   await nav(dp, "Ingresos ME");

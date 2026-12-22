@@ -133,6 +133,60 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     await patchMeSheetCells(deposito, "me_ingresos", [{ id: ids.ing2, field: "cantidad", value: String(orig), expectedVersion: String(fin.updatedAt) }]);
   });
 
+  it("filas en blanco REALES al final de Ingresos ME: idempotentes y a prueba de concurrencia, no mueven stock, completables de a una celda y listadas desde PostgreSQL", async () => {
+    const { ensureBlankTail } = await import("@/lib/inventory/sheet-rows");
+    const { listMeIngresosDb, patchMeSheetCells, meStockByCodigoDb } = await mod();
+    const blankIds = async () => (await q("select id::text id from inv_me_ingresos where payload->>'createdBy' = $1 and coalesce(payload->>'codigo','')='' and coalesce(payload->>'fecha','')='' order by load_seq", [deposito.email])).map((r) => String(r.id));
+    const stockBefore = await meStockByCodigoDb(COD);
+    // Cuatro depósitos pidiendo «dejá 12 en blanco» a la vez: se crean exactamente 12 (ni 48).
+    await Promise.all([1, 2, 3, 4].map(() => ensureBlankTail(deposito, "me_ingresos", 12)));
+    expect((await blankIds()).length).toBe(12);
+    const again = await ensureBlankTail(deposito, "me_ingresos", 12);
+    expect(again.added).toBe(0);
+    expect((await blankIds()).length).toBe(12);
+    // «+ 10 filas»: agrega 10 más.
+    expect((await ensureBlankTail(deposito, "me_ingresos", 10, { append: true })).added).toBe(10);
+    expect((await blankIds()).length).toBe(22);
+    // No cambian el stock y se listan (como filas del final, con el orden de la hoja).
+    expect(await meStockByCodigoDb(COD)).toBe(stockBefore);
+    const listed = await listMeIngresosDb(deposito);
+    const blanks = await blankIds();
+    expect(blanks.every((id) => listed.some((r) => r.id === id))).toBe(true);
+    expect(listed.findIndex((r) => r.id === blanks[0])).toBeGreaterThan(listed.findIndex((r) => r.id === ids.ing1));
+    // Escribir UNA sola celda de una fila nueva: queda guardada (incompleta) y no suma stock; la fila sigue siendo la misma (nada la reemplaza).
+    const target = blanks[0]!;
+    const v0 = String((await payload("inv_me_ingresos", target)).updatedAt);
+    await patchMeSheetCells(deposito, "me_ingresos", [{ id: target, field: "proveedor", value: "SOLO PROVEEDOR", expectedVersion: v0 }]);
+    expect((await payload("inv_me_ingresos", target)).proveedor).toBe("SOLO PROVEEDOR");
+    expect(await meStockByCodigoDb(COD)).toBe(stockBefore);
+    // Una fila con algo escrito ya no cuenta como en blanco: «dejá 12» completa hasta 12 en blanco al final sin tocar la escrita.
+    await ensureBlankTail(deposito, "me_ingresos", 12);
+    expect((await payload("inv_me_ingresos", target)).proveedor).toBe("SOLO PROVEEDOR");
+    await q("delete from inv_me_ingresos where payload->>'createdBy' = $1 and coalesce(payload->>'codigo','')=''", [deposito.email]);
+  });
+
+  it("un ingreso NUEVO (formulario/Excel) ocupa la primera fila en blanco, no el final tras las vacías; una edición no se mueve", async () => {
+    const { ensureBlankTail, placeNewMeIngresos } = await import("@/lib/inventory/sheet-rows");
+    const { listMeIngresosDb } = await mod();
+    await ensureBlankTail(deposito, "me_ingresos", 12);
+    const newId = randomUUID();
+    const pl = { id: newId, fecha: "2026-11-05", ingresoNro: "", proveedor: "P-NUEVO", cliente: "", remitoNro: "R-NUEVO-1", codigo: COD, descripcionInsumo: "x", bultos: 1, cantidad: 3, total: 3, ubicacion: "", materialId: null, createdBy: deposito.email, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await q("insert into inv_me_ingresos (id, payload, updated_at, seq_criterio) values ($1::uuid, $2::jsonb, now(), 'alta')", [newId, JSON.stringify(pl)]);
+    const before = (await listMeIngresosDb(deposito)).map((r) => r.id);
+    expect(before[before.length - 1]).toBe(newId); // quedó al final, detrás de las vacías
+    expect((await placeNewMeIngresos(deposito, [newId])).placed).toBe(1);
+    const after = await listMeIngresosDb(deposito);
+    const idx = after.findIndex((r) => r.id === newId);
+    const blankIdx = after.findIndex((r, i) => i > idx && !String(r.codigo ?? "") && !String(r.fecha ?? ""));
+    expect(idx).toBeLessThan(after.length - 11); // quedó delante de la cola de vacías
+    expect(blankIdx).toBe(idx + 1);
+    expect(after.length).toBe(before.length - 1); // la vacía usada se retiró: no crece la planilla
+    // Repetirlo (o editar una fila ya ubicada) no la mueve.
+    expect((await placeNewMeIngresos(deposito, [newId])).placed).toBe(0);
+    expect((await listMeIngresosDb(deposito)).findIndex((r) => r.id === newId)).toBe(idx);
+    await q("delete from inv_me_ingresos where id = $1::uuid or (payload->>'createdBy' = $2 and coalesce(payload->>'codigo','')='')", [newId, deposito.email]);
+  });
+
   it("duplicados: un ingreso no puede quedar igual a otro (mismo remito, código, cantidad y fecha)", async () => {
     const { patchMeSheetCells } = await mod();
     const i1 = await payload("inv_me_ingresos", ids.ing1);

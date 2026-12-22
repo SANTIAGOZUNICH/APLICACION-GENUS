@@ -241,8 +241,9 @@ try {
     await p.screenshot({ path: `${OUT}/${t.resource}.png` });
   }
 
+  // Ingresos ME ya NO tiene borradores (filas reales en blanco como Ingresos MP): su edición sin Enter, persistencia y recarga se prueban en ingresos-me-crear / ingresos-me.
   // 2) edición tipo Sheets: 20 celdas seguidas SIN Enter (Tab / clic / flechas), reload y persistencia (Stock y Ingresos MP / ME)
-  for (const t of TABS.slice(0, 3)) {
+  for (const t of TABS.slice(0, 2)) {
     await p.goto("/mi-trabajo");
     await nav(p, t.label);
     await p.locator('[data-testid$="-grid"] .dsg-container').first().waitFor({ timeout: 120_000 });

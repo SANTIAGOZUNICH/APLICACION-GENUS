@@ -233,3 +233,84 @@ export async function placeNewRowsAfterLastWritten(tx: Tx, table: NewRowTable, n
     current = await orderedRows(tx, table);
   }
 }
+
+/** Una fila de Ingresos ME está «en blanco» si no tiene NADA escrito a mano (las anuladas no cuentan ni como vacías ni como escritas). */
+const ME_INGRESO_BLANK_SQL = `case when coalesce(payload->>'anulado','false') = 'true' then 'hidden' when ${["fecha", "ingresoNro", "proveedor", "cliente", "producto", "remitoNro", "codigo", "descripcionInsumo", "ubicacion"]
+  .map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '') = ''`)
+  .join(" and ")} and ${["bultos", "cantidad", "total"].map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '0') ~ '^-?0*[.,]?0*$'`).join(" and ")} then 'blank' else 'data' end`;
+
+/**
+ * Filas en blanco al final de Ingresos ME como FILAS REALES (la misma planilla que Ingresos MP: se escribe directo, sin «borradores»):
+ * deja al menos `target` filas vacías a continuación de la última escrita. Idempotente y a prueba de concurrencia (dos depósitos a la vez
+ * no duplican: la cuenta y el alta ocurren bajo el candado de la planilla). Una fila vacía no tiene código ni cantidad: no suma ni descuenta stock.
+ */
+export async function ensureBlankTail(actor: InventoryActor, resource: "me_ingresos", target: number, options: { append?: boolean } = {}): Promise<{ added: number }> {
+  await open(actor, resource);
+  const want = Math.max(1, Math.min(100, Math.trunc(Number.isFinite(target) ? target : 10)));
+  const table = TABLE[resource];
+  return getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK[resource]}))`);
+    let have = 0;
+    if (!options.append) {
+      const res = (await tx.execute(sql.raw(`select (${ME_INGRESO_BLANK_SQL}) as kind from "${table}" order by load_seq desc`))) as unknown as { rows: Array<{ kind: "hidden" | "blank" | "data" }> };
+      for (const r of res.rows) {
+        if (r.kind === "hidden") continue;
+        if (r.kind === "data") break;
+        have += 1;
+      }
+    }
+    const need = want - have;
+    if (need <= 0) return { added: 0 };
+    const now = new Date().toISOString();
+    for (let i = 0; i < need; i++) {
+      const id = randomUUID();
+      const payload = blankSheetPayload(resource, id, actor.email, now);
+      await tx.execute(sql`insert into ${sql.raw(`"${table}"`)} (id, payload, updated_at, seq_criterio) values (${id}::uuid, ${JSON.stringify(payload)}::jsonb, now(), 'alta')`);
+    }
+    const a = audit(actor, resource, "tail", "ensure_blank_rows", null, { added: need, target: want });
+    await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    return { added: need };
+  });
+}
+
+/**
+ * Un ingreso ME NUEVO (formulario, Excel, remito) ocupa la primera fila en blanco inmediatamente debajo de la última escrita —como en Ingresos MP—
+ * en vez de quedar al final, detrás de las filas en blanco y fuera de pantalla. Solo mueve filas que están DESPUÉS de esa cola de vacías (un alta);
+ * una edición de una fila ya ubicada no se toca. La fila en blanco usada se retira (sin datos ni referencias). Idempotente, bajo el candado de la planilla.
+ */
+export async function placeNewMeIngresos(actor: InventoryActor, newIds: string[]): Promise<{ placed: number }> {
+  const ids = newIds.filter((i) => UUID.test(i));
+  if (ids.length === 0) return { placed: 0 };
+  await open(actor, "me_ingresos");
+  const table = TABLE.me_ingresos;
+  return getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK.me_ingresos}))`);
+    const res = (await tx.execute(sql.raw(`select id::text as id, load_seq::float8 as seq, (${ME_INGRESO_BLANK_SQL}) as kind from "${table}" order by load_seq desc`))) as unknown as {
+      rows: Array<{ id: string; seq: number; kind: "hidden" | "blank" | "data" }>;
+    };
+    const fresh = new Set(ids);
+    const blanks: Array<{ id: string; seq: number }> = []; // de arriba hacia abajo
+    for (const r of res.rows) {
+      if (fresh.has(r.id) || r.kind === "hidden") continue;
+      if (r.kind === "data") break;
+      blanks.unshift({ id: r.id, seq: Number(r.seq) });
+    }
+    if (blanks.length === 0) return { placed: 0 };
+    let current = await orderedRows(tx, table);
+    const sortedNew = ids
+      .map((id) => current.find((r) => r.id === id))
+      .filter((r): r is SeqRow => Boolean(r))
+      .sort((a, b) => a.seq - b.seq);
+    let placed = 0;
+    for (const n of sortedNew) {
+      const target = blanks[0];
+      if (!target || n.seq < target.seq) continue; // ya está arriba de la cola de vacías: es una edición, no un alta al final
+      blanks.shift();
+      await applySeq(tx, table, planMove(current, n.id, target.id));
+      await tx.execute(sql.raw(`delete from "${table}" where id = '${target.id}'::uuid and (${ME_INGRESO_BLANK_SQL}) = 'blank'`));
+      current = await orderedRows(tx, table);
+      placed += 1;
+    }
+    return { placed };
+  });
+}

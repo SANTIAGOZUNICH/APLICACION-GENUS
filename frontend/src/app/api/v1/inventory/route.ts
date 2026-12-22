@@ -11,9 +11,10 @@ import {
   resolveInventoryActor,
 } from "@/lib/inventory/http";
 import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryFromNeon } from "@/lib/inventory/neon-persist";
+import { placeNewMeIngresos } from "@/lib/inventory/sheet-rows";
 import { InventoryForbiddenError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
-import { recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
+import { listMeIngresosDb, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
 import { syncIngresoAfterWrite } from "@/lib/inventory/me-diferencia-db";
 import { ME_ALERT_NOTIFY_SECTORS, canViewMeInventarioScreen } from "@/lib/inventory/rbac";
 
@@ -57,17 +58,21 @@ const MP_RESOURCES = new Set(["mp_stock", "mp_ingresos", "mp_control", "mp_compr
 
 export async function GET(request: Request) {
   try {
+    const { searchParams } = new URL(request.url);
+    const resource = searchParams.get("resource") ?? "me_ingresos";
+    // Ingresos ME (planilla): se lee directo de PostgreSQL, sin hidratar toda la memoria del proceso (más rápido y nunca desactualizado).
+    if (resource === "me_ingresos" && searchParams.get("includeAnulado") === "1") {
+      const blocked = ensureInventoryPersistenceReady();
+      if (blocked) return blocked;
+      const actor = await resolveInventoryActor(request);
+      return NextResponse.json({ data: await listMeIngresosDb(actor), persistence: true });
+    }
     const ready = await readyService();
     if ("blocked" in ready) return ready.blocked;
     const actor = await resolveInventoryActor(request);
-    const { searchParams } = new URL(request.url);
-    const resource = searchParams.get("resource") ?? "me_ingresos";
     if (resource === "me_inventario" && !canViewMeInventarioScreen(actor.sector, actor.isSuperadmin)) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_inventario.`);
     // Ingresos: el historial permanente (incluye anulados, marcados) se pide explícitamente; el listado clásico no cambia.
-    let data =
-      resource === "me_ingresos" && searchParams.get("includeAnulado") === "1"
-        ? ready.service.listMeIngresosHistorial(actor)
-        : await listResource(ready.service, actor, resource);
+    let data = await listResource(ready.service, actor, resource);
     if (resource === "mp_stock") data = await withLedgerStock(data as MpStockRow[]);
     return NextResponse.json({ data, persistence: true });
   } catch (err) {
@@ -130,6 +135,13 @@ export async function POST(request: Request) {
     if (body.resource === "me_ingresos" && body.action === "upsert") {
       // Alta o edición de un ingreso: se resuelve su pedido y se toma el snapshot de DIFERENCIA (best-effort, no deshace el ingreso).
       await syncIngresoAfterWrite(actor, (result as { id?: string }).id);
+      // Como en Ingresos MP: el alta ocupa la primera fila en blanco de la planilla (no queda al final, fuera de pantalla). No toca ediciones.
+      try {
+        const newId = (result as { id?: string }).id;
+        if (newId) await placeNewMeIngresos(actor, [newId]);
+      } catch (err) {
+        console.error("[inventory] ubicar ingreso ME en la planilla", err);
+      }
     }
     return NextResponse.json({ data: result, persistence: true });
   } catch (err) {
