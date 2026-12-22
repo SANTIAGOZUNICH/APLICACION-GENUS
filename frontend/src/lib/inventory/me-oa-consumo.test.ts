@@ -133,4 +133,31 @@ describe("consumo OA → Inventario ME", () => {
     const dg = { email: "mp@laboratoriogenus.com.ar", sector: "MATERIA_PRIMA" as SectorId };
     expect(svc.getMeMaterialById(dg, m.id)!.stockActual).toBe(svc.getMeMaterialById(deposito, m.id)!.stockActual);
   });
+
+  it("ejemplo: ENV-001 con 5.000 y consumo real 1.200 → el MISMO registro queda en 3.800; sin fila nueva ni negativa", () => {
+    const m = svc.createMeMaterial(deposito, { codigo: "ENV-001", descripcion: "Envase 30 ml", cliente: "Cliente X" });
+    svc.upsertMeIngreso(deposito, { codigo: "ENV-001", descripcionInsumo: "Envase 30 ml", bultos: 1, cantidad: 5000, materialId: m.id });
+    const mats = svc.listMeMaterials(deposito).length;
+    const ingresos = repo.listMeIngresos().length;
+    applyOaDeliveryToMe(svc, produccion, makeOa("oa-9", "OA-2026-000009", "1200", "env-001"), OPTS);
+    expect(stock(m.id)).toBe(3800);
+    expect(svc.listMeMaterials(deposito)).toHaveLength(mats);
+    expect(repo.listMeIngresos()).toHaveLength(ingresos); // ninguna fila de ingreso (ni negativa)
+    expect(svc.getMeMaterialById(deposito, m.id)).toMatchObject({ codigo: "ENV-001", descripcion: "Envase 30 ml", cliente: "Cliente X" });
+    const mov = repo.listMeSalidas().filter((s) => s.origen === "OA");
+    expect(mov).toHaveLength(1);
+    expect(mov[0].materialId).toBe(m.id);
+  });
+
+  it("código repetido en dos materiales activos: exige elegir (materialId) y no descuenta de ninguno", () => {
+    const a = svc.createMeMaterial(deposito, { codigo: "DUP-1", descripcion: "A" });
+    svc.upsertMeIngreso(deposito, { codigo: "DUP-1", descripcionInsumo: "A", bultos: 1, cantidad: 100, materialId: a.id });
+    repo.upsertMeMaterial({ ...a, id: "otro-dup", descripcion: "B" }); // duplicado histórico
+    const oa = makeOa("oa-d", "OA-2026-000010", "10", "DUP-1");
+    expect(() => applyOaDeliveryToMe(svc, produccion, oa, OPTS)).toThrow(/elegí el material/);
+    expect(stock(a.id)).toBe(100);
+    oa.formData.kind === "OA" && (oa.formData.materials[0].materialId = a.id);
+    applyOaDeliveryToMe(svc, produccion, oa, OPTS);
+    expect(stock(a.id)).toBe(90);
+  });
 });

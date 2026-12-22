@@ -1222,7 +1222,14 @@ export class OrdersService {
       );
       const { InventoryValidationError } = await import("@/lib/inventory/inventory-service");
       await hydrateInventoryFromNeon(memoryInventoryRepo);
-      const shortages = previewOaMeShortages(getInventoryService(), actor, current);
+      let shortages: ReturnType<typeof previewOaMeShortages>;
+      try {
+        shortages = previewOaMeShortages(getInventoryService(), actor, current);
+      } catch (err) {
+        // Código inexistente o ambiguo en el Inventario ME: error claro para el operario (no se crea ni se descuenta nada).
+        if (err instanceof InventoryValidationError) throw new OrdersValidationError(err.message);
+        throw err;
+      }
       try {
         assertNoSilentNegative(shortages, {
           allowNegativeStock: opts?.allowNegativeMeStock,

@@ -18,6 +18,7 @@
     "test:e2e:remito-consolidado": "bash scripts/e2e/run-remito-consolidado-local.sh",
     "test:e2e:edicion-robusta": "bash scripts/e2e/run-edicion-robusta-local.sh",
     "test:e2e:ingresos-me": "bash scripts/e2e/run-ingresos-me-local.sh",
+    "test:e2e:oa-codigo-me": "bash scripts/e2e/run-oa-codigo-me-local.sh",
     "test:e2e:ingresos-me-crear": "bash scripts/e2e/run-ingresos-me-crear-local.sh",
     "test:e2e:grilla-estilo-sheets": "bash scripts/e2e/run-grilla-estilo-sheets-local.sh",
     "test:e2e:deposito-general": "GENUS_E2E_PRODUCTION_BUILD=1 GENUS_E2E_FAKE_LIVE_SYNC=1 GENUS_E2E_VALIDATE_SCRIPT=scripts/e2e/deposito-general-validate.mjs bash scripts/e2e/run-portal-e2e-local.sh",

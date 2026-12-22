@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
+import { MeCodigoInput } from "./me-codigo-input";
 import { Button } from "@/components/ui/button";
 import {
   emptyOaOperario,
@@ -486,14 +487,17 @@ export function OaSimpleWizard({
                       />
                     </td>
                     <td className="border px-1 py-1">
-                      <input
+                      <MeCodigoInput
                         className={inputClass(locked)}
                         value={m.codigo}
+                        cliente={simple.client}
                         disabled={locked}
-                        onChange={(e) =>
+                        onChange={(n) =>
                           set({
                             materials: patchMaterial(simple.materials, m.id, {
-                              codigo: e.target.value,
+                              codigo: n.codigo,
+                              materialId: n.materialId,
+                              ...(n.descripcion && !m.nombreInsumo.trim() ? { nombreInsumo: n.descripcion } : {}),
                             }),
                           })
                         }
