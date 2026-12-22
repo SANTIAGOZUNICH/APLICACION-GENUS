@@ -1231,10 +1231,7 @@ export class OrdersService {
         throw err;
       }
       try {
-        assertNoSilentNegative(shortages, {
-          allowNegativeStock: opts?.allowNegativeMeStock,
-          negativeReason: opts?.negativeMeStockReason,
-        });
+        assertNoSilentNegative(shortages);
       } catch (err) {
         if (err instanceof InventoryValidationError) {
           throw new MeStockShortageError(
@@ -1368,12 +1365,27 @@ export class OrdersService {
       );
       const { applyOaDeliveryToMe } = await import("@/lib/inventory/me-oa-bridge");
       await hydrateInventoryFromNeon(memoryInventoryRepo);
-      applyOaDeliveryToMe(getInventoryService(), actor, updated, {
-        allowNegativeStock: opts?.allowNegativeMeStock,
-        negativeReason: opts?.negativeMeStockReason,
-        includeDesechados: opts?.includeDesechadosMe,
-      });
-      await persistInventorySnapshot(memoryInventoryRepo);
+      try {
+        applyOaDeliveryToMe(getInventoryService(), actor, updated, { includeDesechados: opts?.includeDesechadosMe });
+        // La persistencia es UNA transacción con la guarda de stock negativo: si dos entregas compiten por el mismo stock, la segunda falla entera.
+        await persistInventorySnapshot(memoryInventoryRepo);
+      } catch (err) {
+        // La OA NO queda entregada si sus movimientos de ME fallaron: se restituye su estado anterior (el contenido cargado se conserva) y se re-hidrata la memoria.
+        await hydrateInventoryFromNeon(memoryInventoryRepo, { force: true }).catch(() => undefined);
+        await this.repo
+          .updateOrderOptimistic(id, updated.version, {
+            status: current.status,
+            completedAt: current.completedAt ?? null,
+            completedBy: current.completedBy ?? null,
+            updatedBy: actor.email,
+            formData: current.formData,
+            completionPercentage: current.completionPercentage,
+          } as never)
+          .catch((e) => console.error("[orders] no se pudo restituir la OA tras un fallo de stock ME", e));
+        const status = (err as { status?: number } | null)?.status;
+        if (err instanceof Error && (err.name === "MeNegativeStockError" || status === 422)) throw new OrdersValidationError(err.message);
+        throw err;
+      }
     }
 
     await this.repo.insertOrderVersion({

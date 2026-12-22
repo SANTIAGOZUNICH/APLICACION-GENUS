@@ -44,11 +44,13 @@ import { buildMeMovements, computeMeStock, type MeMovement } from "./me-stock-ca
 import type { StockAjuste } from "./memory-repo";
 import { canReadInventory, canWriteInventory } from "./rbac";
 import { reprocessIngreso } from "./me-producto-link";
+import { assertNoNewNegatives, MeNegativeStockError } from "./me-stock-guard";
 import type { InventoryAudit, MeIngresoRow, MeMaterial, MeSalidaRow } from "./types";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 type AnyRow = Record<string, unknown> & { id: string; updatedAt: string };
 
+export { MeNegativeStockError };
 export class MeSheetConflictError extends Error {
   status = 409;
   code = "CONFLICT";
@@ -116,7 +118,16 @@ export function auditRow(actor: InventoryActor, module: string, entityId: string
 async function ensureMaterialForCodigo(tx: Tx, codigo: string, hint: { descripcion?: string; cliente?: string; ubicacion?: string; unidad?: string }, actor: InventoryActor): Promise<string> {
   const rows = await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials);
   const found = rows.map((r) => r.payload as MeMaterial).filter((m) => normalizeMeCodigo(m.codigo) === codigo).sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)) || a.id.localeCompare(b.id))[0];
-  if (found) return found.id;
+  if (found) {
+    // Solo había un material ARCHIVADO con ese código: se reactiva (como el alta por servicio) para que el ingreso impacte en una fila visible de Inventario ME.
+    if (found.archived) {
+      const back: MeMaterial = { ...found, archived: false, archivedAt: null, archivedBy: null, archivedReason: null, updatedAt: new Date().toISOString() };
+      await tx.update(invMeMaterials).set({ payload: back, updatedAt: new Date(back.updatedAt) }).where(eq(invMeMaterials.id, found.id));
+      const a = auditRow(actor, "me_stock", found.id, "restore", { archived: true }, { archived: false }, "Reactivado por un ingreso con su código");
+      await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    }
+    return found.id;
+  }
   const now = new Date().toISOString();
   const mat: MeMaterial = {
     id: randomUUID(), codigo, descripcion: hint.descripcion?.trim() || codigo, cliente: hint.cliente ?? "", ubicacion: hint.ubicacion ?? "", unidad: hint.unidad || "u",
@@ -229,6 +240,8 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
     if (resource !== "me_inventario") {
       await lockCodigos(tx, prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]));
     }
+    // Libro mayor ANTES (con los códigos ya bloqueados): la guarda de stock negativo compara contra esto.
+    const ledgerBefore = resource !== "me_inventario" && prepared.length ? await loadLedgerInputs(tx) : null;
     for (const p of prepared) {
       if (resource !== "me_inventario" && p.changed.includes("codigo")) {
         p.next.materialId = await ensureMaterialForCodigo(tx, String(p.next.codigo), { descripcion: String(p.next.descripcionInsumo ?? p.next.descripcion ?? ""), cliente: String(p.next.cliente ?? ""), ubicacion: String(p.next.ubicacion ?? ""), unidad: String(p.next.unidad ?? "u") }, actor);
@@ -238,6 +251,11 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const fields = [...p.changed, ...(p.changed.some((f) => f === "bultos" || f === "cantidad") ? ["total"] : [])];
       const a = auditRow(actor, meSheetModule(resource), p.id, "cell_edit", Object.fromEntries(fields.map((f) => [f, p.before[f] ?? null])), Object.fromEntries(fields.map((f) => [f, p.next[f] ?? null])), reasons.get(p.id) ?? null);
       await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    }
+    if (ledgerBefore) {
+      // Nunca stock negativo: editar/borrar un ingreso o subir una salida no puede dejar un código por debajo de 0 (todo-o-nada: se revierte la transacción).
+      const ledgerAfter = await loadLedgerInputs(tx);
+      assertNoNewNegatives(prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]), ledgerBefore, ledgerAfter);
     }
     // Ingreso editado (producto, cliente, código o cantidades): se resuelve su pedido por cliente + producto y se RECALCULA su
     // snapshot de DIFERENCIA (el resultado anterior queda en la auditoría). Sin tocar stock.
@@ -299,6 +317,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const seen = parseDisplayedNumber(op.c.expectedValue);
       if (op.c.field === "stockTotal" && seen != null && Math.abs(seen - stock) > 1e-9) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}). Revisá antes de ajustar.`);
       if (Math.abs(target - stock) < 1e-9) continue; // ya es ese valor: nada que ajustar
+      if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);
       await adjustInTx(tx, actor, { materialId: mat.id, newStock: target, motivo: reasons.get(mat.id) ?? ME_SHEET_AUTO_ADJUST_REASON, tipo: "CORRECCION_ERROR_REGISTRO", stockNow: stock, material: mat });
       const at = items.findIndex((x) => x.id === mat.id);
       const upd = { ...mat, stockActual: target } as unknown as AnyRow;

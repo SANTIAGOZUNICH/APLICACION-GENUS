@@ -191,6 +191,11 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: ingresos, stock y entregas a Pr
   });
 
   it("13) corregir un ingreso (anular) queda auditado, conserva la fila y ajusta el stock; MP no se toca; Producción solo consulta", async () => {
+    // Anular un ingreso que ya se consumió dejaría el código negativo: se rechaza (no se pierde nada).
+    const rejected = await request((s) => s.anularMeIngreso(dep, "a2222222-2222-4222-8222-222222222222", "carga errónea")).then(() => null, (e: Error) => e);
+    expect(rejected?.message).toMatch(/Stock insuficiente de IT-ST-CAJA-OTRO/);
+    // Con stock de sobra (ingreso compensatorio real), la anulación procede.
+    await request((s) => s.upsertMeIngreso(dep, { codigo: COD_OTRO, descripcionInsumo: "Caja otro", bultos: 1, cantidad: 100, fecha: "2026-11-04", remitoNro: "R-IT-ST-COMP" }));
     const before = await stock(COD_OTRO);
     await request((s) => s.anularMeIngreso(dep, "a2222222-2222-4222-8222-222222222222", "carga errónea"));
     expect(await stock(COD_OTRO)).toBe(before - 700);
