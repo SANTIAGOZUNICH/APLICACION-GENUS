@@ -326,18 +326,14 @@ try {
   check("13) descriptivo con datos viejos en la 2.ª sesión: gana la última edición (Postgres = VALOR-B), sin bloqueo", (await dbField(`${TAG}4`, "producto")) === "VALOR-B");
   check("13b) y no aparece ningún conflicto ni barra roja en la 2.ª sesión", (await SB.failedBar().count()) === 0 && (await S.failedBar().count()) === 0);
   await B.page.screenshot({ path: `${OUT}/03-conflicto.png` });
-  // Cantidades (mueven stock): una 2.ª sesión con datos viejos NO pisa el valor de la 1.ª.
+  // Cantidades: como Ingresos MP, gana la ÚLTIMA edición (sin 409 falso). El stock es CALCULADO (Σ ingresos), así que queda exacto con el valor final y sin sumar dos veces.
   await S.type(`${TAG}4`, "CANTIDAD", "11", { confirm: true });
   await S.settled();
   await SB.type(`${TAG}4`, "CANTIDAD", "22", { confirm: true });
-  await waitFor(async () => (await SB.failedBar().count()) > 0, 20_000);
-  check("13c) cantidad con datos viejos: NO pisa (Postgres conserva 11) y se informa el motivo", (await dbField(`${TAG}4`, "cantidad")) === 11 && (await SB.failedBar().count()) > 0, (await SB.failedBar().count()) ? (await SB.failedBar().innerText()).slice(0, 160) : "sin barra");
-  const reint = SB.failedBar().getByRole("button", { name: "Reintentar" });
-  if (await reint.count()) { await reint.first().click(); await B.page.waitForTimeout(2500); }
-  check("13d) tras reintentar, la cantidad sigue protegida (11) y solo queda Descartar", (await dbField(`${TAG}4`, "cantidad")) === 11 && !(await SB.failedBar().getByRole("button", { name: "Reintentar" }).count()));
-  if (await SB.failedBar().getByRole("button", { name: "Descartar" }).count()) await SB.failedBar().getByRole("button", { name: "Descartar" }).first().click();
-  await B.page.waitForTimeout(500);
-  check("13e) Descartar limpia el aviso y la hoja muestra el valor vigente 11", (await SB.failedBar().count()) === 0 && Number((await SB.value(`${TAG}4`, "CANTIDAD")).replace(",", ".")) === 11);
+  await waitFor(async () => (await dbField(`${TAG}4`, "cantidad")) === 22, 20_000);
+  await B.page.waitForTimeout(1500);
+  check("13c) cantidad con datos viejos en la 2.ª sesión: gana la última edición (Postgres = 22), sin conflicto falso ni barra roja", (await dbField(`${TAG}4`, "cantidad")) === 22 && (await SB.failedBar().count()) === 0 && (await S.failedBar().count()) === 0);
+  check("13e) la 2.ª sesión muestra el valor vigente 22", Number((await SB.value(`${TAG}4`, "CANTIDAD")).replace(",", ".")) === 22);
 
   // ─── errores permanentes de validación: una vez, sin «Reintentar» ───
   await S.type(`${TAG}6`, "REMITO Nº", `${TAG}5`); // mismo remito + código + cantidad + fecha que R5 → duplicado

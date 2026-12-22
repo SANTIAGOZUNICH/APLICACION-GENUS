@@ -507,3 +507,29 @@ export async function adjustMeStockDb(...args: Parameters<typeof adjustMeStockDb
     triggerMeControlSync();
   }
 }
+
+/**
+ * Listado de Ingresos ME leído DIRECTO de PostgreSQL (orden de la hoja = load_seq). No hidrata ni reemplaza el repositorio en memoria del
+ * proceso: una lectura nunca puede pisar ni retrasar una escritura de otra petición, y siempre ve lo último guardado.
+ * Mismo resultado que `listMeIngresosHistorial` (incluye anulados, marcados; agrega la unidad del material).
+ */
+export async function listMeIngresosDb(actor: InventoryActor): Promise<Array<MeIngresoRow & { unidad: string }>> {
+  if (!actor.isSuperadmin && !canReadInventory(actor.sector, "me_ingresos")) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_ingresos.`);
+  const db = getDb();
+  const [ings, mats] = await Promise.all([
+    db.select({ payload: invMeIngresos.payload }).from(invMeIngresos).orderBy(invMeIngresos.loadSeq),
+    db.select({ payload: invMeMaterials.payload }).from(invMeMaterials),
+  ]);
+  const byId = new Map<string, MeMaterial>();
+  const byCode = new Map<string, MeMaterial>();
+  for (const m of mats) {
+    const mat = m.payload as MeMaterial;
+    byId.set(mat.id, mat);
+    if (!byCode.has(normalizeMeCodigo(mat.codigo))) byCode.set(normalizeMeCodigo(mat.codigo), mat);
+  }
+  return ings.map((r) => {
+    const row = r.payload as MeIngresoRow;
+    const mat = (row.materialId ? byId.get(row.materialId) : null) ?? byCode.get(normalizeMeCodigo(row.codigo));
+    return { ...row, unidad: mat?.unidad ?? "" };
+  });
+}

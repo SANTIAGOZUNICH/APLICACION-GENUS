@@ -7,13 +7,13 @@ import { SyncStatus, listSignature, useAutoSync } from "../lib/use-auto-sync";
 import { ClipboardPaste, History, Plus, RotateCcw } from "lucide-react";
 import { MeHistoryDialog } from "@/features/os/operational/components/me-history-dialog";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
-import { isPermanentHttpStatus } from "@/features/os/operational/hooks/sheet-commit-result";
 import { Button } from "@/components/ui/button";
 import { TwinShell } from "@/features/os/shell/twin-shell";
 import {
   fetchInventory,
   bulkDeleteInventory,
   mutateInventory,
+  ensureBlankIngresoRows,
   InventoryClientError,
 } from "@/features/os/operational/adapters/inventory-client";
 import { ExcelPasteDialog } from "@/features/os/operational/components/excel-paste-dialog";
@@ -22,11 +22,7 @@ import {
 } from "../components/list-selection-mode";
 import { displayCell, multiplyTotal, parseOptionalNumber } from "@/lib/inventory/calcs";
 import { ME_INGRESO_COLUMNS, type MeIngresoRow } from "@/lib/inventory/types";
-import { ME_INGRESO_DRAFT_CREATE_KEYS, ME_INGRESO_DRAFT_REQUIRED_KEYS, meIngresoPayloadFromDraft } from "@/lib/inventory/me-draft-rows";
-import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
-import type { GenusGridDraftRows } from "@/components/data-grid/genus-grid";
 import { canWriteInventory } from "@/lib/inventory/rbac";
-import { validateMeSheetValue } from "@/lib/inventory/me-sheet-edit";
 import { MeDiferenciaCell, MePedidoPicker, ingresoDifClass, ingresoDifText, ingresoPrevisto, previstoText, useIngresoDiferencias } from "@/features/os/operational/components/me-diferencia-cell";
 import { IngresoUbicacionSelect } from "@/features/os/operational/components/ubicaciones/ingreso-ubicacion-select";
 import { opIngresoMe } from "@/lib/ubicaciones/client";
@@ -130,23 +126,61 @@ export function MeIngresosView() {
 
   const lastSig = useRef("");
   const markSyncedRef = useRef<() => void>(() => undefined);
-  const reload = useCallback(async () => {
+  /**
+   * Todas las lecturas del listado pasan por acá. Cada pedido lleva un número: una respuesta MÁS VIEJA que otra ya aplicada se descarta
+   * (una sincronización lenta que salió antes de crear una fila no puede pisar el listado nuevo y «hacer desaparecer» la fila).
+   */
+  const [listLoaded, setListLoaded] = useState(false);
+  const fetchSeq = useRef(0);
+  const writeEpoch = useRef(0);
+  const appliedSeq = useRef(0);
+  const touched = useRef(new Map<string, number>()); // id de fila → número de guardado confirmado que la tocó
+  const rowsRef = useRef<MeIngresoRow[]>([]);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  const readList = useCallback(async () => {
+    const mine = ++fetchSeq.current;
+    const epoch = writeEpoch.current;
     const res = await fetchInventory<MeIngresoRow>("me_ingresos", { includeAnulado: true });
-    setPersistence(res.persistence);
-    setBanner(res.message ?? null);
+    // Vigente = no hay otro listado más nuevo ya aplicado. Un listado que salió ANTES de un guardado ya confirmado no pisa esas filas
+    // (se conserva la versión confirmada que trajo la respuesta del guardado); el resto del listado (filas nuevas de otras personas,
+    // filas en blanco agregadas) sí se aplica: tipear sin parar no frena la sincronización.
+    const fresh = mine > appliedSeq.current;
+    if (fresh && res.persistence) {
+      appliedSeq.current = mine;
+      setListLoaded(true);
+      if (touched.current.size > 0) {
+        const local = new Map(rowsRef.current.map((r) => [r.id, r] as const));
+        res.data = res.data.map((r) => ((touched.current.get(r.id) ?? 0) > epoch && local.has(r.id) ? local.get(r.id)! : r));
+        for (const [id, n] of touched.current) if (n <= epoch) touched.current.delete(id);
+      }
+    }
+    return { res, fresh };
+  }, []);
+  const reload = useCallback(async () => {
+    const { res, fresh } = await readList();
     // Sin conexión con la base el servidor responde vacío: eso NO es «no hay ingresos». Se conserva lo que ya se ve.
-    if (!res.persistence) return;
-    lastSig.current = listSignature(res.data);
-    setRows(res.data);
+    if (!res.persistence) {
+      setPersistence(false);
+      setBanner(res.message ?? null);
+      return;
+    }
+    setPersistence(true);
+    if (fresh) {
+      lastSig.current = listSignature(res.data);
+      setRows(res.data);
+      setBanner(res.message ?? null);
+    }
     void dif.reload();
     markSyncedRef.current();
   }, []);
   /** Sincronización automática (SOLO LECTURA): trae el listado y las fotos; actualiza el estado solo si algo cambió. Nunca pisa datos con una respuesta vacía por falla. */
   const syncRows = useCallback(async () => {
-    const res = await fetchInventory<MeIngresoRow>("me_ingresos", { includeAnulado: true });
+    const { res, fresh } = await readList();
     if (!res.persistence) throw new Error(res.message ?? "Sin conexión con la base de datos: se reintenta solo.");
     const sig = listSignature(res.data);
-    if (sig !== lastSig.current) {
+    if (fresh && sig !== lastSig.current) {
       lastSig.current = sig;
       setRows(res.data);
       setBanner(res.message ?? null);
@@ -161,52 +195,34 @@ export function MeIngresosView() {
   }, [autoSync.markSynced]);
 
   const [historyFor, setHistoryFor] = useState<{ id: string; label: string } | null>(null);
-  const sheet = useMeSheetEditing<MeIngresoRow>("me_ingresos", sectorId, canWrite, ME_INGRESO_SHEET_FIELD_OF, reload);
-  // Filas en blanco al final de la planilla: se escribe directo y el ingreso se registra al completarse (suma al stock del código).
-  const draftRows = useMemo<GenusGridDraftRows | undefined>(
-    () =>
-      canWrite
-        ? {
-            createKeys: ME_INGRESO_DRAFT_CREATE_KEYS,
-            requiredKeys: ME_INGRESO_DRAFT_REQUIRED_KEYS,
-            storageKey: `genus-draft:${email ?? "anon"}:me-ingresos`,
-            remote: makeDraftRemote("me_ingresos"),
-            // Fila nueva sin confirmar: diferencia PREVISTA = acumulado del pedido + este ingreso (no cuenta hasta registrarse).
-            computed: {
-              DIFERENCIA: (v) => {
-                // Se calcula con lo escrito aunque falten datos del ingreso (p. ej. la fecha): no hace falta que esté completo.
-                const num = (field: "cantidad" | "bultos" | "total", col: string) => {
-                  const r = validateMeSheetValue("me_ingresos", field, v[col] ?? "");
-                  return r.ok && typeof r.value === "number" ? r.value : null;
-                };
-                const cantidad = num("cantidad", "CANTIDAD");
-                const bultos = v.BULTOS?.trim() ? num("bultos", "BULTOS") : 1;
-                const total = v.TOTAL?.trim() ? num("total", "TOTAL") : cantidad != null && bultos != null ? cantidad * bultos : null;
-                const codigo = (v["CÓDIGO"] ?? "").trim();
-                const ctx = difRef.current.data.previsto;
-                if (!codigo || !ctx || !total || !(total > 0)) return "";
-                return previstoText(ingresoPrevisto(ctx, { codigo, cliente: (v.CLIENTE ?? "").trim(), producto: (v.PRODUCTO ?? "").trim(), total }));
-              },
-            },
-            validate: (v) => {
-              const r = meIngresoPayloadFromDraft("validate", v);
-              return r.ok ? null : r.message;
-            },
-            onCreate: async (id, v) => {
-              const r = meIngresoPayloadFromDraft(id, v);
-              if (!r.ok) return { ok: false, message: r.message };
-              try {
-                await mutateInventory({ action: "upsert", resource: "me_ingresos", payload: r.payload });
-                await reload();
-                return { ok: true, message: "Ingreso registrado: ya suma al stock del material." };
-              } catch (e) {
-                return { ok: false, message: e instanceof InventoryClientError ? e.message : "No se pudo registrar el ingreso.", permanent: e instanceof InventoryClientError && isPermanentHttpStatus(e.status) };
-              }
-            },
-          }
-        : undefined,
+  const onWritten = useCallback((items: Array<Record<string, unknown> & { id?: string }>) => {
+    writeEpoch.current += 1;
+    for (const i of items) if (typeof i.id === "string") touched.current.set(i.id, writeEpoch.current);
+    // La respuesta del guardado trae las filas YA confirmadas: se aplican en el acto (no se espera ni se depende de un listado nuevo).
+    if (items.length === 0) return;
+    const byId = new Map(items.filter((i) => typeof i.id === "string").map((i) => [i.id as string, i] as const));
+    setRows((prev) => prev.map((r) => (byId.has(r.id) ? ({ ...r, ...byId.get(r.id)! } as MeIngresoRow) : r)));
+  }, []);
+  const sheet = useMeSheetEditing<MeIngresoRow>("me_ingresos", sectorId, canWrite, ME_INGRESO_SHEET_FIELD_OF, reload, onWritten);
+  // Filas en blanco al final: son filas REALES de la planilla (como en Ingresos MP): se escribe directo, se guardan al cambiar de celda,
+  // aunque estén incompletas, y solo desaparecen cuando alguien las elimina. Una fila sin código ni cantidad no suma ni descuenta stock.
+  const ensuring = useRef(false);
+  const ensureFailedAt = useRef(0);
+  const ensureBlank = useCallback(
+    async (count: number, append = false) => {
+      if (ensuring.current) return;
+      ensuring.current = true;
+      try {
+        const { added } = await ensureBlankIngresoRows(count, append);
+        if (added > 0) await reload();
+      } catch {
+        ensureFailedAt.current = Date.now();
+      } finally {
+        ensuring.current = false;
+      }
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canWrite, email]
+    []
   );
 
   useEffect(() => {
@@ -214,10 +230,12 @@ export function MeIngresosView() {
     queueMicrotask(() => {
       void (async () => {
         try {
-          const res = await fetchInventory<MeIngresoRow>("me_ingresos", { includeAnulado: true });
+          const { res, fresh } = await readList();
           if (cancelled) return;
-          lastSig.current = listSignature(res.data);
-          setRows(res.data);
+          if (fresh) {
+            lastSig.current = listSignature(res.data);
+            setRows(res.data);
+          }
           setPersistence(res.persistence);
           setBanner(res.message ?? null);
         } catch (e) {
@@ -229,6 +247,26 @@ export function MeIngresosView() {
       cancelled = true;
     };
   }, []);
+
+  const BLANK_MIN = 10;
+  const isBlankIngreso = (r: MeIngresoRow) => !(r.fecha || r.ingresoNro || r.proveedor || r.cliente || r.producto || r.remitoNro || r.codigo || r.descripcionInsumo || r.ubicacion) && !r.bultos && !r.cantidad && !r.total;
+  const trailingBlank = useMemo(() => {
+    let n = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!;
+      if (r.anulado) continue;
+      if (!isBlankIngreso(r)) break;
+      n += 1;
+    }
+    return n;
+  }, [rows]);
+  // Mantiene siempre filas en blanco REALES al final (idempotente en el servidor; con reintento espaciado si falla).
+  useEffect(() => {
+    if (!canWrite || !persistence || !listLoaded) return;
+    if (trailingBlank >= BLANK_MIN) return;
+    if (Date.now() - ensureFailedAt.current < 15_000) return;
+    void ensureBlank(20);
+  }, [canWrite, persistence, listLoaded, trailingBlank, ensureBlank]);
 
   const [sort, setSort] = useSortPreference("me-ingresos-v2", "orden_hoja", ME_INGRESO_SORT_KEYS);
   const rowOps = useSheetRowOps("me_ingresos", reload, sort === "orden_hoja", canWrite);
@@ -247,11 +285,12 @@ export function MeIngresosView() {
     return applySort(base, ME_INGRESO_SORT_OPTIONS, sort);
   }, [rows, search, sort, showAnulados]);
 
-  const visibleIds = useMemo(() => filtered.map((r) => r.id), [filtered]);
+  // Las filas en blanco de la planilla no son «registros»: no cuentan ni se eliminan con «todas las visibles / toda la tabla».
+  const visibleIds = useMemo(() => filtered.filter((r) => !isBlankIngreso(r)).map((r) => r.id), [filtered]);
   const del = useDepositoDelete({
     canWrite,
     visibleIds,
-    tableCount: rows.filter((r) => !r.anulado).length,
+    tableCount: rows.filter((r) => !r.anulado && !isBlankIngreso(r)).length,
     noun: "ingresos",
     deleteIds: (ids) => bulkDeleteInventory("me_ingresos", { ids }),
     deleteAll: () => bulkDeleteInventory("me_ingresos", { all: true }),
@@ -287,6 +326,8 @@ export function MeIngresosView() {
       // Planilla editable (Depósito): todas las columnas se corrigen en la celda (TOTAL corrige la cantidad por bulto).
       edit: sheet.edit(label),
       readOnlyReason: readOnlyReason("me_ingresos", label),
+      // Un ingreso anulado no se escribe (ni se manda un guardado que el servidor rechazaría): se recupera primero.
+      protection: (row: MeIngresoRow) => (row.anulado ? "Ingreso anulado: recuperalo para editarlo." : null),
     };
   });
 
@@ -447,6 +488,11 @@ export function MeIngresosView() {
           options={ME_INGRESO_SORT_OPTIONS}
           testId="me-ingresos-sort"
         />
+        {canWrite && (
+          <button type="button" className="min-h-9 rounded border border-[var(--os-border)] px-3 text-sm font-medium" onClick={() => void ensureBlank(10, true)} data-testid="me-ingresos-add-rows">
+            + 10 filas
+          </button>
+        )}
         {rows.some((r) => r.anulado) && (
           <label className="inline-flex items-center gap-2 text-sm">
             <input type="checkbox" checked={showAnulados} onChange={(e) => setShowAnulados(e.target.checked)} data-testid="me-ingresos-show-anulados" />
@@ -510,7 +556,6 @@ export function MeIngresosView() {
         ]}
         rows={filtered}
         continuous
-        draftRows={draftRows}
         rowOps={rowOps}
         rowDelete={rowDelete}
         rowKey={(r) => r.id}

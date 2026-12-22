@@ -15,6 +15,12 @@ describe("splitByExpected", () => {
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0]!.current).toBe("9");
   });
+  it("la celda ya dice lo que se quiere guardar (reintento con respuesta perdida): no es conflicto", () => {
+    // r2 ya dice 9; el cambio esperaba 2 y quiere dejar 9
+    const { ok, conflicts } = splitByExpected([ch("r2", "a", "2", "9")], cur, kind);
+    expect(ok).toHaveLength(1);
+    expect(conflicts).toHaveLength(0);
+  });
   it("fila ausente de la lista visible (recarga en curso): no es conflicto, el servidor decide", () => {
     const { ok, conflicts } = splitByExpected([ch("zz", "a", "1", "2")], cur, kind);
     expect(ok).toHaveLength(1);

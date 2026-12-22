@@ -65,6 +65,11 @@ export function splitByExpected<C extends ExpectedChange>(
       ok.push(change);
       continue;
     }
+    // La celda YA dice lo que se quiere guardar (un reintento cuyo primer envío sí llegó, respuesta perdida): no hay nada que pisar, no es un conflicto.
+    if (sameCellValue(current, change.newValue, kind)) {
+      ok.push(change);
+      continue;
+    }
     // Editar encima de NUESTRO propio último guardado nunca es un conflicto, cualquiera sea el estado de la lista.
     const own = lastOwn?.get(`${change.rowId}\u0000${change.columnKey}`);
     if (own && sameCellValue(change.oldValue, own.newValue, kind)) {

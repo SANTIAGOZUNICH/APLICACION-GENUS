@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ensureInventoryPersistenceReady, inventoryErrorResponse, resolveInventoryActor } from "@/lib/inventory/http";
-import { insertBlankSheetRow, isSheetRowResource, moveSheetRow } from "@/lib/inventory/sheet-rows";
+import { ensureBlankTail, insertBlankSheetRow, isSheetRowResource, moveSheetRow } from "@/lib/inventory/sheet-rows";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     const blocked = ensureInventoryPersistenceReady();
     if (blocked) return blocked;
     const actor = await resolveInventoryActor(request);
-    const body = (await request.json()) as { action?: string; resource?: string; id?: string; beforeId?: string | null };
+    const body = (await request.json()) as { count?: number; action?: string; resource?: string; id?: string; beforeId?: string | null };
     if (!isSheetRowResource(body.resource)) return NextResponse.json({ error: "Planilla inválida." }, { status: 400 });
     const beforeId = body.beforeId ?? null;
     if (body.action === "move") {
@@ -25,6 +25,11 @@ export async function POST(request: Request) {
     }
     if (body.action === "insert") {
       return NextResponse.json({ ok: true, ...(await insertBlankSheetRow(actor, body.resource, beforeId)) });
+    }
+    if (body.action === "ensure_blank" || body.action === "append_blank") {
+      if (body.resource !== "me_ingresos") return NextResponse.json({ error: "Planilla inválida." }, { status: 400 });
+      const n = Number((body as { count?: number }).count ?? 10);
+      return NextResponse.json({ ok: true, ...(await ensureBlankTail(actor, body.resource, n, { append: body.action === "append_blank" })) });
     }
     return NextResponse.json({ error: "Acción inválida." }, { status: 400 });
   } catch (err) {

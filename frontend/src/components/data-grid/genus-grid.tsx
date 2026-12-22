@@ -765,7 +765,14 @@ export function GenusGrid<T>({
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [savedCount, setSavedCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
-  const [failed, setFailed] = useState<FailedBatch[]>(restored);
+  const [failed, setFailedState] = useState<FailedBatch[]>(restored);
+  // Espejo síncrono: la cola de guardados decide con lo ya fallado, sin esperar al siguiente render.
+  const failedRef = useRef<FailedBatch[]>(restored);
+  const setFailed = useCallback((upd: FailedBatch[] | ((prev: FailedBatch[]) => FailedBatch[])) => {
+    const next = typeof upd === "function" ? upd(failedRef.current) : upd;
+    failedRef.current = next;
+    setFailedState(next);
+  }, []);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   /** Motivo pedido EN LA PLANILLA (una celda que mueve saldo): barra en línea, sin ventana modal. */
   const [inlineReason, setInlineReason] = useState<{ changes: GenusGridCellChange[]; prompt: string } | null>(null);
@@ -1145,13 +1152,34 @@ export function GenusGrid<T>({
       setNotice(null);
       setSaveState("saving");
       // Volver a escribir una celda con rechazo permanente es corregirla: el aviso viejo deja de tener sentido.
-      if (opts.retryOf == null) {
-        const touched = new Set(changes.map((c) => cellKey(c.rowId, c.columnKey)));
-        setFailed((prev) => {
-          const rest = prev.filter((b) => !(b.permanent && b.changes.some((c) => touched.has(cellKey(c.rowId, c.columnKey)))));
-          return rest.length === prev.length ? prev : rest;
-        });
-      }
+      // Lo que quedó SIN GUARDAR por red/servidor (transitorio) para estas mismas celdas: escribir encima de eso no es un conflicto con otra persona
+      // (el valor «anterior» que se ve es el propio intento fallido) y esa edición vieja queda reemplazada por la nueva (no se reintenta después de ella).
+      const pendingOwn = new Map<string, { oldValue: string; newValue: string }>();
+      const supersedePending = () => {
+        if (opts.retryOf == null) {
+          const touched = new Set(changes.map((c) => cellKey(c.rowId, c.columnKey)));
+          for (const b of failedRef.current) {
+            if (b.permanent) continue;
+            for (const c of b.changes) if (touched.has(cellKey(c.rowId, c.columnKey))) pendingOwn.set(cellKey(c.rowId, c.columnKey), { oldValue: c.oldValue, newValue: c.newValue });
+          }
+          setFailed((prev) => {
+            let changed = false;
+            const rest: FailedBatch[] = [];
+            for (const b of prev) {
+              const hits = b.changes.some((c) => touched.has(cellKey(c.rowId, c.columnKey)));
+              if (!hits) {
+                rest.push(b);
+                continue;
+              }
+              changed = true;
+              if (b.permanent) continue;
+              const keep = b.changes.filter((c) => !touched.has(cellKey(c.rowId, c.columnKey)));
+              if (keep.length > 0) rest.push({ ...b, changes: keep });
+            }
+            return changed ? rest : prev;
+          });
+        }
+      };
       const seq = ++overlaySeq.current;
       guardRef.current?.lock(3000);
       {
@@ -1168,6 +1196,20 @@ export function GenusGrid<T>({
         return next;
       });
       const job = queue.current.then(async () => {
+        // Recién ahora (el guardado anterior ya terminó o falló) se sabe qué quedó pendiente de estas mismas celdas.
+        supersedePending();
+        // Un reintento ya encolado cuyo lote fue reemplazado por una edición más nueva de esas celdas: no se envía (pisaría lo nuevo).
+        if (opts.retryOf != null && !failedRef.current.some((b) => b.id === opts.retryOf)) {
+          setOverlay((prev) => {
+            const next = { ...prev };
+            for (const c of changes) {
+              const k = cellKey(c.rowId, c.columnKey);
+              if (next[k]?.seq === seq) delete next[k];
+            }
+            return next;
+          });
+          return;
+        }
         // Deja que el re-render del guardado anterior termine: así las versiones leídas son las confirmadas por la base.
         if (opts.useLatestVersion) await new Promise((resolve) => window.setTimeout(resolve, 80));
         // Valor esperado por celda: si otra persona cambió la celda desde que se vio (la lista ya trae su cambio), NO se
@@ -1177,10 +1219,13 @@ export function GenusGrid<T>({
           const col = columnByKey.get(columnKey);
           return row && col ? col.getValue(row) : null;
         };
-        const { ok: expectedOk, conflicts } = splitByExpected(changes, currentOf, (k) => columnByKey.get(k)?.kind ?? "text", lastOwn.current);
+        const { ok: expectedOk, conflicts } = splitByExpected(changes, currentOf, (k) => columnByKey.get(k)?.kind ?? "text", pendingOwn.size ? new Map([...lastOwn.current, ...pendingOwn]) : lastOwn.current);
         const conflictKeys = new Set(conflicts.map((c) => cellKey(c.change.rowId, c.change.columnKey)));
         const skipMode = opts.conflictMode === "skip";
-        const toSend = expectedOk.map((c) => {
+        const toSend = expectedOk.map((c0) => {
+          // El servidor todavía tiene el valor previo a nuestro intento fallido: ese es el «anterior» real que se manda.
+          const pend = pendingOwn.get(cellKey(c0.rowId, c0.columnKey));
+          const c = pend ? { ...c0, oldValue: pend.oldValue } : c0;
           const latest = opts.useLatestVersion ? rowByIdRef.current.get(c.rowId) : undefined;
           return latest ? { ...c, rowVersion: rowVersion(latest) } : c;
         });
@@ -1249,7 +1294,9 @@ export function GenusGrid<T>({
             if (next[k] && next[k]!.seq !== seq) continue;
             if (failedSet.has(k)) {
               // El valor mostrado vuelve al anterior; la celda queda marcada en rojo hasta reintentar/descartar.
-              next[k] = { value: c.oldValue, status: "error" };
+              // Rechazo permanente: vuelve el valor anterior. Falla de red/servidor (se reintenta solo): lo escrito SIGUE VISIBLE (en rojo, «sin guardar»).
+              const perm = (result.failures ?? []).find((f) => cellKey(f.rowId, f.columnKey) === k)?.permanent ?? result.permanent ?? false;
+              next[k] = { value: perm ? c.oldValue : c.newValue, status: "error", seq };
             } else next[k] = { value: c.newValue, status: "held", at: now };
           }
           return next;
@@ -1318,10 +1365,6 @@ export function GenusGrid<T>({
   );
 
   // Cola persistente: los cambios fallidos sobreviven a una recarga y se reintentan solos al volver la conexión.
-  const failedRef = useRef(failed);
-  useLayoutEffect(() => {
-    failedRef.current = failed;
-  });
   useEffect(() => {
     if (!queueKey) return;
     try {

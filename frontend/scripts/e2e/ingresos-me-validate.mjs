@@ -347,40 +347,40 @@ try {
   await sleep(1500);
   check("9c) las filas eliminadas desaparecen de la vista (sin tachados)", (await p.locator(".genus-cell-anulado").count()) === 0 && !(await p.evaluate((k) => k.some((c) => document.body.innerText.includes(c)), kill)));
 
-  // 10) fila incompleta: se escribe, persiste tras recargar y se completa después
-  await p.evaluate((G) => { const c = document.querySelector(`${G} .dsg-container`); c.scrollTop = c.scrollHeight; }, GRID);
-  for (let t = 0; t < 12; t++) {
-    await p.mouse.move(600, 500);
-    await p.mouse.wheel(0, 8000);
-    await p.evaluate((G) => { const c = document.querySelector(`${G} .dsg-container`); if (c) c.scrollTop = c.scrollHeight; }, GRID);
-    await sleep(500);
-    if (await p.locator(`${GRID} .genus-draft-row`).count()) break;
+  // 10) fila incompleta: las filas en blanco son REALES (como Ingresos MP); se escribe una sola celda, persiste tras recargar y sigue sin ser ingreso con stock
+  const stockAntes10 = (await q(`select count(*)::int n from inv_me_ingresos where coalesce(payload->>'codigo','')<>''`))[0].n;
+  const colCode = await colIdx(p, "código");
+  const findBlank = () => p.evaluate(([G, c, cp]) => {
+    const rows = [...document.querySelectorAll(`${G} .dsg-row:not(.dsg-row-header)`)];
+    const txt = (r, k) => { const e = r.querySelector(`.genus-col-${k}`); return e ? (e.querySelector("input,textarea")?.value || e.innerText || "").trim() : null; };
+    const r = rows.find((x) => txt(x, c) === "" && txt(x, cp) === "");
+    const el = r?.querySelector(`.genus-col-${cp}`); if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const b = el.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  }, [GRID, colCode, cProv]);
+  let lastRow = null;
+  for (let t = 0; t < 14 && !lastRow; t++) {
+    lastRow = await findBlank();
+    if (!lastRow) { await p.mouse.move(600, 500); await p.mouse.wheel(0, 3000); await sleep(400); }
   }
-  const drafts0 = (await q(`select count(*)::int n from inv_sheet_drafts where resource='me_ingresos'`))[0].n;
-  const lastRow = await p.evaluate(([G, c]) => { const el = document.querySelector(`${G} .genus-draft-row .genus-col-${c}`); if (!el) return null; el.scrollIntoView({ block: "center" }); const b = el.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; }, [GRID, cProv]);
-  check("10-pre) hay filas en blanco al final de la planilla", Boolean(lastRow));
-  if (lastRow) { await p.mouse.click(lastRow.x, lastRow.y); await p.keyboard.type("INCOMPLETA-ZI"); await p.keyboard.press("ArrowUp"); }
+  check("10-pre) hay filas en blanco REALES al final de la planilla", Boolean(lastRow));
+  if (lastRow) { await sleep(300); lastRow = (await findBlank()) ?? lastRow; await p.mouse.click(lastRow.x, lastRow.y); await p.keyboard.type("INCOMPLETA-ZI"); await p.keyboard.press("ArrowUp"); }
   await settle(p, 20_000);
-  const endD = Date.now() + 20_000; let dn = drafts0;
-  while (Date.now() < endD) { dn = (await q(`select count(*)::int n from inv_sheet_drafts where resource='me_ingresos' and values::text like '%INCOMPLETA-ZI%'`))[0].n; if (dn >= 1) break; await sleep(500); }
-  check("10) fila incompleta: queda guardada en PostgreSQL (no es ingreso ni suma stock)", dn >= 1 && (await q(`select count(*)::int n from inv_me_ingresos where payload->>'proveedor' = 'INCOMPLETA-ZI'`))[0].n === 0);
+  const endD = Date.now() + 20_000; let dn = 0;
+  while (Date.now() < endD) { dn = (await q(`select count(*)::int n from inv_me_ingresos where payload->>'proveedor' = 'INCOMPLETA-ZI' and coalesce(payload->>'codigo','')=''`))[0].n; if (dn >= 1) break; await sleep(500); }
+  check("10) fila incompleta: queda guardada en PostgreSQL como fila real (sin código: no suma stock)", dn === 1 && (await q(`select count(*)::int n from inv_me_ingresos where coalesce(payload->>'codigo','')<>''`))[0].n === stockAntes10 && (await q(`select count(*)::int n from inv_sheet_drafts where resource='me_ingresos'`))[0].n === 0);
   await p.reload();
   await openStock(p);
   await sleep(1500);
-  for (let k = 0; k < 8; k++) await p.mouse.wheel(0, 6000);
-  await sleep(800);
-  await p.evaluate((G) => document.querySelector(`${G} .genus-draft-row`)?.scrollIntoView({ block: "center" }), GRID);
-  await sleep(600);
-  console.log("DEBUG 10b drafts:", JSON.stringify(await p.evaluate((G) => [...document.querySelectorAll(`${G} .genus-draft-row`)].slice(0, 4).map((r) => r.innerText.replace(/\s+/g, " ").slice(0, 120) + " | inputs=" + [...r.querySelectorAll("input")].map((i) => i.value).join(",")), GRID)), "ls=", await p.evaluate(() => Object.keys(localStorage).filter((k) => /draft/.test(k)).map((k) => k + ":" + (localStorage.getItem(k) ?? "").slice(0, 150))));
   let back = false;
-  for (let t = 0; t < 20 && !back; t++) {
-    await p.mouse.move(600, 500);
-    await p.mouse.wheel(0, 8000);
-    await p.evaluate((G) => { const c = document.querySelector(`${G} .dsg-container`); if (c) c.scrollTop = c.scrollHeight; }, GRID);
-    await sleep(300);
+  for (let t = 0; t < 80 && !back; t++) {
     back = await p.evaluate(() => [...document.querySelectorAll("input")].some((i) => i.value === "INCOMPLETA-ZI") || /INCOMPLETA-ZI/.test(document.body.innerText));
-    if (!back) await sleep(750);
+    if (back) break;
+    await p.mouse.move(600, 500);
+    await p.mouse.wheel(0, 450);
+    await sleep(250);
   }
+  if (!back) console.log("DEBUG 10b:", JSON.stringify(await p.evaluate(([G]) => { const c = document.querySelector(`${G} .dsg-container`); return { top: c?.scrollTop, h: c?.scrollHeight, ch: c?.clientHeight, filas: document.querySelectorAll(`${G} .dsg-row`).length, html: /INCOMPLETA-ZI/.test(document.documentElement.innerHTML) }; }, [GRID])), JSON.stringify(await q(`select load_seq, payload->>'codigo' c, payload->>'proveedor' pv from inv_me_ingresos where payload->>'proveedor'='INCOMPLETA-ZI'`)), JSON.stringify(await q(`select count(*)::int n from inv_me_ingresos`)));
   check("10b) tras recargar la fila incompleta sigue ahí", back);
 
   // 12) integridad
