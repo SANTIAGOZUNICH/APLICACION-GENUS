@@ -1369,6 +1369,10 @@ export class OrdersService {
         applyOaDeliveryToMe(getInventoryService(), actor, updated, { includeDesechados: opts?.includeDesechadosMe });
         // La persistencia es UNA transacción con la guarda de stock negativo: si dos entregas compiten por el mismo stock, la segunda falla entera.
         await persistInventorySnapshot(memoryInventoryRepo);
+        // El mapa nunca queda con más cantidad que el stock real: lo consumido por la OA se descuenta de las posiciones (best-effort, auditado).
+        const { syncMeAfterWrite } = await import("@/lib/ubicaciones/me-sync-hooks");
+        const { extractOaMeConsumption } = await import("@/lib/inventory/me-oa-bridge");
+        await syncMeAfterWrite({ email: actor.email, sector: actor.sector, displayName: actor.displayName } as never, { codes: extractOaMeConsumption(updated.formData as never).map((l) => l.codigo) });
       } catch (err) {
         // La OA NO queda entregada si sus movimientos de ME fallaron: se restituye su estado anterior (el contenido cargado se conserva) y se re-hidrata la memoria.
         await hydrateInventoryFromNeon(memoryInventoryRepo, { force: true }).catch(() => undefined);

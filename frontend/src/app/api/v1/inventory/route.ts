@@ -1,3 +1,4 @@
+import { syncMeAfterWrite } from "@/lib/ubicaciones/me-sync-hooks";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
@@ -120,6 +121,7 @@ export async function POST(request: Request) {
           console.error("[inventory] avisos ME (recuperar)", err);
         }
       }
+      await syncMeAfterWrite(actor, { resource: "me_ingresos", ids: [result.row.id] });
       return NextResponse.json({ data: result, persistence: true });
     }
     if (body.action === "bulk_delete" && (body.resource === "me_ingresos" || body.resource === "me_salidas" || body.resource === "me_stock" || body.resource === "me_inventario")) {
@@ -128,6 +130,7 @@ export async function POST(request: Request) {
       const ids = Array.isArray(body.payload?.ids) ? (body.payload!.ids as unknown[]).filter((v): v is string => typeof v === "string") : [];
       const result = ready.service.bulkDeleteMe(actor, resource, { ids, all: body.payload?.scope === "all" }, body.reason);
       await persistInventorySnapshot(memoryInventoryRepo);
+      await syncMeAfterWrite(actor, { resource: body.resource === "me_stock" ? "me_inventario" : body.resource, ids: [...(result.deleted ?? []), ...ids] });
       return NextResponse.json({ data: result, persistence: true });
     }
     const result = await mutateResource(ready.service, actor, body);
@@ -142,6 +145,11 @@ export async function POST(request: Request) {
       } catch (err) {
         console.error("[inventory] ubicar ingreso ME en la planilla", err);
       }
+    }
+    if (body.resource === "me_ingresos" || body.resource === "me_salidas" || body.resource === "me_stock" || body.resource === "me_inventario") {
+      const r = result as { id?: string; materialId?: string } | null;
+      const ids = [r?.id, r?.materialId, typeof body.id === "string" ? body.id : undefined, typeof body.payload?.id === "string" ? (body.payload.id as string) : undefined].filter((x): x is string => Boolean(x));
+      await syncMeAfterWrite(actor, { resource: body.resource === "me_stock" ? "me_inventario" : body.resource, ids });
     }
     return NextResponse.json({ data: result, persistence: true });
   } catch (err) {

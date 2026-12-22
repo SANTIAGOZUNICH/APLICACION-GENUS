@@ -868,6 +868,220 @@ export async function listIngresos(actor: UbActor, q?: string): Promise<{ unplac
   return { unplaced, review };
 }
 
+// ───────────────────────── Sincronización automática con las planillas ME ─────────────────────────
+//
+// Fuente de verdad ÚNICA: el mapa (deposito_ubicacion_items + registro por ingreso). Las planillas (Ingresos ME / Inventario ME) lo reflejan
+// y lo disparan: escribir una posición válida en una planilla la aplica al mapa; mover en el mapa actualiza las planillas.
+// Nunca se crean posiciones por un error de tipeo (solo valen las existentes y activas), no se inventan cantidades y todo es idempotente.
+
+export type MeSyncStatus = "aplicado" | "sin_posicion" | "pendiente" | "sin_cliente" | "sin_material" | "sin_stock" | "sin_cambios" | "revisar";
+export type MeSyncResult = { status: MeSyncStatus; locationCode?: string; message?: string };
+
+/** «b02» / « B02 » → B02 (mismo parser que el mapa). Texto vacío o con varias posiciones → null (no se interpreta). */
+function locationTextToCode(raw: unknown): string | null {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  if (!t || /[,;/]/.test(t)) return null;
+  const p = parseLocationCode(t);
+  return p.ok ? p.value : null;
+}
+async function activeLocationByCode(tx: AnyTx, code: string): Promise<LocRow | null> {
+  const [l] = await tx.select().from(depositoUbicaciones).where(sql`upper(${depositoUbicaciones.code}) = ${code} and ${depositoUbicaciones.active} = true`).limit(1);
+  return (l as LocRow | undefined) ?? null;
+}
+
+/** Mueve a otra posición SOLO la cantidad aplicada de este ingreso (no todo el stock del código). Idempotente por (ingreso, revisión). */
+async function moveIngresoPlacement(actor: UbActor, ingresoId: string, toId: string): Promise<string> {
+  const peek = await peekPlacement(ingresoId);
+  if (!peek) throw new OrdersNotFoundError("Este ingreso todavía no fue ubicado.");
+  return db().transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: [peek.locationId, toId], codes: peek.codigo ? [peek.codigo] : [], ingresos: [ingresoId] });
+    const reg = await loadPlacement(tx, ingresoId);
+    if (!reg || reg.status !== "UBICADO") fail("Este ingreso no está ubicado en el mapa.");
+    if (reg.locationId === toId) return reg.locationCode;
+    const from = await getLocation(tx, reg.locationId);
+    const to = await getLocation(tx, toId, { activeOnly: true });
+    const src = rowOfRegistry(await itemsOf(tx, from.id), reg);
+    const applied = toMilli(Number(reg.appliedQuantity));
+    const have = src?.quantity == null ? 0 : toMilli(Number(src.quantity));
+    if (!src || have < applied) fail(`En ${from.code} no queda toda la cantidad de este ingreso (hay ${fmtQtyServer(fromMilli(have))}, hay que mover ${fmtQtyServer(fromMilli(applied))}). Trasladalo desde el mapa.`);
+    if (have === applied) await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, src.id));
+    else await tx.update(depositoUbicacionItems).set({ quantity: String(fromMilli(have - applied)), updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, src.id));
+    const dst = (await itemsOf(tx, to.id)).find((i) => identityOf(i) === identityOf(src));
+    if (dst) await tx.update(depositoUbicacionItems).set({ quantity: String(fromMilli(toMilli(Number(dst.quantity ?? 0)) + applied)), updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, dst.id));
+    else {
+      const lotKey = src.meMaterialId ? null : (src.lotKey ?? src.id);
+      await tx.insert(depositoUbicacionItems).values({ locationId: to.id, clientKey: src.clientKey, clientName: src.clientName, materialKey: src.meMaterialId ? `me:${src.meMaterialId}` : `t:${lotKey}`, materialName: src.materialName, codigo: src.codigo, meMaterialId: src.meMaterialId, lotKey, unit: src.unit, quantity: String(fromMilli(applied)), createdBy: actor.email, updatedBy: actor.email } as never);
+    }
+    await touch(tx, from, actor);
+    await touch(tx, to, actor);
+    await insertMovement(tx, actor, { kind: "TRASLADO", key: `ingreso-traslado:${ingresoId}:${reg.rev}:${toId}`, from, to, lines: [lineOf(src, fromMilli(applied))], detail: { action: "ingreso_cambia_posicion", ingresoId } });
+    await tx.update(depositoIngresoUbicacion).set({ locationId: to.id, locationCode: to.code, rev: reg.rev + 1, updatedAt: new Date() }).where(eq(depositoIngresoUbicacion.ingresoId, ingresoId));
+    return to.code;
+  });
+}
+
+/**
+ * Ingresos ME → Mapa. Cuando el ingreso es válido (código, total > 0, cliente, no anulado) y su columna UBICACIÓN trae una posición existente,
+ * se aplica al mapa: primera vez = ubica la cantidad; si ya estaba ubicado = ajusta la diferencia; si cambió la posición = mueve SOLO su cantidad.
+ * Una posición escrita antes de completar el ingreso queda guardada y se aplica cuando se completa (esta función se vuelve a llamar).
+ */
+export async function syncIngresoToMap(actor: UbActor, ingresoId: string): Promise<MeSyncResult> {
+  assertWrite(actor);
+  const id = checkIngresoId(ingresoId);
+  const d = db();
+  const ing = await readIngreso(d, id);
+  if (!ing) return { status: "sin_cambios" };
+  const [reg] = await d.select().from(depositoIngresoUbicacion).where(eq(depositoIngresoUbicacion.ingresoId, id)).limit(1);
+  if (ing.anulado) {
+    if (reg?.status === "UBICADO") await retireAnuladoIngreso(actor, { ingresoId: id });
+    return { status: "sin_cambios" };
+  }
+  const code = locationTextToCode(ing.ubicacion);
+  if (!code) return { status: reg ? "sin_cambios" : "sin_posicion" };
+  const target = await activeLocationByCode(d, code);
+  if (!target) return { status: "sin_posicion", message: `La posición ${code} no existe en el mapa: no se creó ninguna.` };
+  const total = Number(ing.total ?? 0);
+  if (!normalizeMaterialCode(ing.codigo) || !(total > 0)) return { status: "pendiente", locationCode: code };
+  if (!cleanLabel(ing.cliente)) return { status: "sin_cliente", locationCode: code };
+  const mats = ((await d.select({ payload: invMeMaterials.payload }).from(invMeMaterials)) as Array<{ payload: MeMaterial }>).map((r) => r.payload);
+  if (!mats.some((m) => m.id === ing.materialId && !m.archived)) return { status: "sin_material", locationCode: code };
+  try {
+    if (!reg) {
+      await placeIngresoMe(actor, { ingresoId: id, locationId: target.id });
+    } else if (reg.status === "UBICADO") {
+      if (toMilli(Number(reg.appliedQuantity)) !== toMilli(total)) await adjustIngresoMe(actor, { ingresoId: id });
+      if (reg.locationId !== target.id) await moveIngresoPlacement(actor, id, target.id);
+    } else return { status: "sin_cambios" };
+  } catch (err) {
+    return { status: "revisar", locationCode: code, message: err instanceof Error ? err.message : String(err) };
+  }
+  return { status: "aplicado", locationCode: code };
+}
+
+/**
+ * Inventario ME → Mapa. Declarar la posición de un material (columna UBICACIÓN) lleva TODO su stock a esa posición: lo que ya estaba en el mapa se
+ * traslada y lo que faltaba ubicar se suma (nunca más que el stock real). Idempotente: repetirlo no cambia nada.
+ */
+export async function syncMaterialToMap(actor: UbActor, materialId: string, text: unknown): Promise<MeSyncResult> {
+  assertWrite(actor);
+  const code = locationTextToCode(text);
+  if (!code) return { status: "sin_posicion" };
+  const d = db();
+  const [row] = (await d.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, materialId)).limit(1)) as Array<{ payload: MeMaterial }>;
+  const mat = row?.payload;
+  const codigo = normalizeMaterialCode(mat?.codigo);
+  if (!mat || mat.archived || !codigo) return { status: "sin_material" };
+  const target = await activeLocationByCode(d, code);
+  if (!target) return { status: "sin_posicion", message: `La posición ${code} no existe en el mapa: no se creó ninguna.` };
+  return d.transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: [target.id], codes: [codigo] });
+    const stock = stockOf(codigo, await loadLedgerInputs(tx)).stock;
+    if (!(stock > 0)) return { status: "sin_stock" as const, locationCode: code };
+    const loc = await getLocation(tx, target.id, { activeOnly: true });
+    const linked = ((await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.codigo} = ${codigo} and ${depositoUbicacionItems.meMaterialId} is not null`)) as ItemRow[]);
+    const lines: MovementLine[] = [];
+    let touched = false;
+    const touchedLocs = new Map<string, LocRow>();
+    // 1) lo que está en otras posiciones se traslada a la declarada (fusiona por identidad)
+    for (const it of linked.filter((i) => i.locationId !== loc.id)) {
+      const there = (await itemsOf(tx, loc.id)).find((i) => identityOf(i) === identityOf(it));
+      const q = it.quantity == null ? null : toMilli(Number(it.quantity));
+      if (there) await tx.update(depositoUbicacionItems).set({ quantity: String(fromMilli(toMilli(Number(there.quantity ?? 0)) + (q ?? 0))), updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, there.id));
+      else await tx.update(depositoUbicacionItems).set({ locationId: loc.id, updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, it.id));
+      if (there) await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, it.id));
+      lines.push(lineOf(it, q == null ? null : fromMilli(q)));
+      touchedLocs.set(it.locationId, (await getLocation(tx, it.locationId)) as LocRow);
+      touched = true;
+    }
+    // 2) lo que falta ubicar (stock − ubicado) se suma en la posición declarada
+    const nowItems = (await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.codigo} = ${codigo} and ${depositoUbicacionItems.meMaterialId} is not null`)) as ItemRow[];
+    const located = nowItems.reduce((a, i) => a + toMilli(Number(i.quantity ?? 0)), 0);
+    const missing = toMilli(stock) - located;
+    if (missing > 0) {
+      const clientName = cleanLabel(mat.cliente);
+      if (!clientName) return { status: touched ? ("aplicado" as const) : ("sin_cliente" as const), locationCode: code };
+      const parsed = parseLineInput({ clientName, material: cleanLabel(mat.descripcion) || codigo, quantity: fromMilli(missing), unit: mat.unidad || "u", codigo, meMaterialId: mat.id });
+      if (!parsed.ok) fail(parsed.message);
+      await upsertLines(tx, loc, [parsed.value], actor);
+      lines.push({ clientName: parsed.value.clientName, clientKey: parsed.value.clientKey, material: parsed.value.material, codigo, meMaterialId: mat.id, unit: parsed.value.unit, quantity: fromMilli(missing), verified: true });
+      touched = true;
+    }
+    if (!touched) return { status: "sin_cambios" as const, locationCode: code };
+    await touch(tx, loc, actor);
+    for (const l of touchedLocs.values()) await touch(tx, l, actor);
+    await insertMovement(tx, actor, { kind: "TRASLADO", key: `inv-ubicacion:${mat.id}:${randomUUID()}`, from: [...touchedLocs.values()][0] ?? null, to: loc, lines, detail: { action: "ubicacion_desde_inventario_me", codigo } });
+    await tx.update(depositoIngresoUbicacion).set({ locationId: loc.id, locationCode: loc.code, rev: sql`${depositoIngresoUbicacion.rev} + 1`, updatedAt: new Date() }).where(sql`${depositoIngresoUbicacion.meMaterialId} = ${mat.id} and ${depositoIngresoUbicacion.status} = 'UBICADO'`);
+    return { status: "aplicado" as const, locationCode: code };
+  });
+}
+
+/**
+ * Mapa → planillas y mapa ↔ stock real. Para cada código: (1) lo ubicado nunca supera el stock (si el stock bajó por un egreso / anulación / edición, se
+ * descuenta del mapa; con stock 0 no quedan cantidades ficticias; el historial del mapa conserva todo); (2) la columna UBICACIÓN del material y la de los
+ * ingresos ubicados reflejan la posición actual. No toca el stock ni la información histórica de recepción de ingresos no ubicados por el mapa.
+ */
+export async function reconcileMeCodes(actor: UbActor, codes: string[]): Promise<{ adjusted: number; reflected: number }> {
+  const list = [...new Set(codes.map((c) => normalizeMaterialCode(c)).filter(Boolean))].sort();
+  if (!list.length || !isDatabaseConfigured()) return { adjusted: 0, reflected: 0 };
+  const sys: UbActor = { email: actor.email, sector: "DEPOSITO", displayName: actor.displayName ?? actor.email };
+  return db().transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { codes: list });
+    const ledger = await loadLedgerInputs(tx);
+    let adjusted = 0;
+    let reflected = 0;
+    for (const codigo of list) {
+      const stock = Math.max(0, stockOf(codigo, ledger).stock);
+      const rows = ((await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.codigo} = ${codigo} and ${depositoUbicacionItems.meMaterialId} is not null`)) as ItemRow[]).sort((a, b) => Number(b.quantity ?? 0) - Number(a.quantity ?? 0));
+      let excess = rows.reduce((a, i) => a + toMilli(Number(i.quantity ?? 0)), 0) - toMilli(stock);
+      const byLoc = new Map<string, MovementLine[]>();
+      for (const it of rows) {
+        if (excess <= 0) break;
+        const have = toMilli(Number(it.quantity ?? 0));
+        const take = Math.min(have, excess);
+        if (take <= 0) continue;
+        if (take === have) await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, it.id));
+        else await tx.update(depositoUbicacionItems).set({ quantity: String(fromMilli(have - take)), updatedAt: new Date(), updatedBy: sys.email }).where(eq(depositoUbicacionItems.id, it.id));
+        byLoc.set(it.locationId, [...(byLoc.get(it.locationId) ?? []), lineOf(it, fromMilli(take), fromMilli(have - take))]);
+        excess -= take;
+        adjusted += 1;
+      }
+      for (const [locId, lines] of byLoc) {
+        const loc = await getLocation(tx, locId);
+        await touch(tx, loc, sys);
+        await insertMovement(tx, sys, { kind: "RETIRO", key: `stock-sync:${codigo}:${randomUUID()}`, from: loc, lines, detail: { action: "stock_menor_que_lo_ubicado", codigo, stock } });
+      }
+      // Reflejo en las planillas: posición(es) actuales del material.
+      const after = (await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.codigo} = ${codigo} and ${depositoUbicacionItems.meMaterialId} is not null`)) as ItemRow[];
+      const locs = after.length ? ((await tx.select().from(depositoUbicaciones).where(inArray(depositoUbicaciones.id, [...new Set(after.map((i) => i.locationId))]))) as LocRow[]) : [];
+      const text = locs.map((l) => l.code).sort().join(", ");
+      if (text) {
+        const mats = (ledger.materials as MeMaterial[]).filter((m) => normalizeMaterialCode(m.codigo) === codigo && !m.archived);
+        for (const m of mats) {
+          if ((m.ubicacion ?? "") === text) continue;
+          await tx.execute(sql`update inv_me_materials set payload = jsonb_set(payload, '{ubicacion}', to_jsonb(${text}::text)) where id = ${m.id}`);
+          reflected += 1;
+        }
+      }
+      const regs = (await tx.select().from(depositoIngresoUbicacion).where(sql`${depositoIngresoUbicacion.codigo} = ${codigo} and ${depositoIngresoUbicacion.status} = 'UBICADO'`)) as RegRow[];
+      for (const r0 of regs) {
+        let r = r0;
+        // Si el material se trasladó a mano en el mapa, el registro del ingreso sigue a su material (si hoy está en UNA sola posición).
+        if (!rowOfRegistry(after.filter((i) => i.locationId === r.locationId), r)) {
+          const where = [...new Set(after.filter((i) => i.meMaterialId === r.meMaterialId).map((i) => i.locationId))];
+          const dest = where.length === 1 ? locs.find((l) => l.id === where[0]) : undefined;
+          if (dest) {
+            await tx.update(depositoIngresoUbicacion).set({ locationId: dest.id, locationCode: dest.code, rev: r.rev + 1, updatedAt: new Date() }).where(eq(depositoIngresoUbicacion.ingresoId, r.ingresoId));
+            r = { ...r, locationId: dest.id, locationCode: dest.code };
+          }
+        }
+        const r2 = await tx.execute(sql`update inv_me_ingresos set payload = jsonb_set(payload, '{ubicacion}', to_jsonb(${r.locationCode}::text)) where id = ${r.ingresoId}::uuid and coalesce(payload->>'ubicacion','') <> ${r.locationCode}`);
+        if ((r2 as { rowCount?: number }).rowCount) reflected += 1;
+      }
+    }
+    return { adjusted, reflected };
+  });
+}
+
 // ───────────────────────── Configuración del mapa (Depósito y Dirección) ─────────────────────────
 
 async function configMovement(tx: AnyTx, actor: UbActor, loc: LocRow | null, detail: Record<string, unknown>) {
