@@ -75,6 +75,25 @@ const waitDb = async (fn, timeout = 20_000) => {
   }
   return false;
 };
+async function clickCellByText(page, rowValue, title) {
+  // Clic REAL con el mouse sobre la celda hallada por el TEXTO de su fila y medida ya quieta (la grilla virtualiza: un índice medido antes apunta a otra fila).
+  const where = () => page.evaluate(([v, title]) => {
+    const rows = [...document.querySelectorAll(".dsg-row")];
+    const col = [...rows.find((r) => r.classList.contains("dsg-row-header")).querySelectorAll(".dsg-cell")].findIndex((c) => c.textContent.trim() === title);
+    const row = rows.find((r) => [...r.querySelectorAll("input")].some((i) => i.value === v));
+    const el = row?.querySelectorAll(".dsg-cell")[col]; if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const b = el.getBoundingClientRect(); const px = b.x + b.width / 2, py = b.y + b.height / 2; const hit = document.elementFromPoint(px, py);
+    return hit && el.contains(hit) ? { x: px, y: py } : null;
+  }, [rowValue, title]);
+  for (let t = 0; t < 20; t++) {
+    const a = await where(); if (!a) { await page.waitForTimeout(250); continue; }
+    await page.waitForTimeout(350);
+    const b = await where(); if (!b) continue;
+    await page.mouse.click(b.x, b.y); return;
+  }
+  throw new Error(`no se pudo tocar la celda ${rowValue} / ${title}`);
+}
 async function cell(page, rowValue, title) {
   const pos = await page.evaluate(([v, title]) => {
     const rows = [...document.querySelectorAll(".dsg-row")];
@@ -185,15 +204,11 @@ try {
   await dp.reload();
   await nav(dp, "Ingresos ME");
   await waitRow(dp, nro(20));
-  const c1 = await cell(dp, nro(20), "PROVEEDOR");
-  await c1.click();
+  await clickCellByText(dp, nro(20), "PROVEEDOR");
   await dp.keyboard.press("Delete");
   check("vaciar UNA celda (Delete) se guarda vacía en la base", await waitDb(async () => (await q("select payload from inv_me_ingresos where id = $1", [ids[20].iid]))[0].payload.proveedor === ""));
   await dp.waitForTimeout(1500); // la hoja termina de acomodarse (scroll/recarga) antes del siguiente clic
-  const c1b = await cell(dp, nro(20), "PROVEEDOR"); // se vuelve a ubicar por el texto de la fila (la grilla virtualiza: un índice viejo apunta a otra fila)
-  await c1b.scrollIntoViewIfNeeded();
-  await dp.waitForTimeout(700);
-  await c1b.click();
+  await clickCellByText(dp, nro(20), "PROVEEDOR");
   await dp.keyboard.press("Shift+ArrowDown");
   await dp.keyboard.press("Shift+ArrowDown");
   await dp.screenshot({ path: `${OUT}/dbg-multi.png` });
@@ -209,7 +224,19 @@ try {
   await dp.reload();
   await nav(dp, "Ingresos ME");
   await waitRow(dp, nro(20));
-  check("tras recargar las celdas vaciadas siguen vacías", (await (await cell(dp, nro(21), "PROVEEDOR")).locator("input").inputValue()) === "");
+  await dp.waitForTimeout(1500);
+  let provAfter = null;
+  for (let t = 0; t < 30 && provAfter === null; t++) {
+    provAfter = await dp.evaluate(([v, title]) => { // una sola lectura atómica (la grilla virtualiza: un índice medido antes puede apuntar a otra fila)
+      const rows = [...document.querySelectorAll(".dsg-row")];
+      const col = [...rows.find((r) => r.classList.contains("dsg-row-header")).querySelectorAll(".dsg-cell")].findIndex((c) => c.textContent.trim() === title);
+      const row = rows.find((r) => [...r.querySelectorAll("input")].some((i) => i.value === v));
+      if (!row) { const sc = document.querySelector(".dsg-container"); if (sc) sc.scrollTop += 300; return null; }
+      return row.querySelectorAll(".dsg-cell")[col]?.querySelector("input")?.value ?? "";
+    }, [nro(21), "PROVEEDOR"]);
+    if (provAfter === null) await dp.waitForTimeout(300);
+  }
+  check("tras recargar las celdas vaciadas siguen vacías", provAfter === "", String(provAfter));
 
   // ================= SALIDAS e INVENTARIO =================
   const salId = randomUUID();
