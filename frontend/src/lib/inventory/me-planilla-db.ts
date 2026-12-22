@@ -151,6 +151,13 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
   const db = getDb();
   return db.transaction(async (tx) => {
     const ids = [...new Set(changes.map((c) => String(c?.id ?? "")))].filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    // ORDEN DE BLOQUEOS (evita interbloqueos con el guardado por servicio y otras ediciones): primero los códigos (advisory, ordenados), después las filas.
+    if (ids.length) {
+      const peek = await tx.select({ payload: table.payload }).from(table).where(inArray(table.id, ids));
+      const codes = peek.map((r) => String((r.payload as AnyRow).codigo ?? ""));
+      for (const c of changes) if (c?.field === "codigo") codes.push(String(c.value ?? ""));
+      await lockCodigos(tx, codes);
+    }
     const found = ids.length ? await tx.select({ id: table.id, payload: table.payload }).from(table).where(inArray(table.id, ids)).for("update") : [];
     const rows = new Map(found.map((r) => [r.id, r.payload as AnyRow]));
     const results: MeSheetResult[] = changes.map(() => ({ ok: true }));
@@ -369,6 +376,8 @@ async function adjustMeStockDbImpl(actor: InventoryActor, input: MeAjusteInput):
   if (!Number.isFinite(newStock) || newStock < 0 || newStock > 1_000_000_000) throw new InventoryValidationError("El stock corregido debe ser un número ≥ 0.");
   const db = getDb();
   return db.transaction(async (tx) => {
+    const [peek] = await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, input.materialId));
+    if (peek) await lockCodigos(tx, [String((peek.payload as MeMaterial).codigo ?? "")]); // primero el código, después la fila (mismo orden que el resto)
     const [matRow] = await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, input.materialId)).for("update");
     if (!matRow) throw new InventoryNotFoundError("Material ME no encontrado.");
     const mat = matRow.payload as MeMaterial;

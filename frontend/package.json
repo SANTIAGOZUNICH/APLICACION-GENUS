@@ -19,6 +19,7 @@
     "test:e2e:edicion-robusta": "bash scripts/e2e/run-edicion-robusta-local.sh",
     "test:e2e:ingresos-me": "bash scripts/e2e/run-ingresos-me-local.sh",
     "test:e2e:oa-codigo-me": "bash scripts/e2e/run-oa-codigo-me-local.sh",
+    "test:e2e:me-inventario-edicion": "bash scripts/e2e/run-me-inventario-edicion-local.sh",
     "test:e2e:me-ubicaciones-sync": "bash scripts/e2e/run-me-ubicaciones-sync-local.sh",
     "test:e2e:ingresos-me-crear": "bash scripts/e2e/run-ingresos-me-crear-local.sh",
     "test:e2e:grilla-estilo-sheets": "bash scripts/e2e/run-grilla-estilo-sheets-local.sh",

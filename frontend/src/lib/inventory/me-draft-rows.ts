@@ -10,8 +10,8 @@ export const ME_INGRESO_DRAFT_CREATE_KEYS = ["FECHA", "INGRESO Nº", "PROVEEDOR"
 export const ME_INGRESO_DRAFT_REQUIRED_KEYS = ["FECHA", "CÓDIGO", "CANTIDAD"];
 export const ME_SALIDA_DRAFT_CREATE_KEYS = ["FECHA", "EGRESO N.º", "CLIENTE", "REMITO N.º", "DESCRIPCIÓN", "BULTOS", "CANTIDAD", "TOTAL", "CONTROL", "ENTREGADO", "COMENTARIOS", "CÓDIGO", "MOTIVO", "DESCUENTA STOCK"];
 export const ME_SALIDA_DRAFT_REQUIRED_KEYS = ["FECHA", "CÓDIGO", "CANTIDAD"];
-export const ME_INVENTARIO_DRAFT_CREATE_KEYS = ["CÓDIGO", "CLIENTE", "PRODUCTO", "INSUMO", "UBICACIÓN", "UNIDAD", "CANT. POR BULTO", "STOCK MÍNIMO", "PUNTO DE REPOSICIÓN"];
-export const ME_INVENTARIO_DRAFT_REQUIRED_KEYS = ["CÓDIGO", "INSUMO"];
+export const ME_INVENTARIO_DRAFT_CREATE_KEYS = ["CÓDIGO", "CLIENTE", "PRODUCTO", "INSUMO", "CANTIDAD TOTAL", "UBICACIÓN", "UNIDAD", "CANT. POR BULTO", "STOCK MÍNIMO", "PUNTO DE REPOSICIÓN"];
+export const ME_INVENTARIO_DRAFT_REQUIRED_KEYS = ["CÓDIGO"];
 
 const text = (v: Record<string, string>, k: string) => (v[k] ?? "").trim();
 
@@ -118,8 +118,12 @@ export function meSalidaPayloadFromDraft(id: string, v: Record<string, string>):
 export function meInventarioPayloadFromDraft(id: string, v: Record<string, string>): DraftPayload {
   const codigo = text(v, "CÓDIGO");
   if (!codigo) return { ok: false, message: "Código: es obligatorio (es la clave del inventario)." };
-  const insumo = text(v, "INSUMO");
-  if (!insumo) return { ok: false, message: "Insumo: la descripción no puede quedar vacía." };
+  // Sin descripción, el material toma su código (igual que un ingreso con código nuevo): se completa después, en cualquier orden.
+  const insumo = text(v, "INSUMO") || codigo;
+  // CANTIDAD TOTAL = stock final deseado: el alta lo carga como AJUSTE auditado (no como un ingreso). Vacío = 0.
+  const stock = text(v, "CANTIDAD TOTAL") ? check("me_inventario", "Cantidad total", "stockTotal", text(v, "CANTIDAD TOTAL")) : ({ ok: true, value: 0 } as const);
+  if (!stock.ok) return stock;
+  if (Number(stock.value) < 0) return { ok: false, message: "Cantidad total: no puede ser negativa." };
   const num = (label: string, field: string, key: string) => (text(v, key) ? check("me_inventario", label, field, text(v, key)) : ({ ok: true, value: null } as const));
   const porBulto = num("Cant. por bulto", "cantidadPorBulto", "CANT. POR BULTO");
   if (!porBulto.ok) return porBulto;
@@ -140,6 +144,7 @@ export function meInventarioPayloadFromDraft(id: string, v: Record<string, strin
       cantidadPorBulto: porBulto.value,
       stockMinimo: minimo.value,
       puntoReposicion: punto.value,
+      stockInicial: Number(stock.value) || 0,
     },
   };
 }
