@@ -9,6 +9,7 @@ import { MeSheetPatchError, patchMeSheetCells } from "@/lib/inventory/me-planill
 import { ME_STOCK_FIELDS } from "@/lib/inventory/me-sheet-edit";
 import type { MeSheetResource } from "@/lib/inventory/me-sheet-edit";
 import type { InventoryActor } from "@/lib/inventory/inventory-service";
+import { syncMeAfterWrite } from "@/lib/ubicaciones/me-sync-hooks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +48,8 @@ export async function PATCH(request: Request) {
     if (ME_SHEETS.has(body.resource)) {
       try {
         const { items } = await patchMeSheetCells(actor, body.resource as MeSheetResource, body.changes);
+        // Ubicaciones: lo escrito en la planilla se aplica al mapa y el mapa se refleja de vuelta (best-effort: nunca rompe el guardado ya confirmado).
+        await syncMeAfterWrite(actor, { resource: body.resource, ids: items.map((i) => String(i.id)), fields: body.changes.map((c) => String(c.field)) });
         // Los avisos de stock solo dependen de lo que mueve stock (código / cantidades) o del mínimo del inventario: una edición
         // descriptiva (proveedor, cliente, remito…) NO recalcula nada. Ingresos: el recálculo va DESPUÉS de responder (el guardado no espera).
         const affectsAlerts = body.resource === "me_inventario" || body.changes.some((c) => ME_STOCK_FIELDS.has(String(c.field)));
