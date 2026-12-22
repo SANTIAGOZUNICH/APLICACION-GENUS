@@ -19,6 +19,8 @@ export type OaSimpleMaterial = {
   id: string;
   nombreInsumo: string;
   codigo: string;
+  /** Material ME vinculado (existente en Inventario ME); null si no hay coincidencia confirmada. */
+  materialId: string | null;
   recibidos: string;
   usados: string;
   desechados: string;
@@ -125,6 +127,7 @@ export function emptyOaSimpleMaterial(partial?: Partial<OaSimpleMaterial>): OaSi
     id: newId(),
     nombreInsumo: "",
     codigo: "",
+    materialId: null,
     recibidos: "",
     usados: "",
     desechados: "",
@@ -322,6 +325,7 @@ export function deriveOaSimpleForm(
         id: m.id,
         nombreInsumo: m.nombreInsumo,
         codigo: m.codigo,
+        materialId: m.materialId ?? null,
         recibidos: m.recibidos,
         usados: m.usados,
         desechados: m.desechados,
@@ -463,6 +467,7 @@ function mapMaterialRow(
   return emptyOaMaterial(nro, {
     id: m.id,
     codigo: m.codigo,
+    materialId: m.materialId,
     nombreInsumo: m.nombreInsumo,
     recibidos: m.recibidos,
     usados: m.usados,

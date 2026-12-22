@@ -1,5 +1,6 @@
 "use client";
 
+import { MeCodigoInput } from "./me-codigo-input";
 import type { OaContent } from "@/lib/orders/types";
 import { OA_ETIQUETADO_LEGAL_TEXT } from "@/lib/orders/types";
 import {
@@ -161,6 +162,29 @@ export function OaFormSections({
                         ] as const
                       ).map((key) => (
                         <td key={key} className="p-1">
+                          {key === "codigo" ? (
+                            <MeCodigoInput
+                              value={m.codigo}
+                              cliente={m.cliente || content.header.client || ""}
+                              disabled={structureLocked}
+                              className="w-full rounded border px-1 py-1"
+                              onChange={(n) =>
+                                onChange({
+                                  ...content,
+                                  materials: content.materials.map((x) =>
+                                    x.id === m.id
+                                      ? {
+                                          ...x,
+                                          codigo: n.codigo,
+                                          materialId: n.materialId,
+                                          nombreInsumo: n.descripcion && !x.nombreInsumo.trim() ? n.descripcion : x.nombreInsumo,
+                                        }
+                                      : x
+                                  ),
+                                })
+                              }
+                            />
+                          ) : (
                           <input
                             disabled={structureLocked}
                             value={m[key]}
@@ -174,6 +198,7 @@ export function OaFormSections({
                             }
                             className="w-full rounded border px-1 py-1"
                           />
+                          )}
                         </td>
                       ))}
                       <td className="p-1">

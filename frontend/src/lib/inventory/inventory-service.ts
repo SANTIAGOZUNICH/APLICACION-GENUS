@@ -1222,6 +1222,12 @@ export class InventoryService {
       const byId = this.repo.getMeMaterial(input.materialId);
       if (byId && normalizeMeCodigo(byId.codigo) === codigo) return byId;
     }
+    const activeSame = this.repo.listMeMaterials().filter((m) => !m.archived && normalizeMeCodigo(m.codigo) === codigo);
+    if (activeSame.length > 1) {
+      throw new InventoryValidationError(
+        `El código ME «${codigo}» corresponde a ${activeSame.length} materiales del Inventario ME: elegí el material correcto en la OA (no se descuenta de ninguno hasta que se elija).`
+      );
+    }
     const byCode = this.repo.findMeMaterialByCodigo(codigo);
     if (!byCode) {
       throw new InventoryValidationError(

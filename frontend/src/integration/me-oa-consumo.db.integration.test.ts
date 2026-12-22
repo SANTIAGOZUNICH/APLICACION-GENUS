@@ -148,4 +148,10 @@ describe.skipIf(Boolean(PROBLEM))(`Consumo OA → ME en Postgres${PROBLEM ? ` �
     expect(s.length).toBeGreaterThanOrEqual(1);
     expect(s.every((r) => (r.payload as { reverted?: boolean }).reverted === true)).toBe(true);
   });
+
+  it("la base impide materiales ME activos con el mismo código normalizado (no hay ambigüedad posible en Postgres)", async () => {
+    await expect(
+      q("insert into inv_me_materials (id, payload) select gen_random_uuid(), payload from inv_me_materials where id = $1::uuid", [matA])
+    ).rejects.toThrow(/inv_me_materials_codigo_norm_active_uidx|duplicate key/);
+  });
 });
