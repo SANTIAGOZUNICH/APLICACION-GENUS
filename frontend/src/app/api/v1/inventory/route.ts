@@ -13,7 +13,7 @@ import {
   resolveInventoryActor,
 } from "@/lib/inventory/http";
 import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryFromNeon } from "@/lib/inventory/neon-persist";
-import { placeNewMeIngresos } from "@/lib/inventory/sheet-rows";
+import { placeNewMeIngresos, placeNewMeMaterials } from "@/lib/inventory/sheet-rows";
 import { InventoryForbiddenError, InventoryValidationError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
 import { listMeIngresosDb, patchMeSheetCells, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
@@ -143,8 +143,18 @@ export async function POST(request: Request) {
       stockInicial = Number.isFinite(n) ? n : 0;
       body.payload = rest;
     }
+    // Materiales que ya existían: los NUEVOS (un código que entra por primera vez) ocupan la primera fila en blanco de Inventario ME, no el final de la hoja.
+    const materialsBefore = body.resource === "me_ingresos" && body.action === "upsert" && isDatabaseConfigured() ? new Set((await getDb().select({ id: invMeMaterials.id }).from(invMeMaterials)).map((r) => r.id)) : null;
     const result = await mutateResource(ready.service, actor, body);
     await persistInventorySnapshot(memoryInventoryRepo);
+    if (materialsBefore) {
+      try {
+        const fresh = (await getDb().select({ id: invMeMaterials.id }).from(invMeMaterials)).map((r) => r.id).filter((id) => !materialsBefore.has(id));
+        if (fresh.length) await placeNewMeMaterials(actor, fresh);
+      } catch (err) {
+        console.error("[inventory] ubicar material ME en la planilla", err);
+      }
+    }
     if (stockInicial > 0) {
       const mid = String((result as { id?: string } | null)?.id ?? "");
       const [row] = await getDb().select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, mid));

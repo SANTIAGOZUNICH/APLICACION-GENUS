@@ -27,7 +27,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, ...(await insertBlankSheetRow(actor, body.resource, beforeId)) });
     }
     if (body.action === "ensure_blank" || body.action === "append_blank") {
-      if (body.resource !== "me_ingresos") return NextResponse.json({ error: "Planilla inválida." }, { status: 400 });
+      if (body.resource !== "me_ingresos" && body.resource !== "me_inventario") return NextResponse.json({ error: "Planilla inválida." }, { status: 400 });
       const n = Number((body as { count?: number }).count ?? 10);
       return NextResponse.json({ ok: true, ...(await ensureBlankTail(actor, body.resource, n, { append: body.action === "append_blank" })) });
     }

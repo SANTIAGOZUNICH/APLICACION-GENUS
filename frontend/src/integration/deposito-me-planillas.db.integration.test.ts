@@ -282,8 +282,8 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     expect(await payload("inv_me_ingresos", id)).toMatchObject({ ingresoNro: "IT-1" });
   });
 
-  it("Inventario: escribir CANTIDAD TOTAL genera un AJUSTE auditado por la diferencia (idempotente; conflicto si cambió el stock)", async () => {
-    const { patchMeSheetCells, meStockByCodigoDb, MeSheetPatchError } = await mod();
+  it("Inventario: escribir CANTIDAD TOTAL genera un AJUSTE auditado por la diferencia (idempotente; sin falsos conflictos)", async () => {
+    const { patchMeSheetCells, meStockByCodigoDb } = await mod();
     const mid = (await q("select id from inv_me_materials where payload->>'codigo' = 'IT-ME-TOT'"))[0]!.id as string;
     const mat = await payload("inv_me_materials", mid);
     await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "stockTotal", value: "110", expectedVersion: String(mat.updatedAt), expectedValue: "120" }]);
@@ -295,10 +295,11 @@ describe.skipIf(Boolean(PROBLEM))(`Depósito ME: planillas editables en Postgres
     const mat2 = await payload("inv_me_materials", mid);
     await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "stockTotal", value: "110", expectedVersion: String(mat2.updatedAt), expectedValue: "110" }]);
     expect(await q("select 1 from inv_ajustes where payload->>'entityId' = $1", [mid])).toHaveLength(1);
-    // El usuario veía 120 pero el stock ya es 110 → conflicto, no se ajusta sobre otro número
-    const err = await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "stockTotal", value: "90", expectedVersion: String((await payload("inv_me_materials", mid)).updatedAt), expectedValue: "120" }]).catch((e) => e);
-    expect(err).toBeInstanceOf(MeSheetPatchError);
-    expect(err.status).toBe(409);
+    // Sin falsos conflictos: el usuario veía 120 pero el stock ya es 110 → igual gana el último valor escrito (stock FINAL deseado) y el ajuste guarda anterior → nuevo
+    await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "stockTotal", value: "90", expectedVersion: "versión-vieja", expectedValue: "120" }]);
+    expect(await meStockByCodigoDb("IT-ME-TOT")).toBe(90);
+    expect((await q("select payload from inv_ajustes where payload->>'entityId' = $1 order by created_at desc limit 1", [mid]))[0]!.payload).toMatchObject({ cantidadAnterior: 110, cantidadNueva: 90, diferencia: -20 });
+    await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "stockTotal", value: "110", expectedVersion: String((await payload("inv_me_materials", mid)).updatedAt), expectedValue: "90" }]);
     expect(await meStockByCodigoDb("IT-ME-TOT")).toBe(110);
     // BULTOS: pide «cant. por bulto» y luego ajusta por bultos × cantidad por bulto
     const e2 = await patchMeSheetCells(deposito, "me_inventario", [{ id: mid, field: "bultosStock", value: "3", expectedVersion: String((await payload("inv_me_materials", mid)).updatedAt) }]).catch((e) => e);

@@ -22,7 +22,6 @@ import { invAjustes, invAudit, invMeIngresos, invMeMaterials, invMeSalidas } fro
 import { multiplyTotal } from "./calcs";
 import { InventoryForbiddenError, InventoryNotFoundError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { normalizeMeCodigo } from "./me-codigo";
-import { parseDisplayedNumber } from "./cell-edit";
 import {
   ME_INVENTARIO_OPERATION_FIELDS,
   ME_SHEET_AUTO_ADJUST_REASON,
@@ -171,8 +170,8 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const prot = meSheetProtection(resource, row as never, c.field, actor.sector, actor.isSuperadmin);
       if (prot) return void (results[i] = { ok: false, code: "PROTECTED", message: prot });
       // Planilla: gana el último guardado en datos descriptivos (la fila se actualiza campo por campo y queda auditada).
-      // La versión solo protege lo que mueve stock en Salidas / Inventario. Ingresos (como Ingresos MP): el stock ME es CALCULADO desde los ingresos y la fila queda bloqueada en la transacción → gana el último guardado, sin falsos conflictos.
-      if (resource !== "me_ingresos" && ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
+      // La versión solo protege lo que mueve stock en Salidas. Inventario e Ingresos (como Ingresos MP): el stock ME es CALCULADO desde los ingresos y la fila queda bloqueada en la transacción → gana el último guardado, sin falsos conflictos.
+      if (resource === "me_salidas" && ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
       const v = validateMeSheetValue(resource, c.field, c.value);
       if (!v.ok) return void (results[i] = { ok: false, code: "INVALID", message: v.message });
       if (resource === "me_inventario" && ME_INVENTARIO_OPERATION_FIELDS.has(c.field)) {
@@ -283,17 +282,33 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const oldCodigo = normalizeMeCodigo(mat.codigo);
       if (op.c.field === "codigo") {
         const nu = normalizeMeCodigo(String(op.value));
+        if (!nu && oldCodigo) {
+          // Quitar el código: solo si el material no tiene historia (ingresos, salidas o ajustes). Con movimientos el código es su identidad y no se pierde la trazabilidad.
+          await lockCodigos(tx, [oldCodigo]);
+          const led = await loadLedgerInputs(tx);
+          const hasHistory = led.ingresos.some((r) => normalizeMeCodigo(r.codigo) === oldCodigo) || led.salidas.some((r) => normalizeMeCodigo(r.codigo) === oldCodigo) || led.ajustes.some((a) => (a as { entityId?: string }).entityId === mat.id);
+          if (hasHistory) return fail("INVALID", `${oldCodigo} tiene movimientos (ingresos, egresos o ajustes): no se le puede quitar el código. Si es un error, cambialo por el código correcto.`);
+          const cleared = { ...mat, codigo: "", updatedAt: nextVersion(mat.updatedAt) } as unknown as MeMaterial;
+          await tx.update(invMeMaterials).set({ payload: cleared, updatedAt: new Date() }).where(eq(invMeMaterials.id, mat.id));
+          const a0 = auditRow(actor, "me_stock", mat.id, "cell_edit", { codigo: oldCodigo }, { codigo: "" }, reasons.get(mat.id) ?? "Código quitado desde la planilla de Inventario ME");
+          await tx.insert(invAudit).values({ id: a0.id, payload: a0, createdAt: new Date(a0.createdAt) });
+          const at0 = items.findIndex((x) => x.id === mat.id);
+          if (at0 >= 0) items[at0] = { ...items[at0]!, codigo: "", updatedAt: cleared.updatedAt };
+          else items.push(cleared as unknown as AnyRow);
+          continue;
+        }
         if (!nu || nu === oldCodigo) continue;
         await lockCodigos(tx, [oldCodigo, nu]);
         const mats = (await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials)).map((r) => r.payload as MeMaterial);
         if (mats.some((m) => m.id !== mat.id && !m.archived && normalizeMeCodigo(m.codigo) === nu)) return fail("INVALID", `El código ${nu} ya pertenece a otro material: no se pueden mezclar dos materiales.`);
-        if (mats.some((m) => m.id !== mat.id && !m.archived && normalizeMeCodigo(m.codigo) === oldCodigo)) return fail("INVALID", `Hay otro material con el mismo código ${oldCodigo}: unificalos antes de cambiar el código.`);
+        if (oldCodigo && mats.some((m) => m.id !== mat.id && !m.archived && normalizeMeCodigo(m.codigo) === oldCodigo)) return fail("INVALID", `Hay otro material con el mismo código ${oldCodigo}: unificalos antes de cambiar el código.`);
         const now = new Date();
         const next = { ...mat, codigo: nu, updatedAt: nextVersion(mat.updatedAt) };
         await tx.update(invMeMaterials).set({ payload: next, updatedAt: now }).where(eq(invMeMaterials.id, mat.id));
         // Los movimientos se identifican por código: se renombran con el material (el stock del código viejo pasa completo al nuevo).
         let moved = 0;
-        for (const [tbl, label] of [[invMeIngresos, "ingresos"], [invMeSalidas, "salidas"]] as const) {
+        // Una fila SIN código (en blanco) no tiene movimientos: nunca se «renombran» los registros vacíos de otras planillas.
+        for (const [tbl, label] of oldCodigo ? ([[invMeIngresos, "ingresos"], [invMeSalidas, "salidas"]] as const) : []) {
           const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl);
           for (const r of rowsT) {
             const pl = r.payload as AnyRow;
@@ -308,10 +323,39 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         const at = items.findIndex((x) => x.id === mat.id);
         if (at >= 0) items[at] = { ...items[at]!, codigo: nu, updatedAt: next.updatedAt };
         else items.push(next as unknown as AnyRow);
+        // Cantidad escrita ANTES del código: ahora que el material tiene código se carga como ajuste auditado (la cantidad llega a un código sin movimientos previos).
+        const pend = mat.stockPendiente;
+        if (pend != null && Number(pend) > 0) {
+          const data = await loadLedgerInputs(tx);
+          const { stock } = stockOf(nu, data);
+          const target = Number(pend);
+          const cleared = { ...next, stockPendiente: null } as unknown as MeMaterial;
+          await tx.update(invMeMaterials).set({ payload: cleared }).where(eq(invMeMaterials.id, mat.id));
+          if (Math.abs(target - stock) > 1e-9) await adjustInTx(tx, actor, { materialId: mat.id, newStock: target, motivo: ME_SHEET_AUTO_ADJUST_REASON, tipo: "CORRECCION_ERROR_REGISTRO", stockNow: stock, material: cleared });
+          const at2 = items.findIndex((x) => x.id === mat.id);
+          const done = { ...cleared, stockActual: target } as unknown as AnyRow;
+          if (at2 >= 0) items[at2] = { ...items[at2]!, ...done };
+          else items.push(done);
+        }
         continue;
       }
       // CANTIDAD TOTAL / BULTOS: el stock es calculado → se corrige con un AJUSTE auditado por la diferencia.
-      if (!oldCodigo) return fail("INVALID", "El material no tiene código: asignale un código antes de ajustar su stock.");
+      if (!oldCodigo) {
+        // Sin código todavía (fila en blanco): la cantidad queda anotada en la fila y se carga como ajuste auditado cuando se escriba el código. No se pierde ni se inventa stock.
+        let pending = Number(op.value);
+        if (op.c.field === "bultosStock") {
+          const per = Number(mat.cantidadPorBulto ?? 0);
+          if (!(per > 0)) return fail("INVALID", "Para escribir bultos completá antes «Cant. por bulto» del material (o escribí la CANTIDAD TOTAL).");
+          pending = Math.round(pending * per * 1e6) / 1e6;
+        }
+        if (!(pending >= 0)) return fail("INVALID", "La cantidad tiene que ser un número ≥ 0.");
+        const upd0 = { ...mat, stockPendiente: pending > 0 ? pending : null, updatedAt: nextVersion(mat.updatedAt) } as unknown as MeMaterial;
+        await tx.update(invMeMaterials).set({ payload: upd0, updatedAt: new Date() }).where(eq(invMeMaterials.id, mat.id));
+        const at0 = items.findIndex((x) => x.id === mat.id);
+        if (at0 >= 0) items[at0] = { ...items[at0]!, ...(upd0 as unknown as AnyRow) };
+        else items.push(upd0 as unknown as AnyRow);
+        continue;
+      }
       await lockCodigos(tx, [oldCodigo]);
       const data = await loadLedgerInputs(tx);
       const { stock } = stockOf(oldCodigo, data);
@@ -321,8 +365,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         if (!(per > 0)) return fail("INVALID", "Para escribir bultos completá antes «Cant. por bulto» del material (o escribí la CANTIDAD TOTAL).");
         target = Math.round(target * per * 1e6) / 1e6;
       }
-      const seen = parseDisplayedNumber(op.c.expectedValue);
-      if (op.c.field === "stockTotal" && seen != null && Math.abs(seen - stock) > 1e-9) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}). Revisá antes de ajustar.`);
+      // El valor escrito es el stock FINAL deseado: gana el último guardado (la diferencia contra el stock real de ese instante queda en el ajuste auditado). Sin falsos conflictos al escribir seguido.
       if (Math.abs(target - stock) < 1e-9) continue; // ya es ese valor: nada que ajustar
       if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);
       await adjustInTx(tx, actor, { materialId: mat.id, newStock: target, motivo: reasons.get(mat.id) ?? ME_SHEET_AUTO_ADJUST_REASON, tipo: "CORRECCION_ERROR_REGISTRO", stockNow: stock, material: mat });

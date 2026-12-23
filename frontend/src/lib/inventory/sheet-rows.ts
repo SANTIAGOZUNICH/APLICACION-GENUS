@@ -239,12 +239,18 @@ const ME_INGRESO_BLANK_SQL = `case when coalesce(payload->>'anulado','false') = 
   .map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '') = ''`)
   .join(" and ")} and ${["bultos", "cantidad", "total"].map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '0') ~ '^-?0*[.,]?0*$'`).join(" and ")} then 'blank' else 'data' end`;
 
+/** Un material de Inventario ME está «en blanco» si no tiene NADA escrito a mano (sin código, textos, umbrales ni stock pendiente). Los archivados no cuentan. */
+const ME_MATERIAL_BLANK_SQL = `case when coalesce(payload->>'archived','false') = 'true' then 'hidden' when ${["codigo", "descripcion", "cliente", "producto", "ubicacion"]
+  .map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '') = ''`)
+  .join(" and ")} and ${["cantidadPorBulto", "stockMinimo", "puntoReposicion", "stockPendiente", "stockActual"].map((f) => `coalesce(nullif(btrim(payload->>'${f}'), ''), '0') ~ '^-?0*[.,]?0*$'`).join(" and ")} then 'blank' else 'data' end`;
+const blankSqlOf = (resource: "me_ingresos" | "me_inventario") => (resource === "me_inventario" ? ME_MATERIAL_BLANK_SQL : ME_INGRESO_BLANK_SQL);
+
 /**
- * Filas en blanco al final de Ingresos ME como FILAS REALES (la misma planilla que Ingresos MP: se escribe directo, sin «borradores»):
+ * Filas en blanco al final de Ingresos ME / Inventario ME como FILAS REALES (la misma planilla que Ingresos MP: se escribe directo, sin «borradores»):
  * deja al menos `target` filas vacías a continuación de la última escrita. Idempotente y a prueba de concurrencia (dos depósitos a la vez
  * no duplican: la cuenta y el alta ocurren bajo el candado de la planilla). Una fila vacía no tiene código ni cantidad: no suma ni descuenta stock.
  */
-export async function ensureBlankTail(actor: InventoryActor, resource: "me_ingresos", target: number, options: { append?: boolean } = {}): Promise<{ added: number }> {
+export async function ensureBlankTail(actor: InventoryActor, resource: "me_ingresos" | "me_inventario", target: number, options: { append?: boolean } = {}): Promise<{ added: number }> {
   await open(actor, resource);
   const want = Math.max(1, Math.min(100, Math.trunc(Number.isFinite(target) ? target : 10)));
   const table = TABLE[resource];
@@ -252,7 +258,7 @@ export async function ensureBlankTail(actor: InventoryActor, resource: "me_ingre
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK[resource]}))`);
     let have = 0;
     if (!options.append) {
-      const res = (await tx.execute(sql.raw(`select (${ME_INGRESO_BLANK_SQL}) as kind from "${table}" order by load_seq desc`))) as unknown as { rows: Array<{ kind: "hidden" | "blank" | "data" }> };
+      const res = (await tx.execute(sql.raw(`select (${blankSqlOf(resource)}) as kind from "${table}" order by load_seq desc`))) as unknown as { rows: Array<{ kind: "hidden" | "blank" | "data" }> };
       for (const r of res.rows) {
         if (r.kind === "hidden") continue;
         if (r.kind === "data") break;
@@ -279,13 +285,23 @@ export async function ensureBlankTail(actor: InventoryActor, resource: "me_ingre
  * una edición de una fila ya ubicada no se toca. La fila en blanco usada se retira (sin datos ni referencias). Idempotente, bajo el candado de la planilla.
  */
 export async function placeNewMeIngresos(actor: InventoryActor, newIds: string[]): Promise<{ placed: number }> {
+  return placeNewMeRows(actor, "me_ingresos", newIds);
+}
+
+/** Igual que `placeNewMeIngresos`, para materiales NUEVOS de Inventario ME (los crea la automatización al entrar un código nuevo). */
+export async function placeNewMeMaterials(actor: InventoryActor, newIds: string[]): Promise<{ placed: number }> {
+  return placeNewMeRows(actor, "me_inventario", newIds);
+}
+
+async function placeNewMeRows(actor: InventoryActor, resource: "me_ingresos" | "me_inventario", newIds: string[]): Promise<{ placed: number }> {
   const ids = newIds.filter((i) => UUID.test(i));
   if (ids.length === 0) return { placed: 0 };
-  await open(actor, "me_ingresos");
-  const table = TABLE.me_ingresos;
+  await open(actor, resource);
+  const table = TABLE[resource];
+  const BLANK = blankSqlOf(resource);
   return getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK.me_ingresos}))`);
-    const res = (await tx.execute(sql.raw(`select id::text as id, load_seq::float8 as seq, (${ME_INGRESO_BLANK_SQL}) as kind from "${table}" order by load_seq desc`))) as unknown as {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK[resource]}))`);
+    const res = (await tx.execute(sql.raw(`select id::text as id, load_seq::float8 as seq, (${BLANK}) as kind from "${table}" order by load_seq desc`))) as unknown as {
       rows: Array<{ id: string; seq: number; kind: "hidden" | "blank" | "data" }>;
     };
     const fresh = new Set(ids);
@@ -307,7 +323,7 @@ export async function placeNewMeIngresos(actor: InventoryActor, newIds: string[]
       if (!target || n.seq < target.seq) continue; // ya está arriba de la cola de vacías: es una edición, no un alta al final
       blanks.shift();
       await applySeq(tx, table, planMove(current, n.id, target.id));
-      await tx.execute(sql.raw(`delete from "${table}" where id = '${target.id}'::uuid and (${ME_INGRESO_BLANK_SQL}) = 'blank'`));
+      await tx.execute(sql.raw(`delete from "${table}" where id = '${target.id}'::uuid and (${BLANK}) = 'blank'`));
       current = await orderedRows(tx, table);
       placed += 1;
     }

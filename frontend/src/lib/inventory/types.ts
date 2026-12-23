@@ -97,6 +97,8 @@ export type MeMaterial = {
   pedidoId?: string | null;
   ubicacion: string;
   unidad: string;
+  /** Cantidad escrita en la planilla antes de tener CÓDIGO: se aplica como ajuste auditado cuando se asigna el código. */
+  stockPendiente?: number | null;
   /** Unidades por bulto cerrado; null = no calcular bultos. */
   cantidadPorBulto: number | null;
   /** STOCK = ingresos − salidas OA (recalculado). */

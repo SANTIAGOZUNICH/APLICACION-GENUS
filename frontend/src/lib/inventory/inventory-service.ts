@@ -1176,14 +1176,16 @@ export class InventoryService {
     return [...byCodigo.values()]
       .map((m) => {
         const fresh = this.recalculateMeStock(m.id);
+        // Fila sin código con una cantidad ya escrita: se muestra (queda como ajuste auditado al asignar el código).
+        const pendiente = !normalizeMeCodigo(fresh.codigo) && m.stockPendiente != null ? Number(m.stockPendiente) : null;
         return {
           materialId: fresh.id,
           codigo: normalizeMeCodigo(fresh.codigo) || fresh.codigo,
           cliente: fresh.cliente,
           producto: fresh.producto ?? "",
           insumo: fresh.descripcion,
-          bultosDisplay: formatMeBultosDisplay(fresh.stockActual, fresh.cantidadPorBulto),
-          cantidadTotal: fresh.stockActual,
+          bultosDisplay: formatMeBultosDisplay(pendiente ?? fresh.stockActual, fresh.cantidadPorBulto),
+          cantidadTotal: pendiente ?? fresh.stockActual,
           ubicacion: fresh.ubicacion,
           updatedAt: fresh.updatedAt,
           unidad: fresh.unidad,
