@@ -2,28 +2,27 @@
 
 import { CompactAlertBar } from "@/components/alerts/compact-alert-bar";
 import { readOnlyReason } from "@/features/os/operational/lib/readonly-reasons";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listSignature, useAutoSync } from "../lib/use-auto-sync";
 import { TwinShell } from "@/features/os/shell/twin-shell";
 import {
   fetchInventory,
   bulkDeleteInventory,
   mutateInventory,
   InventoryClientError,
+  ensureBlankMaterialRows,
 } from "@/features/os/operational/adapters/inventory-client";
 import {
   OperationalTable,
   type OperationalTableColumn,
 } from "@/features/os/operational/components/operational-ui";
 import { DeleteAction } from "@/features/os/operational/components/delete-action";
-import { displayCell } from "@/lib/inventory/calcs";
+import { displayCell, formatMeBultosDisplay } from "@/lib/inventory/calcs";
 import {
   ME_INVENTARIO_COLUMNS,
   type MeInventarioViewRow,
 } from "@/lib/inventory/types";
 import { canWriteInventory } from "@/lib/inventory/rbac";
-import { ME_INVENTARIO_DRAFT_CREATE_KEYS, ME_INVENTARIO_DRAFT_REQUIRED_KEYS, meInventarioPayloadFromDraft } from "@/lib/inventory/me-draft-rows";
-import { makeDraftRemote } from "@/features/os/operational/adapters/sheet-drafts-client";
-import type { GenusGridDraftRows } from "@/components/data-grid/genus-grid";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
 import { MeStockDialog } from "@/features/os/operational/components/me-stock-dialog";
 import { MeHistoryDialog } from "@/features/os/operational/components/me-history-dialog";
@@ -53,33 +52,121 @@ const ME_INVENTARIO_SORT_KEYS = ME_INVENTARIO_SORT_OPTIONS.map((o) => o.key);
 const DELETE_DESCRIPTION =
   "Se da de baja el material del inventario y su stock se pone en 0. Sus ingresos NO se borran: quedan en Ingresos, marcados como anulados, con el motivo de la baja. Motivo (opcional).";
 
+/** Fila de la planilla a partir de un material confirmado por el servidor (respuesta del guardado). */
+function rowFromMaterial(prev: MeInventarioViewRow, m: Record<string, unknown>): MeInventarioViewRow {
+  const codigo = typeof m.codigo === "string" ? m.codigo : prev.codigo;
+  const per = "cantidadPorBulto" in m ? ((m.cantidadPorBulto as number | null) ?? null) : (prev.cantidadPorBulto ?? null);
+  const total = typeof m.stockActual === "number" ? m.stockActual : prev.cantidadTotal;
+  const pend = !codigo && m.stockPendiente != null ? Number(m.stockPendiente) : null;
+  const cant = pend ?? total;
+  return {
+    ...prev,
+    codigo,
+    cliente: typeof m.cliente === "string" ? m.cliente : prev.cliente,
+    producto: typeof m.producto === "string" ? m.producto : prev.producto,
+    insumo: typeof m.descripcion === "string" ? m.descripcion : prev.insumo,
+    ubicacion: typeof m.ubicacion === "string" ? m.ubicacion : prev.ubicacion,
+    unidad: typeof m.unidad === "string" ? m.unidad : prev.unidad,
+    cantidadPorBulto: per,
+    stockMinimo: "stockMinimo" in m ? ((m.stockMinimo as number | null) ?? null) : (prev.stockMinimo ?? null),
+    puntoReposicion: "puntoReposicion" in m ? ((m.puntoReposicion as number | null) ?? null) : (prev.puntoReposicion ?? null),
+    cantidadTotal: cant,
+    bultosDisplay: formatMeBultosDisplay(cant, per),
+    updatedAt: typeof m.updatedAt === "string" ? m.updatedAt : prev.updatedAt,
+  };
+}
+
+const isBlankMaterial = (r: MeInventarioViewRow) => !(r.codigo || r.insumo || r.cliente || r.producto || r.ubicacion) && !r.cantidadTotal && !r.cantidadPorBulto && !r.stockMinimo && !r.puntoReposicion;
+const BLANK_MIN = 10;
+
 /**
- * Inventario ME consolidado.
- * STOCK = INGRESOS − salidas OA (no salidas manuales).
- * Columnas visibles exactas: CLIENTE, INSUMO, BULTOS, CANTIDAD TOTAL, UBICACIÓN.
+ * Inventario ME consolidado. Se edita EXACTAMENTE como Ingresos ME: mismo editor (celdas, pegado, relleno, deshacer), mismo guardado por celda,
+ * mismas filas en blanco REALES, mismo reordenado/eliminación de filas y misma mezcla de listados (lo que se está escribiendo nunca se pisa).
+ * El stock sigue siendo ingresos − egresos − consumos de OA ± ajustes: escribir la CANTIDAD TOTAL deja un ajuste auditado por la diferencia.
  */
 export function MeInventarioView() {
-  const { sectorId, email } = usePreviewSession();
+  const { sectorId } = usePreviewSession();
   const { showToast } = usePreviewContext();
   const canWrite = canWriteInventory(sectorId, "me_stock");
   const [rows, setRows] = useState<MeInventarioViewRow[]>([]);
   const [banner, setBanner] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [persistence, setPersistence] = useState(true);
+  const [listLoaded, setListLoaded] = useState(false);
 
-  const reload = useCallback(async () => {
+  // Todas las lecturas del listado pasan por acá (igual que Ingresos ME): una respuesta MÁS VIEJA que otra ya aplicada se descarta y una fila
+  // guardada después de que salió el listado conserva su versión confirmada: tipear sin parar no hace «volver atrás» ni desaparecer filas.
+  const lastSig = useRef("");
+  const markSyncedRef = useRef<() => void>(() => undefined);
+  const fetchSeq = useRef(0);
+  const writeEpoch = useRef(0);
+  const appliedSeq = useRef(0);
+  const touched = useRef(new Map<string, number>());
+  const rowsRef = useRef<MeInventarioViewRow[]>([]);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+  const readList = useCallback(async () => {
+    const mine = ++fetchSeq.current;
+    const epoch = writeEpoch.current;
     const res = await fetchInventory<MeInventarioViewRow>("me_inventario" as never);
-    setBanner(res.message ?? null);
-    // Sin conexión con la base el servidor responde vacío: no se reemplaza lo que ya se ve por «nada».
-    if (!res.persistence) return;
-    setRows(res.data);
+    const fresh = mine > appliedSeq.current;
+    if (fresh && res.persistence) {
+      appliedSeq.current = mine;
+      setListLoaded(true);
+      if (touched.current.size > 0) {
+        const local = new Map(rowsRef.current.map((r) => [r.materialId, r] as const));
+        res.data = res.data.map((r) => ((touched.current.get(r.materialId) ?? 0) > epoch && local.has(r.materialId) ? local.get(r.materialId)! : r));
+        for (const [id, n] of touched.current) if (n <= epoch) touched.current.delete(id);
+      }
+    }
+    return { res, fresh };
   }, []);
+  const reload = useCallback(async () => {
+    const { res, fresh } = await readList();
+    // Sin conexión con la base el servidor responde vacío: eso NO es «inventario vacío». Se conserva lo que ya se ve.
+    if (!res.persistence) {
+      setPersistence(false);
+      setBanner(res.message ?? null);
+      return;
+    }
+    setPersistence(true);
+    if (fresh) {
+      lastSig.current = listSignature(res.data);
+      setRows(res.data);
+      setBanner(res.message ?? null);
+    }
+    markSyncedRef.current();
+  }, [readList]);
+  /** Sincronización automática (SOLO LECTURA): trae lo que cambió en otros puestos / por ingresos, egresos y OA; nunca pisa con una respuesta vacía por falla. */
+  const syncRows = useCallback(async () => {
+    const { res, fresh } = await readList();
+    if (!res.persistence) throw new Error(res.message ?? "Sin conexión con la base de datos: se reintenta solo.");
+    const sig = listSignature(res.data);
+    if (fresh && sig !== lastSig.current) {
+      lastSig.current = sig;
+      setRows(res.data);
+      setBanner(res.message ?? null);
+    }
+  }, [readList]);
+  const autoSync = useAutoSync({ run: syncRows });
+  useEffect(() => {
+    markSyncedRef.current = autoSync.markSynced;
+  }, [autoSync.markSynced]);
 
   useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       void (async () => {
         try {
-          await reload();
+          const { res, fresh } = await readList();
+          if (cancelled) return;
+          if (fresh) {
+            lastSig.current = listSignature(res.data);
+            setRows(res.data);
+          }
+          setPersistence(res.persistence);
+          setBanner(res.message ?? null);
         } catch (e) {
           if (!cancelled) setBanner(e instanceof Error ? e.message : "Error");
         }
@@ -88,7 +175,50 @@ export function MeInventarioView() {
     return () => {
       cancelled = true;
     };
-  }, [reload]);
+  }, [readList]);
+
+  const onWritten = useCallback((items: Array<Record<string, unknown> & { id?: string }>) => {
+    writeEpoch.current += 1;
+    for (const i of items) if (typeof i.id === "string") touched.current.set(i.id, writeEpoch.current);
+    if (items.length === 0) return;
+    const byId = new Map(items.filter((i) => typeof i.id === "string").map((i) => [i.id as string, i] as const));
+    setRows((prev) => prev.map((r) => (byId.has(r.materialId) ? rowFromMaterial(r, byId.get(r.materialId)!) : r)));
+  }, []);
+  const cells = useMeSheetEditing<MeInventarioViewRow>("me_inventario", sectorId, canWrite, ME_CELL_FIELDS, reload, onWritten);
+
+  // Filas en blanco al final: son filas REALES de la planilla (como en Ingresos ME): se escribe directo en cualquier orden, se guardan al
+  // cambiar de celda aunque estén incompletas y solo desaparecen cuando alguien las elimina. Una fila sin código no suma ni descuenta stock.
+  const ensuring = useRef(false);
+  const ensureFailedAt = useRef(0);
+  const ensureBlank = useCallback(
+    async (count: number, append = false) => {
+      if (ensuring.current) return;
+      ensuring.current = true;
+      try {
+        const { added } = await ensureBlankMaterialRows(count, append);
+        if (added > 0) await reload();
+      } catch {
+        ensureFailedAt.current = Date.now();
+      } finally {
+        ensuring.current = false;
+      }
+    },
+    [reload]
+  );
+  const trailingBlank = useMemo(() => {
+    let n = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (!isBlankMaterial(rows[i]!)) break;
+      n += 1;
+    }
+    return n;
+  }, [rows]);
+  useEffect(() => {
+    if (!canWrite || !persistence || !listLoaded) return;
+    if (trailingBlank >= BLANK_MIN) return;
+    if (Date.now() - ensureFailedAt.current < 15_000) return;
+    void ensureBlank(20);
+  }, [canWrite, persistence, listLoaded, trailingBlank, ensureBlank]);
 
   const [sort, setSort] = useSortPreference("me-inventario-v2", "orden_hoja", ME_INVENTARIO_SORT_KEYS);
   const rowOps = useSheetRowOps("me_inventario", reload, sort === "orden_hoja", canWrite);
@@ -101,11 +231,12 @@ export function MeInventarioView() {
     return applySort(base, ME_INVENTARIO_SORT_OPTIONS, sort);
   }, [rows, search, sort]);
 
-  const visibleIds = useMemo(() => filtered.map((r) => r.materialId), [filtered]);
+  // Las filas en blanco de la planilla no son «materiales»: no cuentan ni se dan de baja con «todas las visibles / toda la tabla».
+  const visibleIds = useMemo(() => filtered.filter((r) => !isBlankMaterial(r)).map((r) => r.materialId), [filtered]);
   const del = useDepositoDelete({
     canWrite,
     visibleIds,
-    tableCount: rows.length,
+    tableCount: rows.filter((r) => !isBlankMaterial(r)).length,
     noun: "materiales",
     deleteIds: (ids) => bulkDeleteInventory("me_inventario", { ids }),
     deleteAll: () => bulkDeleteInventory("me_inventario", { all: true }),
@@ -128,36 +259,6 @@ export function MeInventarioView() {
     [reload]
   );
 
-  const cells = useMeSheetEditing<MeInventarioViewRow>("me_inventario", sectorId, canWrite, ME_CELL_FIELDS, reload);
-  // Filas en blanco al final: alta de un material nuevo (CANTIDAD TOTAL opcional: se carga como ajuste auditado; sin ella arranca en 0).
-  const draftRows = useMemo<GenusGridDraftRows | undefined>(
-    () =>
-      canWrite
-        ? {
-            createKeys: ME_INVENTARIO_DRAFT_CREATE_KEYS,
-            requiredKeys: ME_INVENTARIO_DRAFT_REQUIRED_KEYS,
-            storageKey: `genus-draft:${email ?? "anon"}:me-inventario`,
-            remote: makeDraftRemote("me_inventario"),
-            validate: (v) => {
-              const r = meInventarioPayloadFromDraft("validate", v);
-              return r.ok ? null : r.message;
-            },
-            onCreate: async (id, v) => {
-              const r = meInventarioPayloadFromDraft(id, v);
-              if (!r.ok) return { ok: false, message: r.message };
-              try {
-                await mutateInventory({ action: "create", resource: "me_stock", payload: r.payload });
-                await reload();
-                return { ok: true, message: "Material creado en el inventario." };
-              } catch (e) {
-                return { ok: false, message: e instanceof InventoryClientError ? e.message : "No se pudo crear el material." };
-              }
-            },
-          }
-        : undefined,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canWrite, email]
-  );
   const canAdjust = canWriteInventory(sectorId, "me_ajustes");
   const [stockFor, setStockFor] = useState<{ materialId: string; codigo: string; insumo: string; stock: number } | null>(null);
   const [historyFor, setHistoryFor] = useState<{ id: string; label: string } | null>(null);
@@ -257,7 +358,6 @@ export function MeInventarioView() {
         ]}
         rows={filtered}
         continuous
-        draftRows={draftRows}
         rowOps={rowOps}
         rowDelete={rowDelete}
         rowKey={(r) => r.materialId}

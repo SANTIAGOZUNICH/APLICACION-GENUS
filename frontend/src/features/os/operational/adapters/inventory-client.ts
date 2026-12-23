@@ -180,6 +180,14 @@ export async function ensureBlankIngresoRows(count: number, append = false): Pro
   return { added: json.added ?? 0 };
 }
 
+/** Inventario ME: deja (o agrega, con `append`) `count` filas en blanco REALES al final de la planilla. Idempotente. */
+export async function ensureBlankMaterialRows(count: number, append = false): Promise<{ added: number }> {
+  const res = await fetch("/api/v1/inventory/rows", { method: "POST", headers: actorHeaders(), body: JSON.stringify({ action: append ? "append_blank" : "ensure_blank", resource: "me_inventario", count }) });
+  const json = (await res.json().catch(() => ({}))) as { added?: number; error?: string; code?: string };
+  if (!res.ok) throw new InventoryClientError(friendlyServerMessage(res.status, json.error), res.status, json.code);
+  return { added: json.added ?? 0 };
+}
+
 /** Mueve la fila `id` para que quede antes de `beforeId` (null = al final). */
 export async function moveSheetRowApi(resource: SheetRowResource, id: string, beforeId: string | null): Promise<{ position: number }> {
   const res = await fetch("/api/v1/inventory/rows", { method: "POST", headers: actorHeaders(), body: JSON.stringify({ action: "move", resource, id, beforeId }) });

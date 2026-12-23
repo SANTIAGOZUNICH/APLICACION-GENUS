@@ -40,9 +40,9 @@ export function useMeSheetEditing<R extends { id?: string; updatedAt: string }>(
       const res = payload.length ? await patchInventoryCells(resource, payload) : { ok: true, results: [] as Array<{ ok: boolean }>, items: [] as Array<Record<string, unknown> & { id?: string }> };
       onWritten?.(res.items ?? []);
       // El servidor YA respondió: una recarga que falla NO convierte un guardado confirmado en «sin guardar».
-      // Datos descriptivos: la recarga va en segundo plano (el guardado no espera). Salidas/Inventario: lo que mueve stock espera la recarga (Ingresos no: igual que Ingresos MP):
-      // la próxima edición de esa fila necesita la versión nueva.
-      if (resource !== "me_ingresos" && payload.some((c) => ME_STOCK_FIELDS.has(c.field))) {
+      // Datos descriptivos: la recarga va en segundo plano (el guardado no espera). Salidas: lo que mueve stock espera la recarga (Ingresos e Inventario no:
+      // igual que Ingresos MP, el guardado ya devolvió la fila confirmada y gana el último guardado, sin versión que esperar).
+      if (resource === "me_salidas" && payload.some((c) => ME_STOCK_FIELDS.has(c.field))) {
         try {
           await reload();
         } catch {

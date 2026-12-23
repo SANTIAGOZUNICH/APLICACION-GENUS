@@ -180,8 +180,8 @@ try {
   check("Ninguna operación simultánea termina en error 500 (sin interbloqueos)", ops.every((o) => o.status() < 500) && ops.every((o) => [200, 409, 422].includes(o.status())), ops.map((o) => o.status()).join(","));
   const rowsC = Number((await q("select count(*)::int n from inv_me_materials where payload->>'codigo' = 'ZZED-001' and coalesce((payload->>'archived')::boolean,false)=false"))[0].n);
   check("Sin duplicar el material tras la concurrencia", rowsC === 1);
-  const dis = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "1000000", c.ver, String(base));
-  check("Un ajuste con datos desactualizados se rechaza (no pisa lo que cambió)", dis.status() === 409 || !dis.ok(), String(dis.status()));
+  const dis = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "1000", c.ver, String(base));
+  check("Escribir el stock final deseado nunca da un conflicto falso (gana el último guardado; la diferencia queda en el ajuste)", dis.ok() && (await stockDb("ZZED-001")) === 1000, String(dis.status()));
 
   // 8) Ubicaciones directas en Inventario: crear, mover, y borrar fila conserva movimientos
   const id2 = crypto.randomUUID();

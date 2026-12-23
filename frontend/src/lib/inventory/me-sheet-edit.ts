@@ -129,8 +129,7 @@ export function validateMeSheetValue(resource: MeSheetResource, field: string, r
     return m ? { ok: true, value: m.id } : { ok: false, message: "Motivo inválido. Elegí uno de la lista." };
   }
   if (field === "codigo") {
-    // En Inventario ME el código es la clave del material; en Ingresos/Salidas una fila puede quedar sin código (pendiente).
-    if (!text && resource === "me_inventario") return { ok: false, message: "El código es obligatorio (es la clave del inventario)." };
+    // Una fila puede quedar sin código (incompleta, o al deshacer una alta). En Inventario ME el servidor rechaza quitarlo SOLO si el material ya tiene movimientos.
     return text.length > 60 ? { ok: false, message: "Máximo 60 caracteres." } : { ok: true, value: text };
   }
   const max = field === "comentarios" || field === "observacion" ? 1000 : 200;
