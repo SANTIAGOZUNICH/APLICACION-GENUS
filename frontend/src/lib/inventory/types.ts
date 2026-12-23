@@ -99,6 +99,8 @@ export type MeMaterial = {
   unidad: string;
   /** Cantidad escrita en la planilla antes de tener CÓDIGO: se aplica como ajuste auditado cuando se asigna el código. */
   stockPendiente?: number | null;
+  /** Código del que se quitó el material con movimientos: sus ingresos/egresos quedan sin código y se re-vinculan al escribir uno. */
+  codigoDesvinculado?: string | null;
   /** Unidades por bulto cerrado; null = no calcular bultos. */
   cantidadPorBulto: number | null;
   /** STOCK = ingresos − salidas OA (recalculado). */

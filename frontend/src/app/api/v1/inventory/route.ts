@@ -16,7 +16,7 @@ import { hydrateInventoryFromNeon, persistInventorySnapshot, refreshMpInventoryF
 import { placeNewMeIngresos, placeNewMeMaterials } from "@/lib/inventory/sheet-rows";
 import { InventoryForbiddenError, InventoryValidationError, type InventoryActor, type InventoryNotificationPayload } from "@/lib/inventory/inventory-service";
 import { confirmMpIngresos, runMpInventoryOp } from "@/lib/inventory/mp-planilla-db";
-import { listMeIngresosDb, patchMeSheetCells, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
+import { listMeInventarioDb, listMeIngresosDb, patchMeSheetCells, recoverMeIngresoDb } from "@/lib/inventory/me-planilla-db";
 import { syncIngresoAfterWrite } from "@/lib/inventory/me-diferencia-db";
 import { ME_ALERT_NOTIFY_SECTORS, canViewMeInventarioScreen } from "@/lib/inventory/rbac";
 
@@ -68,6 +68,14 @@ export async function GET(request: Request) {
       if (blocked) return blocked;
       const actor = await resolveInventoryActor(request);
       return NextResponse.json({ data: await listMeIngresosDb(actor), persistence: true });
+    }
+    // Inventario ME: también directo de PostgreSQL (como Stock MP e Ingresos ME): sin hidratar toda la memoria ni recalcular contra todo el historial.
+    if (resource === "me_inventario") {
+      const blocked = ensureInventoryPersistenceReady();
+      if (blocked) return blocked;
+      const actor = await resolveInventoryActor(request);
+      if (!canViewMeInventarioScreen(actor.sector, actor.isSuperadmin)) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_inventario.`);
+      return NextResponse.json({ data: await listMeInventarioDb(actor), persistence: true });
     }
     const ready = await readyService();
     if ("blocked" in ready) return ready.blocked;

@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAjustes, invAudit, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { multiplyTotal } from "./calcs";
+import { formatMeBultosDisplay, multiplyTotal } from "./calcs";
 import { InventoryForbiddenError, InventoryNotFoundError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { normalizeMeCodigo } from "./me-codigo";
 import {
@@ -44,7 +44,7 @@ import type { StockAjuste } from "./memory-repo";
 import { canReadInventory, canWriteInventory } from "./rbac";
 import { reprocessIngreso } from "./me-producto-link";
 import { assertNoNewNegatives, MeNegativeStockError } from "./me-stock-guard";
-import type { InventoryAudit, MeIngresoRow, MeMaterial, MeSalidaRow } from "./types";
+import type { InventoryAudit, MeIngresoRow, MeInventarioViewRow, MeMaterial, MeSalidaRow } from "./types";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 type AnyRow = Record<string, unknown> & { id: string; updatedAt: string };
@@ -88,7 +88,27 @@ export async function lockCodigos(tx: Tx, codigos: Iterable<string>) {
   }
 }
 
-export async function loadLedgerInputs(tx: Tx | ReturnType<typeof getDb>) {
+/** Mismo criterio que `normalizeMeCodigo` (trim, espacios colapsados, mayúsculas), evaluado en SQL. */
+const codigoNormSql = (col: unknown) => sql`upper(regexp_replace(btrim(coalesce(${col}->>'codigo','')), '\\s+', ' ', 'g'))`;
+
+/**
+ * Libro mayor ME. Con `codes` se leen SOLO los movimientos y materiales de esos códigos (el cálculo de stock de un código solo mira lo suyo):
+ * a escala real (miles de movimientos) evita traer y recorrer todo el historial por cada celda guardada.
+ */
+export async function loadLedgerInputs(tx: Tx | ReturnType<typeof getDb>, opts: { codes?: string[] } = {}) {
+  const codes = opts.codes ? [...new Set(opts.codes.map((c) => normalizeMeCodigo(c)).filter(Boolean))] : null;
+  if (codes) {
+    if (!codes.length) return { ingresos: [] as MeIngresoRow[], salidas: [] as MeSalidaRow[], materials: [] as MeMaterial[], ajustes: [] as StockAjuste[] };
+    const [ingresos, salidas, materials] = await Promise.all([
+      tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos).where(sql`${codigoNormSql(invMeIngresos.payload)} in (${sql.join(codes.map((c) => sql`${c}`), sql`, `)})`),
+      tx.select({ payload: invMeSalidas.payload }).from(invMeSalidas).where(sql`${codigoNormSql(invMeSalidas.payload)} in (${sql.join(codes.map((c) => sql`${c}`), sql`, `)})`),
+      tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(sql`${codigoNormSql(invMeMaterials.payload)} in (${sql.join(codes.map((c) => sql`${c}`), sql`, `)})`),
+    ]);
+    const mats = materials.map((r) => r.payload as MeMaterial);
+    const ids = mats.map((m) => m.id);
+    const ajustes = ids.length ? await tx.select({ payload: invAjustes.payload }).from(invAjustes).where(sql`${invAjustes.payload}->>'entityId' in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})`) : [];
+    return { ingresos: ingresos.map((r) => r.payload as MeIngresoRow), salidas: salidas.map((r) => r.payload as MeSalidaRow), materials: mats, ajustes: ajustes.map((r) => r.payload as StockAjuste) };
+  }
   const [ingresos, salidas, materials, ajustes] = await Promise.all([
     tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos),
     tx.select({ payload: invMeSalidas.payload }).from(invMeSalidas),
@@ -247,7 +267,8 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       await lockCodigos(tx, prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]));
     }
     // Libro mayor ANTES (con los códigos ya bloqueados): la guarda de stock negativo compara contra esto.
-    const ledgerBefore = resource !== "me_inventario" && prepared.length ? await loadLedgerInputs(tx) : null;
+    const affectedCodes = prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]);
+    const ledgerBefore = resource !== "me_inventario" && prepared.length ? await loadLedgerInputs(tx, { codes: affectedCodes }) : null;
     for (const p of prepared) {
       if (resource !== "me_inventario" && p.changed.includes("codigo")) {
         p.next.materialId = await ensureMaterialForCodigo(tx, String(p.next.codigo), { descripcion: String(p.next.descripcionInsumo ?? p.next.descripcion ?? ""), cliente: String(p.next.cliente ?? ""), ubicacion: String(p.next.ubicacion ?? ""), unidad: String(p.next.unidad ?? "u") }, actor);
@@ -260,8 +281,8 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
     }
     if (ledgerBefore) {
       // Nunca stock negativo: editar/borrar un ingreso o subir una salida no puede dejar un código por debajo de 0 (todo-o-nada: se revierte la transacción).
-      const ledgerAfter = await loadLedgerInputs(tx);
-      assertNoNewNegatives(prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]), ledgerBefore, ledgerAfter);
+      const ledgerAfter = await loadLedgerInputs(tx, { codes: affectedCodes });
+      assertNoNewNegatives(affectedCodes, ledgerBefore, ledgerAfter);
     }
     // Ingreso editado (producto, cliente, código o cantidades): se resuelve su pedido por cliente + producto y se RECALCULA su
     // snapshot de DIFERENCIA (el resultado anterior queda en la auditoría). Sin tocar stock.
@@ -283,14 +304,22 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (op.c.field === "codigo") {
         const nu = normalizeMeCodigo(String(op.value));
         if (!nu && oldCodigo) {
-          // Quitar el código: solo si el material no tiene historia (ingresos, salidas o ajustes). Con movimientos el código es su identidad y no se pierde la trazabilidad.
+          // Quitar el código (Supr en la celda) NUNCA se bloquea: si el material tiene movimientos, estos se DESVINCULAN con él (quedan sin código, marcados con el
+          // código de origen) y se re-vinculan solos al escribir un código (el mismo u otro). Nada se pierde: el historial y los ajustes siguen ligados al material.
           await lockCodigos(tx, [oldCodigo]);
-          const led = await loadLedgerInputs(tx);
-          const hasHistory = led.ingresos.some((r) => normalizeMeCodigo(r.codigo) === oldCodigo) || led.salidas.some((r) => normalizeMeCodigo(r.codigo) === oldCodigo) || led.ajustes.some((a) => (a as { entityId?: string }).entityId === mat.id);
-          if (hasHistory) return fail("INVALID", `${oldCodigo} tiene movimientos (ingresos, egresos o ajustes): no se le puede quitar el código. Si es un error, cambialo por el código correcto.`);
-          const cleared = { ...mat, codigo: "", updatedAt: nextVersion(mat.updatedAt) } as unknown as MeMaterial;
+          let detached = 0;
+          const nowD = new Date();
+          for (const tbl of [invMeIngresos, invMeSalidas] as const) {
+            const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(sql`${codigoNormSql(tbl.payload)} = ${oldCodigo}`);
+            for (const r of rowsT) {
+              const pl = r.payload as AnyRow;
+              await tx.update(tbl).set({ payload: { ...pl, codigo: "", codigoDesvinculado: oldCodigo, updatedAt: nextVersion(pl.updatedAt) }, updatedAt: nowD }).where(eq(tbl.id, r.id));
+              detached += 1;
+            }
+          }
+          const cleared = { ...mat, codigo: "", codigoDesvinculado: detached > 0 ? oldCodigo : (mat as { codigoDesvinculado?: string | null }).codigoDesvinculado ?? null, updatedAt: nextVersion(mat.updatedAt) } as unknown as MeMaterial;
           await tx.update(invMeMaterials).set({ payload: cleared, updatedAt: new Date() }).where(eq(invMeMaterials.id, mat.id));
-          const a0 = auditRow(actor, "me_stock", mat.id, "cell_edit", { codigo: oldCodigo }, { codigo: "" }, reasons.get(mat.id) ?? "Código quitado desde la planilla de Inventario ME");
+          const a0 = auditRow(actor, "me_stock", mat.id, "cell_edit", { codigo: oldCodigo }, { codigo: "", movimientosDesvinculados: detached }, reasons.get(mat.id) ?? "Código quitado desde la planilla de Inventario ME");
           await tx.insert(invAudit).values({ id: a0.id, payload: a0, createdAt: new Date(a0.createdAt) });
           const at0 = items.findIndex((x) => x.id === mat.id);
           if (at0 >= 0) items[at0] = { ...items[at0]!, codigo: "", updatedAt: cleared.updatedAt };
@@ -299,20 +328,22 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         }
         if (!nu || nu === oldCodigo) continue;
         await lockCodigos(tx, [oldCodigo, nu]);
-        const mats = (await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials)).map((r) => r.payload as MeMaterial);
+        const mats = (await loadLedgerInputs(tx, { codes: [nu, oldCodigo] })).materials;
         if (mats.some((m) => m.id !== mat.id && !m.archived && normalizeMeCodigo(m.codigo) === nu)) return fail("INVALID", `El código ${nu} ya pertenece a otro material: no se pueden mezclar dos materiales.`);
         if (oldCodigo && mats.some((m) => m.id !== mat.id && !m.archived && normalizeMeCodigo(m.codigo) === oldCodigo)) return fail("INVALID", `Hay otro material con el mismo código ${oldCodigo}: unificalos antes de cambiar el código.`);
         const now = new Date();
-        const next = { ...mat, codigo: nu, updatedAt: nextVersion(mat.updatedAt) };
+        const next = { ...mat, codigo: nu, codigoDesvinculado: null, updatedAt: nextVersion(mat.updatedAt) };
         await tx.update(invMeMaterials).set({ payload: next, updatedAt: now }).where(eq(invMeMaterials.id, mat.id));
         // Los movimientos se identifican por código: se renombran con el material (el stock del código viejo pasa completo al nuevo).
         let moved = 0;
         // Una fila SIN código (en blanco) no tiene movimientos: nunca se «renombran» los registros vacíos de otras planillas.
-        for (const [tbl, label] of oldCodigo ? ([[invMeIngresos, "ingresos"], [invMeSalidas, "salidas"]] as const) : []) {
-          const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl);
+        const desv = normalizeMeCodigo((mat as { codigoDesvinculado?: string | null }).codigoDesvinculado);
+        for (const [tbl, label] of oldCodigo || desv ? ([[invMeIngresos, "ingresos"], [invMeSalidas, "salidas"]] as const) : []) {
+          // Con código: sus movimientos. Sin código pero con movimientos desvinculados: SOLO los que él mismo dejó marcados (nunca los registros vacíos de otras planillas).
+          const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(oldCodigo ? sql`${codigoNormSql(tbl.payload)} = ${oldCodigo}` : sql`${codigoNormSql(tbl.payload)} = '' and upper(btrim(coalesce(${tbl.payload}->>'codigoDesvinculado',''))) = ${desv}`);
           for (const r of rowsT) {
-            const pl = r.payload as AnyRow;
-            if (normalizeMeCodigo(String(pl.codigo ?? "")) !== oldCodigo) continue;
+            const pl = { ...(r.payload as AnyRow) };
+            delete pl.codigoDesvinculado;
             await tx.update(tbl).set({ payload: { ...pl, codigo: nu, updatedAt: nextVersion(pl.updatedAt) }, updatedAt: now }).where(eq(tbl.id, r.id));
             moved += 1;
             void label;
@@ -326,7 +357,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         // Cantidad escrita ANTES del código: ahora que el material tiene código se carga como ajuste auditado (la cantidad llega a un código sin movimientos previos).
         const pend = mat.stockPendiente;
         if (pend != null && Number(pend) > 0) {
-          const data = await loadLedgerInputs(tx);
+          const data = await loadLedgerInputs(tx, { codes: [nu] });
           const { stock } = stockOf(nu, data);
           const target = Number(pend);
           const cleared = { ...next, stockPendiente: null } as unknown as MeMaterial;
@@ -357,7 +388,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         continue;
       }
       await lockCodigos(tx, [oldCodigo]);
-      const data = await loadLedgerInputs(tx);
+      const data = await loadLedgerInputs(tx, { codes: [oldCodigo] });
       const { stock } = stockOf(oldCodigo, data);
       let target = Number(op.value);
       if (op.c.field === "bultosStock") {
@@ -428,7 +459,7 @@ async function adjustMeStockDbImpl(actor: InventoryActor, input: MeAjusteInput):
     const codigo = normalizeMeCodigo(mat.codigo);
     if (!codigo) throw new InventoryValidationError("El material no tiene código.");
     await lockCodigos(tx, [codigo]);
-    const data = await loadLedgerInputs(tx);
+    const data = await loadLedgerInputs(tx, { codes: [codigo] });
     const { stock } = stockOf(codigo, data);
     if (Math.abs(stock - Number(input.expectedStock)) > 1e-9) {
       throw new MeSheetConflictError(`El stock de ${codigo} cambió mientras ajustabas (ahora ${stock}). Revisá antes de ajustar.`, { stockActual: stock });
@@ -516,7 +547,7 @@ async function recoverMeIngresoImpl(actor: InventoryActor, input: { id: string; 
       return st === "UBICADO" || st === "RETIRADO" ? st : null;
     };
     if (!before.anulado) {
-      const data = await loadLedgerInputs(tx);
+      const data = await loadLedgerInputs(tx, { codes: [codigo] });
       return { replayed: true, row: before, stock: codigo ? stockOf(codigo, data).stock : 0, ubicacion: await placement() };
     }
     const all = (await tx.select({ payload: invMeIngresos.payload }).from(invMeIngresos)).map((r) => r.payload as MeIngresoRow);
@@ -540,7 +571,7 @@ async function recoverMeIngresoImpl(actor: InventoryActor, input: { id: string; 
     if (res.length === 0) throw new MeSheetConflictError("Otro usuario modificó este ingreso mientras lo recuperabas. Recargá y revisá.");
     // El pedido y el snapshot de DIFERENCIA se resuelven de nuevo (un anulado no cuenta; al volver, sí).
     await reprocessIngreso(tx, actor, id, { resetSnapshot: true });
-    const data = await loadLedgerInputs(tx);
+    const data = await loadLedgerInputs(tx, { codes: [codigo] });
     const stock = codigo ? stockOf(codigo, data).stock : 0;
     // Cache del saldo en el material (el valor de verdad es el cálculo).
     if (next.materialId) {
@@ -602,5 +633,84 @@ export async function listMeIngresosDb(actor: InventoryActor): Promise<Array<MeI
     const row = r.payload as MeIngresoRow;
     const mat = (row.materialId ? byId.get(row.materialId) : null) ?? byCode.get(normalizeMeCodigo(row.codigo));
     return { ...row, unidad: mat?.unidad ?? "" };
+  });
+}
+
+
+/**
+ * Listado de Inventario ME leído DIRECTO de PostgreSQL (igual que Stock MP e Ingresos ME): una pasada sobre el libro, sin hidratar toda la
+ * memoria del proceso ni recalcular material por material contra TODOS los movimientos. Mismo resultado que `InventoryService.listMeInventario`
+ * (una fila por código; las filas SIN código se conservan todas; orden de la hoja = load_seq), pero con costo lineal en el historial.
+ */
+export async function listMeInventarioDb(actor: InventoryActor): Promise<MeInventarioViewRow[]> {
+  if (!actor.isSuperadmin && !canReadInventory(actor.sector, "me_stock")) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_inventario.`);
+  const db = getDb();
+  const [mats, ings, sals, ajs] = await Promise.all([
+    db.select({ payload: invMeMaterials.payload }).from(invMeMaterials).orderBy(invMeMaterials.loadSeq),
+    db.select({ payload: invMeIngresos.payload }).from(invMeIngresos),
+    db.select({ payload: invMeSalidas.payload }).from(invMeSalidas),
+    db.select({ payload: invAjustes.payload }).from(invAjustes).where(sql`${invAjustes.payload}->>'module' = 'ME'`),
+  ]);
+  const materials = mats.map((r) => r.payload as MeMaterial);
+  // Movimientos de un material al que se le quitó el código: siguen en su fila (se ven y se re-vinculan al escribir un código).
+  const detachedKey = (r: { codigo?: string; codigoDesvinculado?: string | null }) => (normalizeMeCodigo(r.codigo) ? "" : normalizeMeCodigo(r.codigoDesvinculado));
+  const ingByCode = new Map<string, MeIngresoRow[]>();
+  const ingDetached = new Map<string, MeIngresoRow[]>();
+  for (const r of ings) {
+    const row = r.payload as MeIngresoRow & { codigoDesvinculado?: string | null };
+    const c = normalizeMeCodigo(row.codigo);
+    if (c) (ingByCode.get(c) ?? ingByCode.set(c, []).get(c)!).push(row);
+    else if (detachedKey(row)) (ingDetached.get(detachedKey(row)) ?? ingDetached.set(detachedKey(row), []).get(detachedKey(row))!).push({ ...row, codigo: detachedKey(row) });
+  }
+  const salByCode = new Map<string, MeSalidaRow[]>();
+  const salDetached = new Map<string, MeSalidaRow[]>();
+  for (const r of sals) {
+    const row = r.payload as MeSalidaRow & { codigoDesvinculado?: string | null };
+    const c = normalizeMeCodigo(row.codigo);
+    if (c) (salByCode.get(c) ?? salByCode.set(c, []).get(c)!).push(row);
+    else if (detachedKey(row)) (salDetached.get(detachedKey(row)) ?? salDetached.set(detachedKey(row), []).get(detachedKey(row))!).push({ ...row, codigo: detachedKey(row) });
+  }
+  const idsByCode = new Map<string, Set<string>>();
+  for (const m of materials) {
+    const c = normalizeMeCodigo(m.codigo);
+    if (c) (idsByCode.get(c) ?? idsByCode.set(c, new Set()).get(c)!).add(m.id);
+  }
+  const ajByMat = new Map<string, StockAjuste[]>();
+  for (const a of ajs) {
+    const row = a.payload as StockAjuste;
+    (ajByMat.get(row.entityId) ?? ajByMat.set(row.entityId, []).get(row.entityId)!).push(row);
+  }
+  const keep = new Map<string, MeMaterial>();
+  for (const m of materials) {
+    if (m.archived) continue;
+    const key = normalizeMeCodigo(m.codigo) || `__blank:${m.id}`;
+    const prev = keep.get(key);
+    if (!prev || m.id.localeCompare(prev.id) < 0) keep.set(key, m);
+  }
+  return [...keep.values()].map((m) => {
+    const c = normalizeMeCodigo(m.codigo);
+    const ids = c ? (idsByCode.get(c) ?? new Set<string>()) : new Set<string>();
+    const dk = !c ? normalizeMeCodigo((m as { codigoDesvinculado?: string | null }).codigoDesvinculado) : "";
+    const stock = c
+      ? computeMeStock(c, { ingresos: ingByCode.get(c) ?? [], salidas: salByCode.get(c) ?? [], ajustes: [...ids].flatMap((id) => ajByMat.get(id) ?? []), materialIds: ids })
+      : dk
+        ? computeMeStock(dk, { ingresos: ingDetached.get(dk) ?? [], salidas: salDetached.get(dk) ?? [], ajustes: ajByMat.get(m.id) ?? [], materialIds: new Set([m.id]) })
+        : 0;
+    const pendiente = !c && !dk && m.stockPendiente != null ? Number(m.stockPendiente) : null;
+    return {
+      materialId: m.id,
+      codigo: c || m.codigo,
+      cliente: m.cliente,
+      producto: m.producto ?? "",
+      insumo: m.descripcion,
+      bultosDisplay: formatMeBultosDisplay(pendiente ?? stock, m.cantidadPorBulto),
+      cantidadTotal: pendiente ?? stock,
+      ubicacion: m.ubicacion,
+      updatedAt: m.updatedAt,
+      unidad: m.unidad,
+      cantidadPorBulto: m.cantidadPorBulto,
+      stockMinimo: m.stockMinimo,
+      puntoReposicion: m.puntoReposicion,
+    };
   });
 }

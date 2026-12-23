@@ -120,6 +120,9 @@ export async function hydrateInventoryFromNeon(
     markHydrated([...repo.mpStock, ...repo.mpIngresos, ...repo.mpControl, ...repo.mpCompras]);
     repo.ajustes = ajustes.map((r) => r.payload as StockAjuste);
     repo.audit = audit.map((r) => r.payload as InventoryAudit);
+    // Ajustes y auditoría son INMUTABLES: lo que vino de la base no se vuelve a escribir (antes cada guardado re-escribía TODO el historial, una fila por vez).
+    markHydrated(repo.ajustes);
+    markHydrated(repo.audit);
     hydrated = true;
   })();
   try {
@@ -303,8 +306,8 @@ export async function persistInventorySnapshot(repo: MemoryInventoryRepo): Promi
   const mpControl = dirty(repo.mpControl);
   const mpCompras = dirty(repo.mpCompras);
   const meAlertReads = [...repo.meAlertReads];
-  const ajustes = [...repo.ajustes];
-  const audit = [...repo.audit];
+  const ajustes = dirty(repo.ajustes);
+  const audit = dirty(repo.audit);
 
   // TODA la persistencia en UNA transacción de Postgres: o se guarda todo o nada. Con movimientos de stock ME se bloquean los
   // códigos afectados y se verifica ANTES de escribir que ninguno quede en negativo por esta operación (regla central de stock).
@@ -406,6 +409,7 @@ export async function persistInventorySnapshot(repo: MemoryInventoryRepo): Promi
         set: { payload: row },
       });
   }
+  markHydrated([...ajustes, ...audit]);
     if (before) {
       const [i, sa, m, aj] = await Promise.all([
         db.select({ payload: invMeIngresos.payload }).from(invMeIngresos),
