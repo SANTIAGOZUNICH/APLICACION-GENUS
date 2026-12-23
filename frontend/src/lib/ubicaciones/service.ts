@@ -975,7 +975,7 @@ export async function syncMaterialToMap(actor: UbActor, materialId: string, text
   if (!target) return { status: "sin_posicion", message: `La posición ${code} no existe en el mapa: no se creó ninguna.` };
   return d.transaction(async (tx: AnyTx) => {
     await lockAll(tx, { locations: [target.id], codes: [codigo] });
-    const stock = stockOf(codigo, await loadLedgerInputs(tx)).stock;
+    const stock = stockOf(codigo, await loadLedgerInputs(tx, { codes: [codigo] })).stock;
     if (!(stock > 0)) return { status: "sin_stock" as const, locationCode: code };
     const loc = await getLocation(tx, target.id, { activeOnly: true });
     const linked = ((await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.codigo} = ${codigo} and ${depositoUbicacionItems.meMaterialId} is not null`)) as ItemRow[]);
@@ -1026,7 +1026,7 @@ export async function reconcileMeCodes(actor: UbActor, codes: string[]): Promise
   const sys: UbActor = { email: actor.email, sector: "DEPOSITO", displayName: actor.displayName ?? actor.email };
   return db().transaction(async (tx: AnyTx) => {
     await lockAll(tx, { codes: list });
-    const ledger = await loadLedgerInputs(tx);
+    const ledger = await loadLedgerInputs(tx, { codes: list });
     let adjusted = 0;
     let reflected = 0;
     for (const codigo of list) {

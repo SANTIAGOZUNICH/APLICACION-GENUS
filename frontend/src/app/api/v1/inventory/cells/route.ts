@@ -55,8 +55,8 @@ export async function PATCH(request: Request) {
         const affectsAlerts = body.resource === "me_inventario" || body.changes.some((c) => ME_STOCK_FIELDS.has(String(c.field)));
         if (affectsAlerts) {
           const ids = items.flatMap((i) => [String(i.materialId ?? ""), body.resource === "me_inventario" ? i.id : ""]).filter(Boolean);
-          if (body.resource === "me_ingresos") after(() => refreshMeAlerts(actor, ids));
-          else await refreshMeAlerts(actor, ids);
+          // Después de responder (nunca dentro del guardado): a escala real recalcular avisos hidrata el libro completo.
+          after(() => refreshMeAlerts(actor, ids));
         }
         return NextResponse.json({ ok: true, results: body.changes.map(() => ({ ok: true })), items });
       } catch (err) {

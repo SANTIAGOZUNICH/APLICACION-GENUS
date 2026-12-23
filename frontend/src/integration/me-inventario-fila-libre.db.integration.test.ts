@@ -77,16 +77,27 @@ describe.skipIf(Boolean(PROBLEM))(`Inventario ME fila libre en Postgres${PROBLEM
     expect([last.cantidadAnterior, last.cantidadNueva, last.diferencia]).toEqual([777, 1000, 223]);
   });
 
-  it("quitar el código: se puede en un material SIN historia (deshacer un alta) y se rechaza si tiene movimientos", async () => {
-    const { patchMeSheetCells } = await import("@/lib/inventory/me-planilla-db");
-    const [blank] = await q("select id::text id from inv_me_materials where coalesce(payload->>'codigo','')='' and coalesce(payload->>'descripcion','')='' and coalesce((payload->>'archived')::boolean,false)=false order by load_seq desc limit 1");
-    const id = String(blank!.id);
-    await patchMeSheetCells(dep, "me_inventario", [{ id, field: "codigo", value: "IT-LIB-3", expectedVersion: "x" }]);
+  it("quitar el código NUNCA se bloquea: con movimientos se desvinculan con el material y se re-vinculan al escribir un código (stock intacto)", async () => {
+    const { patchMeSheetCells, meStockByCodigoDb, listMeInventarioDb } = await import("@/lib/inventory/me-planilla-db");
+    const id = crypto.randomUUID();
+    const ing = crypto.randomUUID();
+    const sal = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await q("insert into inv_me_materials (id, payload) values ($1::uuid, $2)", [id, { id, codigo: "IT-LIB-D", descripcion: "IT-LIB desvinculado", cliente: "CLI", ubicacion: "", unidad: "u", cantidadPorBulto: null, stockActual: 70, stockMinimo: null, puntoReposicion: null, archived: false, createdAt: now, updatedAt: now }]);
+    await q("insert into inv_me_ingresos (id, payload) values ($1::uuid, $2)", [ing, { id: ing, codigo: "IT-LIB-D", cantidad: 100, bultos: 1, total: 100, anulado: false, materialId: id, remitoNro: "R-D", ingresoNro: "ME-I-D1", fecha: "2026-01-01", createdAt: now, updatedAt: now }]);
+    await q("insert into inv_me_salidas (id, payload) values ($1::uuid, $2)", [sal, { id: sal, codigo: "IT-LIB-D", cantidad: 30, total: 30, origen: "MANUAL", descuentaStock: true, reverted: false, createdAt: now, updatedAt: now }]);
+    expect(await meStockByCodigoDb("IT-LIB-D")).toBe(70);
     await patchMeSheetCells(dep, "me_inventario", [{ id, field: "codigo", value: "", expectedVersion: "x" }]);
     expect((await mat(id))!.codigo).toBe("");
-    // IT-LIB-2 tiene ajustes (historia): no se le quita el código
-    const id2 = String((await q("select id::text id from inv_me_materials where payload->>'codigo'='IT-LIB-2'"))[0]!.id);
-    await expect(patchMeSheetCells(dep, "me_inventario", [{ id: id2, field: "codigo", value: "", expectedVersion: "x" }])).rejects.toThrow(/tiene movimientos/);
-    expect((await mat(id2))!.codigo).toBe("IT-LIB-2");
+    expect((await q("select payload->>'codigo' c, payload->>'codigoDesvinculado' d from inv_me_ingresos where id = $1::uuid", [ing]))[0]).toMatchObject({ c: "", d: "IT-LIB-D" });
+    // la fila sigue mostrando su stock (70) aunque no tenga código
+    const row = (await listMeInventarioDb(dep)).find((r) => r.materialId === id);
+    expect(row?.cantidadTotal).toBe(70);
+    // otro registro sin código de otra planilla NO se toca al escribir un código
+    await patchMeSheetCells(dep, "me_inventario", [{ id, field: "codigo", value: "it-lib-d2", expectedVersion: "x" }]);
+    expect((await mat(id))!.codigo).toBe("IT-LIB-D2");
+    expect((await q("select payload->>'codigo' c, payload->>'codigoDesvinculado' d from inv_me_ingresos where id = $1::uuid", [ing]))[0]).toMatchObject({ c: "IT-LIB-D2", d: null });
+    expect(await meStockByCodigoDb("IT-LIB-D2")).toBe(70);
+    await q("delete from inv_me_salidas where id = $1::uuid", [sal]);
   });
 });
