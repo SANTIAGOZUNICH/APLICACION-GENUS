@@ -159,7 +159,7 @@ describe("no es un ejecutor arbitrario de SQL", () => {
 });
 
 /** Migraciones con UPDATE de datos (0068 reordena, 0082 completa CANTIDAD): pinadas por hash pero deliberadamente NO ejecutables por la reconciliación. */
-const DATA_UPDATE_MIGRATIONS = new Set(["0068_me_load_order", "0082_despachos_planilla", "0106_parciales_correlativos", "0107_ubicaciones_columna_izquierda"]);
+const DATA_UPDATE_MIGRATIONS = new Set(["0068_me_load_order", "0082_despachos_planilla", "0106_parciales_correlativos", "0107_ubicaciones_columna_izquierda", "0109_me_reinicio_inventario"]);
 
 describe("guardas sobre el journal real del repo", () => {
   const journal = JSON.parse(fs.readFileSync(path.join(DRIZZLE_DIR, "meta", "_journal.json"), "utf8")) as { entries: Entry[] };

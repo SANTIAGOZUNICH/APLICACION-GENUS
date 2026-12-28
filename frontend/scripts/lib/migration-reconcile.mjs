@@ -79,6 +79,8 @@ export const ALLOWED_RECONCILE_MIGRATIONS = Object.freeze({
   "0104_circuito_integridad": "81bd0aa46b80250d320e280dfe50574b1eb035ae18a2405151e4ced92ede4b38",
   "0106_parciales_correlativos": "789ea2b3a69ee110731519d8301b64cf81a6f69264072d5afa28adcd5117ed48",
   "0107_ubicaciones_columna_izquierda": "0c04a9f937e3ef4681c6a1dbeb3942d2f5f8f82948f6fcc2631756f21d8cd4ff",
+  // 0109 reinicia Inventario ME con UPDATE/DELETE: rejectStatement la rechaza a propósito; solo la aplica Drizzle, una vez y en orden.
+  "0109_me_reinicio_inventario": "3b08e603e4b434c06bcdb480da8dde3efef8b27355ce266f669672d48dcda124",
   "0108_insumos_cofias": "839d96f453ae433edbf58f501d3f04b6e2ca7368b8376cb538f19d6e443b4556",
   "0105_portal_pedidos_archivados": "19838e70cb56af62fb286159e9ce46d907218841fe86152c84a1ecd22e00ea51",
   "0088_insumos": "da0ac29be241a4982af061b05c63b201384c9913643462c062577a4b189ca27f",
