@@ -27,6 +27,8 @@ export type MeIngresoRow = {
   anulado?: boolean;
   anuladoAt?: string | null;
   anuladoReason?: string | null;
+  /** Id del reinicio de Inventario ME que dejó este registro como HISTORIAL: se conserva y se ve, pero ya no suma stock. */
+  preReinicio?: string | null;
   /** Última recuperación (reactivación) de un ingreso anulado: quién, cuándo y por qué. El historial completo queda en la auditoría. */
   recoveredAt?: string | null;
   recoveredBy?: string | null;
@@ -41,6 +43,8 @@ export type MeSalidaOrigen = "MANUAL" | "OA";
 
 export type MeSalidaRow = {
   id: string;
+  /** Id del reinicio de Inventario ME: historial conservado que ya no descuenta stock. */
+  preReinicio?: string | null;
   fecha: string;
   egresoNro: string;
   cliente: string;

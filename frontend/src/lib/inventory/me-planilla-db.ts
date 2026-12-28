@@ -12,6 +12,7 @@
  * El stock NO se guarda como dato editable: se calcula con `computeMeStock` (ingresos − salidas que descuentan +
  * ajustes). Se corrige con un AJUSTE (motivo, historial, stock esperado) o corrigiendo el movimiento de origen.
  */
+import { ensureMeReinicio } from "./me-reinicio";
 import { triggerMeControlSync } from "@/lib/me-control/trigger";
 import "server-only";
 
@@ -221,7 +222,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const bultos = "bultos" in patch ? (patch.bultos as number | null) : ((rows.get(id)!.bultos as number | null | undefined) ?? null);
       patch.cantidad = total == null ? null : bultos && bultos > 0 ? Math.round((total / bultos) * 1e6) / 1e6 : total;
       // Un ingreso sin bultos no suma (TOTAL = bultos × cantidad): al escribir el total se toma como 1 bulto.
-      if (resource === "me_ingresos" && !(bultos && bultos > 0)) patch.bultos = 1;
+      if (resource === "me_ingresos" && total != null && !(bultos && bultos > 0)) patch.bultos = 1;
     }
     // Armar cada fila nueva y validar reglas de negocio (anti doble descuento, duplicados).
     const prepared: Array<{ id: string; before: AnyRow; next: AnyRow; changed: string[] }> = [];
@@ -595,6 +596,7 @@ export async function recoverMeIngresoDb(...args: Parameters<typeof recoverMeIng
 
 export async function patchMeSheetCells(...args: Parameters<typeof patchMeSheetCellsImpl>): ReturnType<typeof patchMeSheetCellsImpl> {
   try {
+    await ensureMeReinicio();
     return await patchMeSheetCellsImpl(...args);
   } finally {
     triggerMeControlSync();
@@ -616,6 +618,7 @@ export async function adjustMeStockDb(...args: Parameters<typeof adjustMeStockDb
  * Mismo resultado que `listMeIngresosHistorial` (incluye anulados, marcados; agrega la unidad del material).
  */
 export async function listMeIngresosDb(actor: InventoryActor): Promise<Array<MeIngresoRow & { unidad: string }>> {
+  await ensureMeReinicio();
   if (!actor.isSuperadmin && !canReadInventory(actor.sector, "me_ingresos")) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_ingresos.`);
   const db = getDb();
   const [ings, mats] = await Promise.all([
@@ -643,6 +646,7 @@ export async function listMeIngresosDb(actor: InventoryActor): Promise<Array<MeI
  * (una fila por código; las filas SIN código se conservan todas; orden de la hoja = load_seq), pero con costo lineal en el historial.
  */
 export async function listMeInventarioDb(actor: InventoryActor): Promise<MeInventarioViewRow[]> {
+  await ensureMeReinicio();
   if (!actor.isSuperadmin && !canReadInventory(actor.sector, "me_stock")) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver me_inventario.`);
   const db = getDb();
   const [mats, ings, sals, ajs] = await Promise.all([

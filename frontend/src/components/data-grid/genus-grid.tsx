@@ -573,7 +573,6 @@ function GenusCell({
 function DraftInfo({
   drafts,
   requiredKeys,
-  titleOf,
   testId,
   onAddRows,
   onRetry,
@@ -584,7 +583,6 @@ function DraftInfo({
   onConfirm?: (ids: string[]) => void;
   drafts: DraftRow[];
   requiredKeys: string[];
-  titleOf: (key: string) => string;
   testId: string;
   onAddRows: () => void;
   onRetry: (id: string) => void;
@@ -595,15 +593,8 @@ function DraftInfo({
   const completePending = used.filter((d) => d.status === "editing" && !d.confirming && missingRequired(d, requiredKeys).length === 0);
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--os-text-muted)]" data-testid={`${testId}-drafts-info`}>
-      <span>
-        {requiredKeys.length === 0
-          ? "Filas en blanco al final: escribí o pegá directo; cada fila se guarda sola (se puede completar después)."
-          : remote
-            ? `Filas en blanco al final: se guardan solas en el servidor y se pueden completar después. Impactan el stock solas, una única vez, cuando tienen ${requiredKeys.map(titleOf).join(", ")}.`
-            : `Filas en blanco al final: escribí directo y la fila se crea sola cuando tiene ${requiredKeys.map(titleOf).join(", ")}.`}
-      </span>
       {syncFailed.length > 0 ? (
-        <span className="rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-syncerror`}>
+        <span className="rounded border border-[var(--os-border)] px-2 py-0.5 text-[var(--os-text-muted)]" data-testid={`${testId}-drafts-syncerror`}>
           {syncFailed.length} fila{syncFailed.length === 1 ? "" : "s"} sin guardar en el servidor ({syncFailed[0]!.syncError}): se conserva{syncFailed.length === 1 ? "" : "n"} en este navegador y se reintenta solo.
         </span>
       ) : null}
@@ -613,7 +604,7 @@ function DraftInfo({
         </button>
       ) : null}
       {failed.map((d) => (
-        <span key={d.id} className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-red-200" data-testid={`${testId}-drafts-error`}>
+        <span key={d.id} className="inline-flex items-center gap-1 rounded border border-[var(--os-border)] px-2 py-0.5 text-[var(--os-text-muted)]" data-testid={`${testId}-drafts-error`}>
           No se creó: {d.error ?? "error"}
           {d.permanent ? " Corregí la fila (al cambiar una celda se vuelve a intentar)." : (
             <button type="button" className="min-h-8 rounded border border-current px-2 font-medium" onClick={() => onRetry(d.id)}>
@@ -3111,11 +3102,11 @@ export function GenusGrid<T>({
             <span className="text-[var(--os-teal)]">Guardado</span>
           )}
           {saveState === "error" && (
-            <span className="text-red-300">{failed.length > 0 && failed.every((f) => !f.permanent) ? "Sin conexión — cambios pendientes" : "No se pudo guardar"}</span>
+            <span className="text-[var(--os-text-muted)]">{failed.length > 0 && failed.every((f) => !f.permanent) ? "Sin conexión — cambios pendientes" : "No se pudo guardar"}</span>
           )}
         </span>
         {notice && (
-          <span className="text-red-300" role="alert" data-testid={`${testId}-notice`}>
+          <span className="text-[var(--os-text-muted)]" role="alert" data-testid={`${testId}-notice`}>
             {notice}
           </span>
         )}
@@ -3357,14 +3348,14 @@ export function GenusGrid<T>({
 
       {failed.length > 0 && (
         <div
-          className="space-y-1 rounded-[var(--os-radius-sm)] border border-red-400/50 bg-[color-mix(in_srgb,#ef4444_18%,var(--os-surface,#0f2634))] p-2 text-xs text-[var(--os-text)]"
+          className="space-y-1 rounded-[var(--os-radius-sm)] border border-[var(--os-border)] bg-[var(--os-surface)] p-2 text-xs text-[var(--os-text-muted)]"
           role="alert"
           data-testid={`${testId}-failed`}
         >
           {failed.map((batch) => (
             <div key={batch.id} className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-red-300">
-                🔴 {batch.changes.length === 1
+              <span className="font-medium text-[var(--os-text)]">
+                {batch.changes.length === 1
                   ? `${batch.changes[0]!.rowLabel} · ${batch.changes[0]!.columnTitle}: ${previewValue(batch.changes[0]!.oldValue)} → ${previewValue(batch.changes[0]!.newValue)}`
                   : `${batch.changes.length} cambios`}{" "}
                 sin guardar — {batch.message}
@@ -3477,7 +3468,6 @@ export function GenusGrid<T>({
         <DraftInfo
           drafts={drafts}
           requiredKeys={draftRows.requiredKeys}
-          titleOf={(k) => columnByKey.get(k)?.title ?? k}
           testId={testId}
           onAddRows={() => {
             // Filas FIJADAS: sobreviven a cualquier sincronización, se guardan como borradores vacíos en PostgreSQL y se borran solo a mano.

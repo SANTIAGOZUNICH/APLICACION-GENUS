@@ -74,9 +74,9 @@ export interface MeStockInputs {
 export function computeMeStock(codigoRaw: string, input: MeStockInputs): number {
   const codigo = normalizeMeCodigo(codigoRaw);
   if (!codigo) return 0;
-  const ingresos = input.ingresos.filter((r) => !r.anulado && normalizeMeCodigo(r.codigo) === codigo).reduce((acc, r) => acc + (r.total ?? 0), 0);
-  const salidas = meSalidasNetas(input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo)).total;
-  const ajustes = input.ajustes.filter((a) => a.module === "ME" && input.materialIds.has(a.entityId)).reduce((acc, a) => acc + a.diferencia, 0);
+  const ingresos = input.ingresos.filter((r) => !r.anulado && !r.preReinicio && normalizeMeCodigo(r.codigo) === codigo).reduce((acc, r) => acc + (r.total ?? 0), 0);
+  const salidas = meSalidasNetas(input.salidas.filter((r) => !r.preReinicio && normalizeMeCodigo(r.codigo) === codigo)).total;
+  const ajustes = input.ajustes.filter((a) => a.module === "ME" && !a.preReinicio && input.materialIds.has(a.entityId)).reduce((acc, a) => acc + a.diferencia, 0);
   return round(ingresos - salidas + ajustes);
 }
 
@@ -103,21 +103,21 @@ export function buildMeMovements(codigoRaw: string, input: MeStockInputs): MeMov
   const rows: Omit<MeMovement, "saldo">[] = [];
   for (const r of input.ingresos) {
     if (normalizeMeCodigo(r.codigo) !== codigo) continue;
-    rows.push({ id: r.id, tipo: "INGRESO", cantidad: r.total ?? 0, fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.ingresoNro, detalle: [r.proveedor, r.remitoNro ? `Remito ${r.remitoNro}` : ""].filter(Boolean).join(" · "), anulado: Boolean(r.anulado) });
+    rows.push({ id: r.id, tipo: "INGRESO", cantidad: r.total ?? 0, fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.ingresoNro, detalle: [r.proveedor, r.remitoNro ? `Remito ${r.remitoNro}` : ""].filter(Boolean).join(" · "), anulado: Boolean(r.anulado) || Boolean(r.preReinicio) });
   }
   for (const r of input.salidas) {
     if (normalizeMeCodigo(r.codigo) !== codigo) continue;
     if (r.origen !== "OA" && r.descuentaStock !== true) continue; // registro sin impacto en stock
-    rows.push({ id: r.id, tipo: r.origen === "OA" ? "SALIDA_OA" : "SALIDA_MANUAL", cantidad: -meSalidaCantidad(r), fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.origen === "OA" ? (r.oaNumber ?? r.egresoNro) : r.egresoNro, detalle: r.comentarios || r.motivoSalida || "", anulado: Boolean(r.reverted) });
+    rows.push({ id: r.id, tipo: r.origen === "OA" ? "SALIDA_OA" : "SALIDA_MANUAL", cantidad: -meSalidaCantidad(r), fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.origen === "OA" ? (r.oaNumber ?? r.egresoNro) : r.egresoNro, detalle: r.comentarios || r.motivoSalida || "", anulado: Boolean(r.reverted) || Boolean(r.preReinicio) });
   }
   for (const a of input.ajustes) {
     if (a.module !== "ME" || !input.materialIds.has(a.entityId)) continue;
-    rows.push({ id: a.id, tipo: "AJUSTE", cantidad: a.diferencia, fecha: a.createdAt.slice(0, 10), createdAt: a.createdAt, usuario: a.actor, referencia: "Ajuste", detalle: a.motivo, anulado: false });
+    rows.push({ id: a.id, tipo: "AJUSTE", cantidad: a.diferencia, fecha: a.createdAt.slice(0, 10), createdAt: a.createdAt, usuario: a.actor, referencia: "Ajuste", detalle: a.motivo, anulado: Boolean(a.preReinicio) });
   }
   // Neteo por OA: lo que ya se descontó por salidas manuales para esa OA no se resta otra vez con el consumo automático.
-  for (const e of meSalidasNetas(input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo)).groups) {
+  for (const e of meSalidasNetas(input.salidas.filter((r) => !r.preReinicio && normalizeMeCodigo(r.codigo) === codigo)).groups) {
     if (e.neteo <= 0) continue;
-    const last = input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo && meSalidaOaKey(r) === e.oa && meSalidaDescuentaStock(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    const last = input.salidas.filter((r) => !r.preReinicio && normalizeMeCodigo(r.codigo) === codigo && meSalidaOaKey(r) === e.oa && meSalidaDescuentaStock(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     rows.push({ id: `neteo:${e.oa}`, tipo: "NETEO_OA", cantidad: e.neteo, fecha: last?.fecha ?? "", createdAt: last?.createdAt ?? "", usuario: "Sistema", referencia: `OA ${e.oa}`, detalle: `La OA solo descuenta la diferencia: ${e.neteo} u. ya salieron por entregas de Depósito`, anulado: false });
   }
   rows.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.createdAt.localeCompare(b.createdAt));

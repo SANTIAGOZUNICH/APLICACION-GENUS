@@ -21,6 +21,8 @@ function clone<T>(v: T): T {
 }
 
 export type StockAjuste = {
+  /** Id del reinicio de Inventario ME: ajuste histórico que ya no cuenta. */
+  preReinicio?: string | null;
   id: string;
   module: "ME" | "MP";
   entityId: string;
