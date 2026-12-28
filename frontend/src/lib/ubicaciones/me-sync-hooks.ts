@@ -5,7 +5,7 @@ import type { InventoryActor } from "@/lib/inventory/inventory-service";
 import { getDb } from "@/lib/db/client";
 import { depositoUbicacionItems, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
 import { eq, inArray } from "drizzle-orm";
-import { reconcileMeCodes, syncIngresoToMap, syncMaterialToMap, unplaceMaterialFromMap } from "./service";
+import { reconcileMeCodes, syncIngresoToMap, syncMapClient, syncMaterialToMap, unplaceMaterialFromMap } from "./service";
 
 /** Campos de una planilla que pueden cambiar el vínculo con el mapa. */
 const INGRESO_FIELDS = new Set(["ubicacion", "codigo", "bultos", "cantidad", "total", "cliente", "descripcionInsumo", "anulado"]);
@@ -47,6 +47,8 @@ export async function syncMeAfterWrite(
           const declared = String(p.ubicacion ?? "").trim();
           if (locs.length <= 1 && declared && !/[,;/]/.test(declared)) await syncMaterialToMap(ubActor, m.id, declared);
         }
+        // Cliente completado / cambiado / borrado: el renglón del mapa lo sigue (identidad, cantidad y posición intactas).
+        if (input.fields?.includes("cliente")) await syncMapClient(ubActor, { materialId: m.id });
       }
     }
     // Ubicación BORRADA en Ingresos ME: el material sale del mapa (su stock no cambia).
@@ -57,6 +59,8 @@ export async function syncMeAfterWrite(
       }
     }
     if (touchesIngreso) for (const id of ingresoIds) await syncIngresoToMap(ubActor, id);
+    // Cliente de un ingreso ya ubicado cambiado en Ingresos ME: el renglón del mapa de ese ingreso lo sigue.
+    if (input.resource === "me_ingresos" && input.fields?.includes("cliente")) for (const id of ingresoIds) await syncMapClient(ubActor, { ingresoId: id });
     codes.delete("");
     await reconcileMeCodes(ubActor, [...codes]);
   } catch (err) {

@@ -228,3 +228,29 @@ export async function fetchMeDeletions(resource: "me_ingresos" | "me_salidas" | 
   if (!res.ok || !json.entries) throw new InventoryClientError(friendlyServerMessage(res.status, json.error), res.status);
   return json.entries;
 }
+
+export type MeImportSummary = { importId: string; creados: number; actualizados: number; sinCambios: number; incompletas: number; ajustes: number; errores: Array<{ fila: number; mensaje: string }>; paraMapa: number };
+const ME_IMPORT_BATCH = 400;
+
+/** «Pegar desde Excel» de Inventario ME: manda las filas en lotes de 400 (una transacción por lote, no una petición por celda) con el MISMO id de importación. */
+export async function importMeInventario(rows: Array<Record<string, string>>, onProgress?: (done: number, total: number) => void): Promise<MeImportSummary> {
+  const importId = crypto.randomUUID();
+  const total: MeImportSummary = { importId, creados: 0, actualizados: 0, sinCambios: 0, incompletas: 0, ajustes: 0, errores: [], paraMapa: 0 };
+  for (let i = 0; i < rows.length; i += ME_IMPORT_BATCH) {
+    const part = rows.slice(i, i + ME_IMPORT_BATCH);
+    const res = await fetch("/api/v1/inventory/me-import", { method: "POST", headers: actorHeaders(), body: JSON.stringify({ action: "import", importId, rows: part }) });
+    const json = (await res.json().catch(() => ({}))) as Partial<MeImportSummary> & { error?: string; code?: string };
+    if (!res.ok) throw new InventoryClientError(friendlyServerMessage(res.status, json.error), res.status, json.code);
+    total.creados += json.creados ?? 0; total.actualizados += json.actualizados ?? 0; total.sinCambios += json.sinCambios ?? 0; total.incompletas += json.incompletas ?? 0; total.ajustes += json.ajustes ?? 0; total.paraMapa += json.paraMapa ?? 0;
+    for (const e of json.errores ?? []) total.errores.push({ fila: e.fila + i, mensaje: e.mensaje });
+    onProgress?.(Math.min(i + part.length, rows.length), rows.length);
+  }
+  return total;
+}
+
+export async function undoMeImport(importId: string): Promise<{ revertidos: number; archivados: number; omitidos: Array<{ codigo: string; motivo: string }> }> {
+  const res = await fetch("/api/v1/inventory/me-import", { method: "POST", headers: actorHeaders(), body: JSON.stringify({ action: "undo", importId }) });
+  const json = (await res.json().catch(() => ({}))) as { revertidos?: number; archivados?: number; omitidos?: Array<{ codigo: string; motivo: string }>; error?: string; code?: string };
+  if (!res.ok) throw new InventoryClientError(friendlyServerMessage(res.status, json.error), res.status, json.code);
+  return { revertidos: json.revertidos ?? 0, archivados: json.archivados ?? 0, omitidos: json.omitidos ?? [] };
+}

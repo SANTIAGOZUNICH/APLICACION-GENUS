@@ -81,6 +81,20 @@ export async function loadRemittanceByLine(lineIds: string[], exec: Exec = getDb
   return out;
 }
 
+/**
+ * «Remito Nº» de Entregados: por cada entrega (renglón), los NÚMEROS reales de los remitos vigentes (no anulados y ya numerados) en los que figura, sin repetir
+ * y ordenados. Se calcula al consultar —no se guarda aparte—: si el número de un remito cambia, cambia acá. Sin remito → lista vacía.
+ */
+export async function remitoNumbersByLine(lineIds: string[], exec: Exec = getDb()): Promise<Map<string, string[]>> {
+  const rem = await loadRemittanceByLine(lineIds, exec);
+  const out = new Map<string, string[]>();
+  for (const [id, r] of rem) {
+    const nums = [...new Set(r.remitos.map((x) => x.number?.trim() ?? "").filter(Boolean))].sort((a, b) => a.localeCompare(b, "es", { numeric: true }));
+    out.set(id, nums);
+  }
+  return out;
+}
+
 /** Unidades todavía disponibles para remitir de una entrega de `delivered` unidades (nunca negativo). */
 export function availableToRemit(delivered: number, r: Pick<LineRemittance, "remitted" | "mark">): number {
   if (r.mark) return 0;

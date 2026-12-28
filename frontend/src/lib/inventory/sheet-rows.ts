@@ -330,3 +330,22 @@ async function placeNewMeRows(actor: InventoryActor, resource: "me_ingresos" | "
     return { placed };
   });
 }
+
+/**
+ * Ids de las primeras `n` filas en blanco de la cola de Inventario ME (de arriba hacia abajo), para que una importación masiva las ocupe en lugar de
+ * dejarlas huecas entre los materiales nuevos. Se llama dentro de una transacción que ya tomó el candado de la planilla (`LOCK`).
+ */
+export async function tailBlankMaterialIds(tx: { execute: (q: never) => Promise<unknown> } & Record<string, unknown>, n: number): Promise<string[]> {
+  if (n <= 0) return [];
+  const res = (await (tx as unknown as { execute: (q: unknown) => Promise<{ rows: Array<{ id: string; kind: string }> }> }).execute(
+    sql.raw(`select id::text as id, (${ME_MATERIAL_BLANK_SQL}) as kind from "inv_me_materials" order by load_seq desc`)
+  ));
+  const blanks: string[] = [];
+  for (const r of res.rows) {
+    if (r.kind === "hidden") continue;
+    if (r.kind === "data") break;
+    blanks.unshift(r.id);
+  }
+  return blanks.slice(0, n);
+}
+export const ME_SHEET_ORDER_LOCK = LOCK.me_inventario;

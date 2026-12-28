@@ -1017,6 +1017,65 @@ export async function syncMaterialToMap(actor: UbActor, materialId: string, text
 }
 
 /**
+ * El CLIENTE de un material ME se completó, cambió o se borró (Inventario ME o Ingresos ME): el renglón del mapa lo sigue. Mantiene la identidad del
+ * material, su cantidad y su posición; si en esa posición ya hay un renglón del mismo material con el cliente nuevo, se fusionan (sin duplicar ni cambiar
+ * el total). Sin cliente → «GENERAL». Idempotente.
+ */
+export async function syncMapClient(actor: UbActor, input: { materialId?: string; ingresoId?: string }): Promise<MeSyncResult> {
+  assertWrite(actor);
+  const d = db();
+  let label = "";
+  let materialId = input.materialId ?? "";
+  let onlyRegistry: RegRow | null = null;
+  if (input.ingresoId) {
+    // Salida barata primero: un ingreso que nunca se ubicó en el mapa no tiene renglón que seguir (no leemos nada más).
+    const [reg] = (await d.select().from(depositoIngresoUbicacion).where(eq(depositoIngresoUbicacion.ingresoId, input.ingresoId)).limit(1)) as RegRow[];
+    if (!reg || reg.status !== "UBICADO" || !reg.meMaterialId) return { status: "sin_cambios" };
+    const ing = await readIngreso(d, checkIngresoId(input.ingresoId));
+    if (!ing) return { status: "sin_cambios" };
+    label = cleanLabel(ing.cliente) || ME_SIN_CLIENTE;
+    materialId = reg.meMaterialId;
+    onlyRegistry = reg;
+  } else {
+    const [row] = (await d.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, materialId)).limit(1)) as Array<{ payload: MeMaterial }>;
+    if (!row?.payload || row.payload.archived) return { status: "sin_material" };
+    label = cleanLabel(row.payload.cliente) || ME_SIN_CLIENTE;
+  }
+  const newKey = clientKeyOf(label);
+  if (!materialId || !newKey) return { status: "sin_cambios" };
+  const first = (await d.select().from(depositoUbicacionItems).where(eq(depositoUbicacionItems.meMaterialId, materialId))) as ItemRow[];
+  const pending = first.filter((i) => (!onlyRegistry || (i.locationId === onlyRegistry.locationId && i.clientKey === onlyRegistry.clientKey)) && (i.clientKey !== newKey || i.clientName !== label));
+  if (!pending.length) return { status: "sin_cambios" };
+  const codes = [...new Set(first.map((i) => i.codigo).filter((c): c is string => Boolean(c)))];
+  return d.transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: [...new Set(pending.map((i) => i.locationId))].sort(), codes });
+    const touched = new Map<string, LocRow>();
+    const lines: MovementLine[] = [];
+    for (const it0 of pending) {
+      const [it] = (await tx.select().from(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, it0.id)).limit(1)) as ItemRow[];
+      if (!it || (it.clientKey === newKey && it.clientName === label)) continue;
+      const oldKey = it.clientKey;
+      const [twin] = (await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.locationId} = ${it.locationId} and ${depositoUbicacionItems.clientKey} = ${newKey} and ${depositoUbicacionItems.materialKey} = ${it.materialKey} and ${depositoUbicacionItems.id} <> ${it.id}`).limit(1)) as ItemRow[];
+      if (twin) {
+        const sum = it.quantity == null && twin.quantity == null ? null : fromMilli(toMilli(Number(it.quantity ?? 0)) + toMilli(Number(twin.quantity ?? 0)));
+        await tx.update(depositoUbicacionItems).set({ quantity: sum == null ? null : String(sum), clientName: label, updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, twin.id));
+        await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, it.id));
+      } else {
+        await tx.update(depositoUbicacionItems).set({ clientKey: newKey, clientName: label, updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, it.id));
+      }
+      // Los registros de ingreso de esa posición siguen a su renglón (se identifican por material + cliente).
+      await tx.update(depositoIngresoUbicacion).set({ clientKey: newKey, clientName: label, rev: sql`${depositoIngresoUbicacion.rev} + 1`, updatedAt: new Date() }).where(sql`${depositoIngresoUbicacion.meMaterialId} = ${materialId} and ${depositoIngresoUbicacion.clientKey} = ${oldKey} and ${depositoIngresoUbicacion.locationId} = ${it.locationId}`);
+      if (!touched.has(it.locationId)) touched.set(it.locationId, (await getLocation(tx, it.locationId)) as LocRow);
+      lines.push(lineOf({ ...it, clientName: label, clientKey: newKey }, it.quantity == null ? null : Number(it.quantity)));
+    }
+    if (!lines.length) return { status: "sin_cambios" as const };
+    for (const [, loc] of touched) await touch(tx, loc, actor);
+    await insertMovement(tx, actor, { kind: "OBSERVACION", key: `inv-cliente:${materialId}:${randomUUID()}`, from: [...touched.values()][0] ?? null, lines, note: `Cliente actualizado a «${label}»`, detail: { action: "cliente_actualizado", meMaterialId: materialId, cliente: label } });
+    return { status: "aplicado" as const };
+  });
+}
+
+/**
  * Se BORRÓ la ubicación de un material ME: sale de TODAS las posiciones del mapa (queda el movimiento en el historial) y su stock total no cambia.
  * Las posiciones y lo ajeno a ME no se tocan. Idempotente.
  */

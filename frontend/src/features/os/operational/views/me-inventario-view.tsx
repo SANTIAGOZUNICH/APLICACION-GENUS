@@ -11,11 +11,15 @@ import {
   mutateInventory,
   InventoryClientError,
   ensureBlankMaterialRows,
+  importMeInventario,
+  undoMeImport,
 } from "@/features/os/operational/adapters/inventory-client";
 import {
   OperationalTable,
   type OperationalTableColumn,
 } from "@/features/os/operational/components/operational-ui";
+import { ExcelImportPreviewDialog } from "@/features/os/operational/components/excel-paste-dialog";
+import { ClipboardPaste } from "lucide-react";
 import { DeleteAction } from "@/features/os/operational/components/delete-action";
 import { displayCell, formatMeBultosDisplay } from "@/lib/inventory/calcs";
 import {
@@ -32,6 +36,32 @@ import { useDepositoDelete } from "@/features/os/operational/components/deposito
 import { useMeRowDelete, useSheetRowOps } from "@/features/os/operational/lib/use-sheet-row-ops";
 import { useSortPreference } from "@/features/os/operational/lib/use-sort-preference";
 import { applySort, compareNumbers, compareStrings, type SortOption } from "@/lib/sorting/sort-contract";
+
+/** Columnas de «Pegar desde Excel» y los encabezados que se reconocen solos (sin tildes ni mayúsculas). */
+const IMPORT_FIELDS = [
+  { key: "codigo", label: "CÓDIGO" },
+  { key: "descripcion", label: "INSUMO / DESCRIPCIÓN" },
+  { key: "cliente", label: "CLIENTE" },
+  { key: "producto", label: "PRODUCTO" },
+  { key: "cantidad", label: "CANTIDAD TOTAL (stock final)" },
+  { key: "ubicacion", label: "UBICACIÓN" },
+  { key: "unidad", label: "UNIDAD" },
+  { key: "cantidadPorBulto", label: "CANT. POR BULTO" },
+  { key: "stockMinimo", label: "STOCK MÍNIMO" },
+  { key: "puntoReposicion", label: "PUNTO DE REPOSICIÓN" },
+];
+const IMPORT_ALIASES: Record<string, string[]> = {
+  codigo: ["codigo", "código", "cod", "cod.", "sku", "material"],
+  descripcion: ["insumo", "descripcion", "descripción", "descripcion insumo", "nombre", "detalle"],
+  cliente: ["cliente", "marca"],
+  producto: ["producto"],
+  cantidad: ["cantidad total", "cantidad", "stock", "stock final", "existencia", "existencias", "total", "unidades"],
+  ubicacion: ["ubicacion", "ubicación", "posicion", "posición", "pos"],
+  unidad: ["unidad", "un", "u.m.", "um"],
+  cantidadPorBulto: ["cant por bulto", "cant. por bulto", "cantidad por bulto", "unidades por bulto"],
+  stockMinimo: ["stock minimo", "stock mínimo", "minimo", "mínimo"],
+  puntoReposicion: ["punto de reposicion", "punto de reposición", "reposicion", "reposición"],
+};
 
 // TODAS las columnas se editan. CÓDIGO renombra el material y sus movimientos; CANTIDAD TOTAL y BULTOS generan un AJUSTE
 // auditado por la diferencia (el stock sigue siendo ingresos − salidas ± ajustes: nunca se pisa sin movimiento).
@@ -91,6 +121,15 @@ export function MeInventarioView() {
   const [rows, setRows] = useState<MeInventarioViewRow[]>([]);
   const [banner, setBanner] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [lastImport, setLastImport] = useState<{ id: string; text: string } | null>(() => {
+    try { const raw = typeof window === "undefined" ? null : window.sessionStorage.getItem("me-inventario-last-import"); return raw ? (JSON.parse(raw) as { id: string; text: string }) : null; } catch { return null; }
+  });
+  const [undoing, setUndoing] = useState(false);
+  const rememberImport = (v: { id: string; text: string } | null) => {
+    setLastImport(v);
+    try { if (v) window.sessionStorage.setItem("me-inventario-last-import", JSON.stringify(v)); else window.sessionStorage.removeItem("me-inventario-last-import"); } catch { /* sin storage */ }
+  };
   const [persistence, setPersistence] = useState(true);
   const [listLoaded, setListLoaded] = useState(false);
 
@@ -313,6 +352,35 @@ export function MeInventarioView() {
           onChange={(e) => setSearch(e.target.value)}
         />
         <SortSelect value={sort} onChange={setSort} options={ME_INVENTARIO_SORT_OPTIONS} testId="me-inventario-sort" />
+        {canWrite && (
+          <button type="button" className="inline-flex min-h-9 items-center rounded border border-[var(--os-border)] px-3 text-sm font-medium" onClick={() => setPasteOpen(true)} data-testid="me-inventario-paste-open">
+            <ClipboardPaste className="mr-1 size-4" aria-hidden="true" /> Pegar desde Excel
+          </button>
+        )}
+        {canWrite && lastImport && (
+          <button
+            type="button"
+            disabled={undoing}
+            className="min-h-9 rounded border border-[var(--os-border)] px-3 text-sm font-medium"
+            title={lastImport.text}
+            data-testid="me-inventario-import-undo"
+            onClick={async () => {
+              setUndoing(true);
+              try {
+                const r = await undoMeImport(lastImport.id);
+                rememberImport(null);
+                showToast(`Importación deshecha: ${r.revertidos} ajuste${r.revertidos === 1 ? "" : "s"} inverso${r.revertidos === 1 ? "" : "s"}${r.archivados ? `, ${r.archivados} material${r.archivados === 1 ? "" : "es"} nuevo${r.archivados === 1 ? "" : "s"} retirado${r.archivados === 1 ? "" : "s"}` : ""}.`, "success");
+                await reload();
+              } catch (e) {
+                showToast(e instanceof Error ? e.message : "No se pudo deshacer la importación.", "info");
+              } finally {
+                setUndoing(false);
+              }
+            }}
+          >
+            {undoing ? "Deshaciendo…" : "Deshacer última importación"}
+          </button>
+        )}
       </div>
       {del.bar}
       <OperationalTable
@@ -364,6 +432,25 @@ export function MeInventarioView() {
         rowClassName={(r) => (r.cantidadTotal < 0 ? "genus-row-stock-negativo" : undefined)}
         emptyMessage="Inventario ME vacío. Cargá ingresos y entregá OA para ver movimientos."
         rowCheck={del.rowCheck}
+      />
+      <ExcelImportPreviewDialog
+        open={pasteOpen}
+        onOpenChange={setPasteOpen}
+        title="Pegar desde Excel — Inventario ME"
+        description="Copiá filas y columnas desde Excel o Google Sheets y pegalas acá. Podés ajustar qué columna es cada dato. La CANTIDAD TOTAL pegada es el stock FINAL (se carga como ajuste auditado); un código existente se actualiza sin duplicarse y uno nuevo se crea. Con UBICACIÓN válida el material aparece en el mapa."
+        fields={IMPORT_FIELDS}
+        fieldAliases={IMPORT_ALIASES}
+        maxPreviewRows={200}
+        placeholder="Pegá aquí (Ctrl+V) las filas copiadas…"
+        idempotencyPrefix="me-inventario-import"
+        onToast={(message, type) => showToast(message, type)}
+        onConfirm={async ({ rows: importRows }) => {
+          const summary = await importMeInventario(importRows.map((r) => r.mapped));
+          const text = `${summary.creados} creados, ${summary.actualizados} actualizados, ${summary.sinCambios} sin cambios${summary.incompletas ? `, ${summary.incompletas} incompletos` : ""} · ${summary.ajustes} ajuste${summary.ajustes === 1 ? "" : "s"} de stock`;
+          rememberImport({ id: summary.importId, text });
+          showToast(`Importación lista: ${text}${summary.errores.length ? ` · ${summary.errores.length} valores ignorados` : ""}.`, "success");
+          await reload();
+        }}
       />
       <MeStockDialog target={stockFor} canAdjust={canAdjust} onClose={() => setStockFor(null)} onAdjusted={() => void reload()} />
       <MeHistoryDialog target={historyFor} onClose={() => setHistoryFor(null)} />
