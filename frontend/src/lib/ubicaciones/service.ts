@@ -737,9 +737,10 @@ export async function placeIngresoMe(actor: UbActor, input: { ingresoId: unknown
     const ing = await readIngreso(tx, ingresoId);
     if (!ing) throw new OrdersNotFoundError("El ingreso todavía no está registrado: guardalo primero.");
     if (ing.anulado) fail("El ingreso está anulado: no se puede ubicar.");
+    if (ing.reinicio) fail("El ingreso es anterior al reinicio de inventario: ya no suma stock y no se ubica.");
     const total = Number(ing.total ?? 0);
     if (!(total > 0)) fail("El ingreso no tiene cantidad total: cargá BULTOS y CANTIDAD para ubicarlo.");
-    const clientName = cleanLabel(ing.cliente) || cleanLabel(input.clientName);
+    const clientName = cleanLabel(ing.cliente) || cleanLabel(input.clientName) || SIN_CLIENTE;
     const mat = mats.find((m) => m.id === ing.materialId) ?? mats.find((m) => !m.archived) ?? mats[0];
     const parsed = parseLineInput({ clientName, material: cleanLabel(ing.descripcionInsumo) || codigo0 || "Material de envase", quantity: total, unit: mat?.unidad || "u", codigo: mat ? codigo0 : null, meMaterialId: mat?.id ?? null });
     if (!parsed.ok) fail(parsed.message);
@@ -840,6 +841,7 @@ export async function listIngresos(actor: UbActor, q?: string): Promise<{ unplac
   const un = await d.execute(sql`
     select i.id::text as id, i.payload from inv_me_ingresos i
     where coalesce(i.payload->>'anulado', 'false') <> 'true'
+      and coalesce(i.payload->'reinicio', 'null'::jsonb) = 'null'::jsonb
       and jsonb_typeof(i.payload->'total') = 'number' and (i.payload->>'total')::numeric > 0
       and not exists (select 1 from deposito_ingreso_ubicacion r where r.ingreso_id = i.id::text)
       and not exists (select 1 from deposito_ubicacion_movements m where m.idempotency_key = 'ingreso-me:' || i.id::text)
@@ -873,6 +875,9 @@ export async function listIngresos(actor: UbActor, q?: string): Promise<{ unplac
 // Fuente de verdad ÚNICA: el mapa (deposito_ubicacion_items + registro por ingreso). Las planillas (Ingresos ME / Inventario ME) lo reflejan
 // y lo disparan: escribir una posición válida en una planilla la aplica al mapa; mover en el mapa actualiza las planillas.
 // Nunca se crean posiciones por un error de tipeo (solo valen las existentes y activas), no se inventan cantidades y todo es idempotente.
+
+/** Posición de un material ME sin cliente cargado todavía (el mapa agrupa por cliente; al escribirlo, el renglón lo toma). */
+export const SIN_CLIENTE = "SIN CLIENTE";
 
 export type MeSyncStatus = "aplicado" | "sin_posicion" | "pendiente" | "sin_cliente" | "sin_material" | "sin_stock" | "sin_cambios" | "revisar";
 export type MeSyncResult = { status: MeSyncStatus; locationCode?: string; message?: string };
@@ -920,38 +925,106 @@ async function moveIngresoPlacement(actor: UbActor, ingresoId: string, toId: str
   });
 }
 
+/** Saca del mapa la cantidad aplicada de un ingreso (la que siga ahí). El registro queda RETIRADO; el stock no se toca. */
+async function unplaceIngreso(actor: UbActor, ingresoId: string): Promise<void> {
+  const peek = await peekPlacement(ingresoId);
+  if (!peek) return;
+  await db().transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: [peek.locationId], ingresos: [ingresoId] });
+    const reg = await loadPlacement(tx, ingresoId);
+    if (!reg || reg.status !== "UBICADO") return;
+    const loc = await getLocation(tx, reg.locationId);
+    const row = rowOfRegistry(await itemsOf(tx, loc.id), reg);
+    const have = row?.quantity == null ? 0 : toMilli(Number(row.quantity));
+    const take = Math.min(have, toMilli(Number(reg.appliedQuantity)));
+    if (row && take > 0) {
+      if (have === take) await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, row.id));
+      else await tx.update(depositoUbicacionItems).set({ quantity: String(fromMilli(have - take)), updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, row.id));
+      await touch(tx, loc, actor);
+      await insertMovement(tx, actor, { kind: "RETIRO", key: `ingreso-sin-ubicacion:${ingresoId}:${reg.rev}`, from: loc, lines: [lineOf(row, fromMilli(take), fromMilli(have - take))], detail: { action: "ubicacion_borrada", ingresoId } });
+    }
+    await tx.update(depositoIngresoUbicacion).set({ status: "RETIRADO", appliedQuantity: "0", rev: reg.rev + 1, updatedAt: new Date() }).where(eq(depositoIngresoUbicacion.ingresoId, ingresoId));
+  });
+}
+
+/** Volver a escribir la UBICACIÓN de un ingreso retirado: se ubica otra vez su total (una sola vez por revisión). */
+async function replaceIngreso(actor: UbActor, ingresoId: string, locationId: string): Promise<void> {
+  await db().transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: [locationId], ingresos: [ingresoId] });
+    const reg = await loadPlacement(tx, ingresoId);
+    const ing = await readIngreso(tx, ingresoId);
+    const total = Number(ing?.total ?? 0);
+    if (!reg || reg.status !== "RETIRADO" || !ing || ing.anulado || !(total > 0)) return;
+    const loc = await getLocation(tx, locationId, { activeOnly: true });
+    const parsed = parseLineInput({ clientName: cleanLabel(ing.cliente) || SIN_CLIENTE, material: reg.materialName, quantity: total, unit: reg.unit, codigo: reg.codigo, meMaterialId: reg.meMaterialId });
+    if (!parsed.ok) fail(parsed.message);
+    const line = parsed.value;
+    await assertStockCap(tx, [{ codigo: line.codigo, meMaterialId: line.meMaterialId, quantity: line.quantity, material: line.material }]);
+    const [row] = await upsertLines(tx, loc, [line], actor, ingresoId);
+    await touch(tx, loc, actor);
+    const id = await insertMovement(tx, actor, { kind: "INGRESO_ME", key: `ingreso-reubicar:${ingresoId}:${reg.rev}`, to: loc, lines: linesOfPrepared([line]), detail: { ingresoId, action: "reubicar" } });
+    await tx.update(depositoIngresoUbicacion).set({ status: "UBICADO", locationId: loc.id, locationCode: loc.code, appliedQuantity: String(total), clientKey: line.clientKey, clientName: line.clientName, lotKey: line.meMaterialId ? null : (row!.lotKey ?? row!.id), movementId: id, rev: reg.rev + 1, updatedAt: new Date() }).where(eq(depositoIngresoUbicacion.ingresoId, ingresoId));
+  });
+}
+
+/** UBICACIÓN borrada en Inventario ME: el material sale de sus posiciones del mapa. El stock total no cambia. */
+export async function clearMaterialFromMap(actor: UbActor, materialId: string): Promise<void> {
+  assertWrite(actor);
+  const rows = (await db().select().from(depositoUbicacionItems).where(eq(depositoUbicacionItems.meMaterialId, materialId))) as ItemRow[];
+  if (!rows.length) return;
+  await db().transaction(async (tx: AnyTx) => {
+    await lockAll(tx, { locations: rows.map((r) => r.locationId), codes: rows.map((r) => r.codigo).filter((c): c is string => Boolean(c)) });
+    const now = (await tx.select().from(depositoUbicacionItems).where(eq(depositoUbicacionItems.meMaterialId, materialId))) as ItemRow[];
+    for (const it of now) {
+      const loc = await getLocation(tx, it.locationId);
+      await tx.delete(depositoUbicacionItems).where(eq(depositoUbicacionItems.id, it.id));
+      await touch(tx, loc, actor);
+      await insertMovement(tx, actor, { kind: "RETIRO", key: `inv-sin-ubicacion:${it.id}`, from: loc, lines: [lineOf(it, it.quantity == null ? null : Number(it.quantity))], detail: { action: "ubicacion_borrada_inventario_me" } });
+    }
+    await tx.update(depositoIngresoUbicacion).set({ status: "RETIRADO", appliedQuantity: "0", updatedAt: new Date() }).where(sql`${depositoIngresoUbicacion.meMaterialId} = ${materialId} and ${depositoIngresoUbicacion.status} = 'UBICADO'`);
+  });
+}
+
 /**
  * Ingresos ME → Mapa. Cuando el ingreso es válido (código, total > 0, cliente, no anulado) y su columna UBICACIÓN trae una posición existente,
  * se aplica al mapa: primera vez = ubica la cantidad; si ya estaba ubicado = ajusta la diferencia; si cambió la posición = mueve SOLO su cantidad.
  * Una posición escrita antes de completar el ingreso queda guardada y se aplica cuando se completa (esta función se vuelve a llamar).
  */
-export async function syncIngresoToMap(actor: UbActor, ingresoId: string): Promise<MeSyncResult> {
+export async function syncIngresoToMap(actor: UbActor, ingresoId: string, opts: { locationEdited?: boolean } = {}): Promise<MeSyncResult> {
   assertWrite(actor);
   const id = checkIngresoId(ingresoId);
   const d = db();
   const ing = await readIngreso(d, id);
-  if (!ing) return { status: "sin_cambios" };
+  if (!ing || ing.reinicio) return { status: "sin_cambios" };
   const [reg] = await d.select().from(depositoIngresoUbicacion).where(eq(depositoIngresoUbicacion.ingresoId, id)).limit(1);
   if (ing.anulado) {
     if (reg?.status === "UBICADO") await retireAnuladoIngreso(actor, { ingresoId: id });
     return { status: "sin_cambios" };
   }
   const code = locationTextToCode(ing.ubicacion);
-  if (!code) return { status: reg ? "sin_cambios" : "sin_posicion" };
+  if (!code) {
+    // UBICACIÓN borrada a propósito: la cantidad de este ingreso sale del mapa (el stock no cambia).
+    if (opts.locationEdited && reg?.status === "UBICADO" && !String(ing.ubicacion ?? "").trim()) await unplaceIngreso(actor, id);
+    return { status: reg ? "sin_cambios" : "sin_posicion" };
+  }
   const target = await activeLocationByCode(d, code);
   if (!target) return { status: "sin_posicion", message: `La posición ${code} no existe en el mapa: no se creó ninguna.` };
   const total = Number(ing.total ?? 0);
   if (!normalizeMaterialCode(ing.codigo) || !(total > 0)) return { status: "pendiente", locationCode: code };
-  if (!cleanLabel(ing.cliente)) return { status: "sin_cliente", locationCode: code };
   const mats = ((await d.select({ payload: invMeMaterials.payload }).from(invMeMaterials)) as Array<{ payload: MeMaterial }>).map((r) => r.payload);
   if (!mats.some((m) => m.id === ing.materialId && !m.archived)) return { status: "sin_material", locationCode: code };
   try {
     if (!reg) {
       await placeIngresoMe(actor, { ingresoId: id, locationId: target.id });
+    } else if (reg.status === "UBICADO" && reg.clientName === SIN_CLIENTE && cleanLabel(ing.cliente)) {
+      // El cliente se escribió después de la ubicación: el renglón pasa a su cliente (misma cantidad, sin duplicar).
+      await unplaceIngreso(actor, id);
+      await replaceIngreso(actor, id, target.id);
     } else if (reg.status === "UBICADO") {
       if (toMilli(Number(reg.appliedQuantity)) !== toMilli(total)) await adjustIngresoMe(actor, { ingresoId: id });
       if (reg.locationId !== target.id) await moveIngresoPlacement(actor, id, target.id);
-    } else return { status: "sin_cambios" };
+    } else if (opts.locationEdited) await replaceIngreso(actor, id, target.id);
+    else return { status: "sin_cambios" };
   } catch (err) {
     return { status: "revisar", locationCode: code, message: err instanceof Error ? err.message : String(err) };
   }
@@ -998,13 +1071,23 @@ export async function syncMaterialToMap(actor: UbActor, materialId: string, text
     const located = nowItems.reduce((a, i) => a + toMilli(Number(i.quantity ?? 0)), 0);
     const missing = toMilli(stock) - located;
     if (missing > 0) {
-      const clientName = cleanLabel(mat.cliente);
-      if (!clientName) return { status: touched ? ("aplicado" as const) : ("sin_cliente" as const), locationCode: code };
+      const clientName = cleanLabel(mat.cliente) || SIN_CLIENTE;
       const parsed = parseLineInput({ clientName, material: cleanLabel(mat.descripcion) || codigo, quantity: fromMilli(missing), unit: mat.unidad || "u", codigo, meMaterialId: mat.id });
       if (!parsed.ok) fail(parsed.message);
       await upsertLines(tx, loc, [parsed.value], actor);
       lines.push({ clientName: parsed.value.clientName, clientKey: parsed.value.clientKey, material: parsed.value.material, codigo, meMaterialId: mat.id, unit: parsed.value.unit, quantity: fromMilli(missing), verified: true });
       touched = true;
+    }
+    // El cliente / insumo escritos después se reflejan en el renglón ya ubicado.
+    const who = parseClientName(cleanLabel(mat.cliente) || SIN_CLIENTE);
+    const label = cleanLabel(mat.descripcion) || codigo;
+    if (who.ok) {
+      const mine = (await tx.select().from(depositoUbicacionItems).where(sql`${depositoUbicacionItems.meMaterialId} = ${mat.id} and ${depositoUbicacionItems.locationId} = ${loc.id}`)) as ItemRow[];
+      if (mine.length === 1 && (mine[0]!.clientKey !== who.value.clientKey || mine[0]!.materialName !== label)) {
+        await tx.update(depositoUbicacionItems).set({ clientKey: who.value.clientKey, clientName: who.value.clientName, materialName: label, updatedAt: new Date(), updatedBy: actor.email }).where(eq(depositoUbicacionItems.id, mine[0]!.id));
+        await tx.update(depositoIngresoUbicacion).set({ clientKey: who.value.clientKey, clientName: who.value.clientName, materialName: label, updatedAt: new Date() }).where(sql`${depositoIngresoUbicacion.meMaterialId} = ${mat.id} and ${depositoIngresoUbicacion.status} = 'UBICADO'`);
+        await touch(tx, loc, actor);
+      }
     }
     if (!touched) return { status: "sin_cambios" as const, locationCode: code };
     await touch(tx, loc, actor);

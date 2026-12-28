@@ -1,6 +1,13 @@
 /** Tipos de dominio inventario ME / MP (Neon). */
 
+/**
+ * Marca de «anterior al reinicio de inventario ME» (ver docs/inventario-me-reinicio.md). El movimiento se conserva como historial
+ * pero YA NO forma stock. `cantidad` = lo que ese movimiento aportaba en el momento del reinicio (0 si estaba anulado).
+ */
+export type MeReinicioMark = { id: string; cantidad: number };
+
 export type MeIngresoRow = {
+  reinicio?: MeReinicioMark | null;
   id: string;
   fecha: string;
   ingresoNro: string;
@@ -40,6 +47,7 @@ export type MeIngresoRow = {
 export type MeSalidaOrigen = "MANUAL" | "OA";
 
 export type MeSalidaRow = {
+  reinicio?: MeReinicioMark | null;
   id: string;
   fecha: string;
   egresoNro: string;
@@ -84,6 +92,8 @@ export type MeSalidaRow = {
 };
 
 export type MeMaterial = {
+  /** Archivado por un reinicio de inventario: si vuelve a ingresar, arranca limpio con la misma identidad. */
+  reinicio?: { id: string } | null;
   id: string;
   /**
    * Código funcional único por material (clave de inventario).

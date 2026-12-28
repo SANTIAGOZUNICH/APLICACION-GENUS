@@ -2,6 +2,12 @@
  * Cálculos de inventario ME/MP — sin NaN/undefined/cero artificial.
  */
 
+/** TOTAL de un ingreso ME: bultos × cantidad; sin bultos, la CANTIDAD escrita ya es el total (código + cantidad bastan para sumar stock). */
+export function meIngresoTotal(bultos: number | null | undefined, cantidad: number | null | undefined): number | null {
+  if (bultos == null) return cantidad != null && Number.isFinite(cantidad) ? cantidad : null;
+  return multiplyTotal(bultos, cantidad);
+}
+
 export function multiplyTotal(
   bultos: number | null | undefined,
   cantidad: number | null | undefined

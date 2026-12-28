@@ -80,6 +80,9 @@ export function previewOaMeShortages(
   const shortages: OaMeShortage[] = [];
 
   for (const line of lines) {
+    // Consumo ya cubierto por el inventario anterior al reinicio: no exige material ni stock.
+    const base = service.oaBaseBeforeReset(order.orderNumber ?? "", line.codigo);
+    if (base > 0 && line.cantidadUtilizada <= base) continue;
     // Código inexistente: error claro ANTES de entregar (no se crea material).
     service.requireMeMaterialForConsumption(invActor, { codigo: line.codigo, materialId: line.materialId });
     const mat =
@@ -88,7 +91,7 @@ export function previewOaMeShortages(
     const stock = mat?.stockActual ?? 0;
     // Lo ya entregado por salidas manuales de ESTA OA (mismo código) ya descontó stock: la OA solo descuenta la diferencia.
     const handed = service.manualHandedForOa(order.orderNumber ?? "", line.codigo);
-    const needed = Math.max(0, line.cantidadUtilizada - handed);
+    const needed = Math.max(0, line.cantidadUtilizada - Math.max(handed, base));
     if (needed > 0 && stock < needed) {
       shortages.push({
         codigo: line.codigo,
@@ -152,7 +155,7 @@ export function applyOaDeliveryToMe(
     }
 
     const sameCode = !!priorActive && normalizeMeCodigo(priorActive.codigo ?? "") === normalizeMeCodigo(line.codigo);
-    if (delta === 0 && priorActive && sameCode) {
+    if (priorActive && sameCode && (delta === 0 || (priorActive.reinicio && qty <= priorActive.reinicio.cantidad))) {
       // Solo re-etiquetar con nueva key
       const updated = service.upsertMeSalida(
         invActor,

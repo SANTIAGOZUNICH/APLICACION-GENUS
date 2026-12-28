@@ -112,7 +112,7 @@ export function rebuildMeInventarioByCodigo(
   }
 
   for (const row of ingresos) {
-    if (row.anulado) continue;
+    if (row.anulado || row.reinicio) continue;
     const codigo = movementCodigo(row.codigo, row.materialId, materialsById);
     if (!codigo) {
       skippedMovements.push({
@@ -127,7 +127,7 @@ export function rebuildMeInventarioByCodigo(
   }
 
   for (const row of salidas) {
-    if (row.reverted || row.origen !== "OA") continue;
+    if (row.reverted || row.reinicio || row.origen !== "OA") continue;
     const codigo = movementCodigo(row.codigo, row.materialId, materialsById);
     if (!codigo) {
       skippedMovements.push({

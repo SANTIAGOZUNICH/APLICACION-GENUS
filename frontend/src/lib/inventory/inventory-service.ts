@@ -1,3 +1,4 @@
+import { freshAfterReset } from "./me-reset";
 /**
  * Servicio de inventario ME/MP — reglas de negocio, stock y avisos.
  * Persistencia vía MemoryInventoryRepo (tests) o Drizzle (Neon).
@@ -13,12 +14,13 @@ import {
   calcMpEstadoStock,
   calcMpEstadoVencimiento,
   formatMeBultosDisplay,
+  meIngresoTotal,
   multiplyTotal,
   parseOptionalNumber,
 } from "./calcs";
 import { normalizeOptionalReason, sanitizeOptionalReason } from "@/lib/lifecycle/reason";
 import { ME_CODIGO_REQUIRED_MSG, normalizeMeCodigo } from "./me-codigo";
-import { computeMeStock, meSalidaCantidad, meSalidaDescuentaStock, meSalidaOaKey } from "./me-stock-calc";
+import { computeMeStock, meSalidaCantidad, meSalidaDescuentaStock, meSalidaOaKey, meOaBaseReinicio } from "./me-stock-calc";
 import { manualSalidaStockError, meSalidaMotivo } from "./me-sheet-edit";
 import {
   rebuildMeInventarioByCodigo,
@@ -291,14 +293,16 @@ export class InventoryService {
     }
     const bultos = parseOptionalNumber(input.bultos);
     const cantidad = parseOptionalNumber(input.cantidad);
-    const total = multiplyTotal(bultos, cantidad);
+    const total = meIngresoTotal(bultos, cantidad);
     const now = nowIso();
     const codigo = normalizeMeCodigo(input.codigo ?? existing?.codigo ?? "");
     if (!codigo) {
       throw new InventoryValidationError(ME_CODIGO_REQUIRED_MSG);
     }
     // Identidad solo por código (materialId es hint si coincide; no agrupa por nombre).
-    const material = this.resolveOrCreateMeMaterial(actor, {
+    // Corregir un ingreso ANTERIOR al reinicio no crea ni reactiva filas de inventario.
+    const historic = existing?.reinicio && codigo === normalizeMeCodigo(existing.codigo) && existing.materialId ? this.repo.getMeMaterial(existing.materialId) : null;
+    const material = historic ?? this.resolveOrCreateMeMaterial(actor, {
       materialId: input.materialId ?? existing?.materialId ?? null,
       codigo,
       descripcion: input.descripcionInsumo ?? existing?.descripcionInsumo ?? "",
@@ -307,6 +311,7 @@ export class InventoryService {
     });
 
     const row: MeIngresoRow = {
+      ...(existing?.reinicio ? { reinicio: existing.reinicio } : {}),
       id: existing?.id ?? input.id ?? randomUUID(),
       fecha: input.fecha ?? existing?.fecha ?? todayIso(),
       ingresoNro: input.ingresoNro ?? existing?.ingresoNro ?? this.nextMeIngresoNro(),
@@ -550,6 +555,7 @@ export class InventoryService {
     }
 
     const row: MeSalidaRow = {
+      ...(existing?.reinicio ? { reinicio: existing.reinicio } : {}),
       id: existing?.id ?? input.id ?? randomUUID(),
       fecha: input.fecha ?? existing?.fecha ?? todayIso(),
       egresoNro: input.egresoNro ?? existing?.egresoNro ?? this.nextMeEgresoNro(),
@@ -949,7 +955,7 @@ export class InventoryService {
 
     const activeIngresos = this.repo
       .listMeIngresos()
-      .filter((r) => r.materialId === id && !r.anulado);
+      .filter((r) => r.materialId === id && !r.anulado && !r.reinicio);
     // Los ingresos NO se borran: quedan en el historial de Ingresos como ANULADOS, con el motivo explícito de la baja del material.
     const bajaReason = `Material dado de baja del inventario${trimmed ? `: ${trimmed}` : ""}`;
     for (const ingreso of activeIngresos) {
@@ -1068,6 +1074,7 @@ export class InventoryService {
       cliente?: string;
     }
   ): MeMaterial {
+    if (base.archived && base.reinicio) return freshAfterReset({ ...base, codigo: input.codigo }, input);
     return {
       ...base,
       codigo: input.codigo,
@@ -1317,6 +1324,12 @@ export class InventoryService {
     const key = meSalidaOaKey({ origen: "OA", oaNumber, comentarios: "", remitoNro: "" });
     if (!key || !cod) return 0;
     return this.repo.listMeSalidas().filter((r) => r.origen !== "OA" && meSalidaDescuentaStock(r) && normalizeMeCodigo(r.codigo) === cod && meSalidaOaKey(r) === key).reduce((s, r) => s + meSalidaCantidad(r), 0);
+  }
+
+  /** Lo que el inventario anterior al reinicio ya había descontado de esa OA y código: corregir la OA no lo descuenta otra vez. */
+  oaBaseBeforeReset(oaNumber: string, codigo: string): number {
+    const key = meSalidaOaKey({ origen: "OA", oaNumber, comentarios: "", remitoNro: "" });
+    return key ? meOaBaseReinicio(this.repo.listMeSalidas(), codigo, key) : 0;
   }
 
   findMeSalidaByIdempotencyKey(key: string) {

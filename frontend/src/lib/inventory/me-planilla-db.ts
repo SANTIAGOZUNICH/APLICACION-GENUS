@@ -19,7 +19,8 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAjustes, invAudit, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { formatMeBultosDisplay, multiplyTotal } from "./calcs";
+import { formatMeBultosDisplay, meIngresoTotal, multiplyTotal } from "./calcs";
+import { freshAfterReset } from "./me-reset";
 import { InventoryForbiddenError, InventoryNotFoundError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { normalizeMeCodigo } from "./me-codigo";
 import {
@@ -140,7 +141,7 @@ async function ensureMaterialForCodigo(tx: Tx, codigo: string, hint: { descripci
   if (found) {
     // Solo había un material ARCHIVADO con ese código: se reactiva (como el alta por servicio) para que el ingreso impacte en una fila visible de Inventario ME.
     if (found.archived) {
-      const back: MeMaterial = { ...found, archived: false, archivedAt: null, archivedBy: null, archivedReason: null, updatedAt: new Date().toISOString() };
+      const back: MeMaterial = found.reinicio ? freshAfterReset(found, hint) : { ...found, archived: false, archivedAt: null, archivedBy: null, archivedReason: null, updatedAt: new Date().toISOString() };
       await tx.update(invMeMaterials).set({ payload: back, updatedAt: new Date(back.updatedAt) }).where(eq(invMeMaterials.id, found.id));
       const a = auditRow(actor, "me_stock", found.id, "restore", { archived: true }, { archived: false }, "Reactivado por un ingreso con su código");
       await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
@@ -236,7 +237,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (resource !== "me_inventario") {
         const bultos = next.bultos as number | null;
         const cantidad = next.cantidad as number | null;
-        next.total = resource === "me_ingresos" ? multiplyTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
+        next.total = resource === "me_ingresos" ? meIngresoTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
       }
       if (resource === "me_salidas") {
         if ("motivoSalida" in patch && !("descuentaStock" in patch)) {
@@ -270,7 +271,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
     const affectedCodes = prepared.flatMap((p) => [String(p.before.codigo ?? ""), String(p.next.codigo ?? "")]);
     const ledgerBefore = resource !== "me_inventario" && prepared.length ? await loadLedgerInputs(tx, { codes: affectedCodes }) : null;
     for (const p of prepared) {
-      if (resource !== "me_inventario" && p.changed.includes("codigo")) {
+      if (resource !== "me_inventario" && p.changed.includes("codigo") && !p.next.reinicio) {
         p.next.materialId = await ensureMaterialForCodigo(tx, String(p.next.codigo), { descripcion: String(p.next.descripcionInsumo ?? p.next.descripcion ?? ""), cliente: String(p.next.cliente ?? ""), ubicacion: String(p.next.ubicacion ?? ""), unidad: String(p.next.unidad ?? "u") }, actor);
       }
       const res = await tx.update(table).set({ payload: p.next, updatedAt: new Date() }).where(and(eq(table.id, p.id), sql`${table.payload}->>'updatedAt' = ${p.before.updatedAt}`)).returning({ id: table.id });
@@ -278,6 +279,21 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       const fields = [...p.changed, ...(p.changed.some((f) => f === "bultos" || f === "cantidad") ? ["total"] : [])];
       const a = auditRow(actor, meSheetModule(resource), p.id, "cell_edit", Object.fromEntries(fields.map((f) => [f, p.before[f] ?? null])), Object.fromEntries(fields.map((f) => [f, p.next[f] ?? null])), reasons.get(p.id) ?? null);
       await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    }
+    // El ingreso se completa en cualquier orden: el material creado al escribir el código toma cliente / insumo / producto cuando llegan.
+    if (resource === "me_ingresos") {
+      for (const p of prepared) {
+        const n = p.next as unknown as MeIngresoRow;
+        if (n.reinicio || !n.materialId || !p.changed.some((f) => ["cliente", "descripcionInsumo", "producto", "codigo"].includes(f))) continue;
+        const [m] = await tx.select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, n.materialId)).for("update");
+        const mat = m?.payload as MeMaterial | undefined;
+        if (!mat) continue;
+        const fill: Partial<MeMaterial> = {};
+        if (!mat.cliente?.trim() && n.cliente?.trim()) fill.cliente = n.cliente;
+        if ((!mat.descripcion?.trim() || mat.descripcion === mat.codigo) && n.descripcionInsumo?.trim()) fill.descripcion = n.descripcionInsumo;
+        if (!mat.producto?.trim() && n.producto?.trim()) fill.producto = n.producto;
+        if (Object.keys(fill).length) await tx.update(invMeMaterials).set({ payload: { ...mat, ...fill, updatedAt: nextVersion(mat.updatedAt) }, updatedAt: new Date() }).where(eq(invMeMaterials.id, mat.id));
+      }
     }
     if (ledgerBefore) {
       // Nunca stock negativo: editar/borrar un ingreso o subir una salida no puede dejar un código por debajo de 0 (todo-o-nada: se revierte la transacción).
@@ -310,7 +326,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
           let detached = 0;
           const nowD = new Date();
           for (const tbl of [invMeIngresos, invMeSalidas] as const) {
-            const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(sql`${codigoNormSql(tbl.payload)} = ${oldCodigo}`);
+            const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(sql`${codigoNormSql(tbl.payload)} = ${oldCodigo} and coalesce(${tbl.payload}->'reinicio', 'null'::jsonb) = 'null'::jsonb`);
             for (const r of rowsT) {
               const pl = r.payload as AnyRow;
               await tx.update(tbl).set({ payload: { ...pl, codigo: "", codigoDesvinculado: oldCodigo, updatedAt: nextVersion(pl.updatedAt) }, updatedAt: nowD }).where(eq(tbl.id, r.id));
@@ -340,7 +356,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         const desv = normalizeMeCodigo((mat as { codigoDesvinculado?: string | null }).codigoDesvinculado);
         for (const [tbl, label] of oldCodigo || desv ? ([[invMeIngresos, "ingresos"], [invMeSalidas, "salidas"]] as const) : []) {
           // Con código: sus movimientos. Sin código pero con movimientos desvinculados: SOLO los que él mismo dejó marcados (nunca los registros vacíos de otras planillas).
-          const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(oldCodigo ? sql`${codigoNormSql(tbl.payload)} = ${oldCodigo}` : sql`${codigoNormSql(tbl.payload)} = '' and upper(btrim(coalesce(${tbl.payload}->>'codigoDesvinculado',''))) = ${desv}`);
+          const rowsT = await tx.select({ id: tbl.id, payload: tbl.payload }).from(tbl).where(oldCodigo ? sql`${codigoNormSql(tbl.payload)} = ${oldCodigo} and coalesce(${tbl.payload}->'reinicio', 'null'::jsonb) = 'null'::jsonb` : sql`${codigoNormSql(tbl.payload)} = '' and upper(btrim(coalesce(${tbl.payload}->>'codigoDesvinculado',''))) = ${desv}`);
           for (const r of rowsT) {
             const pl = { ...(r.payload as AnyRow) };
             delete pl.codigoDesvinculado;
@@ -566,7 +582,7 @@ async function recoverMeIngresoImpl(actor: InventoryActor, input: { id: string; 
       updatedBy: actor.email,
       updatedAt: nextVersion(before.updatedAt),
     };
-    if (codigo && !next.materialId) next.materialId = await ensureMaterialForCodigo(tx, codigo, { descripcion: next.descripcionInsumo, cliente: next.cliente, ubicacion: next.ubicacion }, actor);
+    if (codigo && !next.materialId && !next.reinicio) next.materialId = await ensureMaterialForCodigo(tx, codigo, { descripcion: next.descripcionInsumo, cliente: next.cliente, ubicacion: next.ubicacion }, actor);
     const res = await tx.update(invMeIngresos).set({ payload: next, updatedAt: new Date() }).where(and(eq(invMeIngresos.id, id), sql`${invMeIngresos.payload}->>'updatedAt' = ${before.updatedAt}`)).returning({ id: invMeIngresos.id });
     if (res.length === 0) throw new MeSheetConflictError("Otro usuario modificó este ingreso mientras lo recuperabas. Recargá y revisá.");
     // El pedido y el snapshot de DIFERENCIA se resuelven de nuevo (un anulado no cuenta; al volver, sí).

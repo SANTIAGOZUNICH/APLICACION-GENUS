@@ -44,23 +44,48 @@ export function meSalidaOaKey(r: Pick<MeSalidaRow, "origen" | "oaNumber" | "come
 
 /**
  * Descuento total de las salidas de UN código, sin duplicar: salidas sin OA restan completas; por cada OA se resta max(entregado, usado).
+ *
+ * REINICIO de inventario: las salidas marcadas (`reinicio`) ya no descuentan. Lo que habían descontado queda como BASE de su OA, así
+ * corregir o anular después una OA vieja solo mueve la DIFERENCIA (nunca vuelve a descontar ni devuelve stock del inventario anterior).
  * Devuelve también el detalle por OA (para el libro de movimientos).
  */
 export function meSalidasNetas(rows: ReadonlyArray<MeSalidaRow>): { total: number; groups: Array<{ oa: string; gross: number; handed: number; neteo: number }> } {
   let total = 0;
-  const g = new Map<string, { gross: number; handed: number }>();
+  const g = new Map<string, { gross: number; handed: number; baseGross: number; baseHanded: number; fresh: number }>();
+  const group = (key: string) => g.get(key) ?? g.set(key, { gross: 0, handed: 0, baseGross: 0, baseHanded: 0, fresh: 0 }).get(key)!;
   for (const r of rows) {
-    if (!meSalidaDescuentaStock(r)) continue;
-    const q = meSalidaCantidad(r);
     const key = meSalidaOaKey(r);
-    if (!key) { total += q; continue; }
-    const e = g.get(key) ?? { gross: 0, handed: 0 };
+    if (r.reinicio && key) group(key)[r.origen === "OA" ? "baseGross" : "baseHanded"] += r.reinicio.cantidad;
+    if (!meSalidaDescuentaStock(r)) continue;
+    if (!key) {
+      if (!r.reinicio) total += meSalidaCantidad(r);
+      continue;
+    }
+    const e = group(key);
+    const q = meSalidaCantidad(r);
     if (r.origen === "OA") e.gross += q; else e.handed += q;
-    g.set(key, e);
+    if (!r.reinicio) e.fresh += q;
   }
-  const groups = [...g.entries()].map(([oa, e]) => ({ oa, gross: e.gross, handed: e.handed, neteo: Math.min(e.gross, e.handed) }));
-  for (const e of groups) total += Math.max(e.gross, e.handed);
+  const groups: Array<{ oa: string; gross: number; handed: number; neteo: number }> = [];
+  for (const [oa, e] of g) {
+    const net = Math.max(0, Math.max(e.gross, e.handed) - Math.max(e.baseGross, e.baseHanded));
+    total += net;
+    // `neteo` = lo que las filas vigentes suman de más respecto de lo que realmente se descuenta.
+    groups.push({ oa, gross: e.gross, handed: e.handed, neteo: round(e.fresh - net) });
+  }
   return { total, groups };
+}
+
+/** Lo que el inventario ANTERIOR al reinicio ya había descontado de una OA y un código. */
+export function meOaBaseReinicio(rows: ReadonlyArray<MeSalidaRow>, codigo: string, oaKey: string): number {
+  const c = normalizeMeCodigo(codigo);
+  let gross = 0;
+  let handed = 0;
+  for (const r of rows) {
+    if (!r.reinicio || normalizeMeCodigo(r.codigo) !== c || meSalidaOaKey(r) !== oaKey) continue;
+    if (r.origen === "OA") gross += r.reinicio.cantidad; else handed += r.reinicio.cantidad;
+  }
+  return Math.max(gross, handed);
 }
 
 export interface MeStockInputs {
@@ -74,9 +99,9 @@ export interface MeStockInputs {
 export function computeMeStock(codigoRaw: string, input: MeStockInputs): number {
   const codigo = normalizeMeCodigo(codigoRaw);
   if (!codigo) return 0;
-  const ingresos = input.ingresos.filter((r) => !r.anulado && normalizeMeCodigo(r.codigo) === codigo).reduce((acc, r) => acc + (r.total ?? 0), 0);
+  const ingresos = input.ingresos.filter((r) => !r.anulado && !r.reinicio && normalizeMeCodigo(r.codigo) === codigo).reduce((acc, r) => acc + (r.total ?? 0), 0);
   const salidas = meSalidasNetas(input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo)).total;
-  const ajustes = input.ajustes.filter((a) => a.module === "ME" && input.materialIds.has(a.entityId)).reduce((acc, a) => acc + a.diferencia, 0);
+  const ajustes = input.ajustes.filter((a) => a.module === "ME" && !a.reinicio && input.materialIds.has(a.entityId)).reduce((acc, a) => acc + a.diferencia, 0);
   return round(ingresos - salidas + ajustes);
 }
 
@@ -103,22 +128,26 @@ export function buildMeMovements(codigoRaw: string, input: MeStockInputs): MeMov
   const rows: Omit<MeMovement, "saldo">[] = [];
   for (const r of input.ingresos) {
     if (normalizeMeCodigo(r.codigo) !== codigo) continue;
-    rows.push({ id: r.id, tipo: "INGRESO", cantidad: r.total ?? 0, fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.ingresoNro, detalle: [r.proveedor, r.remitoNro ? `Remito ${r.remitoNro}` : ""].filter(Boolean).join(" · "), anulado: Boolean(r.anulado) });
+    rows.push({ id: r.id, tipo: "INGRESO", cantidad: r.total ?? 0, fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.ingresoNro, detalle: [r.proveedor, r.remitoNro ? `Remito ${r.remitoNro}` : ""].filter(Boolean).join(" · "), anulado: Boolean(r.anulado || r.reinicio) });
   }
   for (const r of input.salidas) {
     if (normalizeMeCodigo(r.codigo) !== codigo) continue;
     if (r.origen !== "OA" && r.descuentaStock !== true) continue; // registro sin impacto en stock
-    rows.push({ id: r.id, tipo: r.origen === "OA" ? "SALIDA_OA" : "SALIDA_MANUAL", cantidad: -meSalidaCantidad(r), fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.origen === "OA" ? (r.oaNumber ?? r.egresoNro) : r.egresoNro, detalle: r.comentarios || r.motivoSalida || "", anulado: Boolean(r.reverted) });
+    rows.push({ id: r.id, tipo: r.origen === "OA" ? "SALIDA_OA" : "SALIDA_MANUAL", cantidad: -meSalidaCantidad(r), fecha: r.fecha, createdAt: r.createdAt, usuario: r.updatedBy || r.createdBy, referencia: r.origen === "OA" ? (r.oaNumber ?? r.egresoNro) : r.egresoNro, detalle: r.comentarios || r.motivoSalida || "", anulado: Boolean(r.reverted || r.reinicio) });
   }
   for (const a of input.ajustes) {
     if (a.module !== "ME" || !input.materialIds.has(a.entityId)) continue;
-    rows.push({ id: a.id, tipo: "AJUSTE", cantidad: a.diferencia, fecha: a.createdAt.slice(0, 10), createdAt: a.createdAt, usuario: a.actor, referencia: "Ajuste", detalle: a.motivo, anulado: false });
+    rows.push({ id: a.id, tipo: "AJUSTE", cantidad: a.diferencia, fecha: a.createdAt.slice(0, 10), createdAt: a.createdAt, usuario: a.actor, referencia: "Ajuste", detalle: a.motivo, anulado: Boolean(a.reinicio) });
   }
   // Neteo por OA: lo que ya se descontó por salidas manuales para esa OA no se resta otra vez con el consumo automático.
   for (const e of meSalidasNetas(input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo)).groups) {
-    if (e.neteo <= 0) continue;
+    if (Math.abs(e.neteo) < 1e-9) continue;
     const last = input.salidas.filter((r) => normalizeMeCodigo(r.codigo) === codigo && meSalidaOaKey(r) === e.oa && meSalidaDescuentaStock(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     rows.push({ id: `neteo:${e.oa}`, tipo: "NETEO_OA", cantidad: e.neteo, fecha: last?.fecha ?? "", createdAt: last?.createdAt ?? "", usuario: "Sistema", referencia: `OA ${e.oa}`, detalle: `La OA solo descuenta la diferencia: ${e.neteo} u. ya salieron por entregas de Depósito`, anulado: false });
+  }
+  for (const m of rows) {
+    const src = m.tipo === "INGRESO" ? input.ingresos.find((r) => r.id === m.id) : m.tipo === "AJUSTE" ? input.ajustes.find((a) => a.id === m.id) : input.salidas.find((r) => r.id === m.id);
+    if (src?.reinicio) m.detalle = ["Anterior al reinicio de inventario", m.detalle].filter(Boolean).join(" · ");
   }
   rows.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.createdAt.localeCompare(b.createdAt));
   let saldo = 0;

@@ -3,12 +3,15 @@ import { isDatabaseConfigured } from "@/lib/db/client";
 import { normalizeMeCodigo } from "@/lib/inventory/me-codigo";
 import type { InventoryActor } from "@/lib/inventory/inventory-service";
 import { getDb } from "@/lib/db/client";
-import { depositoUbicacionItems, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { eq, inArray } from "drizzle-orm";
-import { reconcileMeCodes, syncIngresoToMap, syncMaterialToMap } from "./service";
+import { invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
+import { inArray } from "drizzle-orm";
+import { clearMaterialFromMap, reconcileMeCodes, syncIngresoToMap, syncMaterialToMap } from "./service";
 
 /** Campos de una planilla que pueden cambiar el vínculo con el mapa. */
 const INGRESO_FIELDS = new Set(["ubicacion", "codigo", "bultos", "cantidad", "total", "cliente", "descripcionInsumo", "anulado"]);
+
+/** Campos de Inventario ME que, con una UBICACIÓN ya escrita, hay que reflejar en el mapa. */
+const MATERIAL_FIELDS = new Set(["ubicacion", "codigo", "stockTotal", "bultosStock", "cliente", "descripcion"]);
 
 /**
  * Punto ÚNICO de sincronización planillas ↔ mapa, llamado después de que la planilla ya quedó confirmada en la base. Best-effort: un fallo del mapa
@@ -37,17 +40,15 @@ export async function syncMeAfterWrite(
       for (const m of mats) {
         const p = m.payload as { codigo?: string; ubicacion?: string };
         codes.add(normalizeMeCodigo(p.codigo ?? ""));
-        if (!input.fields || input.fields.includes("ubicacion")) await syncMaterialToMap(ubActor, m.id, p.ubicacion ?? "");
-        else if (input.fields.some((f) => f === "stockTotal" || f === "bultosStock")) {
-          // Ajuste manual del stock: si el material está ubicado en UNA sola posición (la declarada en la planilla), el cambio se refleja ahí; nunca se reparte entre posiciones.
-          const where = await db.select({ locationId: depositoUbicacionItems.locationId }).from(depositoUbicacionItems).where(eq(depositoUbicacionItems.meMaterialId, m.id));
-          const locs = [...new Set(where.map((w) => w.locationId))];
-          const declared = String(p.ubicacion ?? "").trim();
-          if (locs.length === 1 && declared && !/[,;/]/.test(declared)) await syncMaterialToMap(ubActor, m.id, declared);
-        }
+        const declared = String(p.ubicacion ?? "").trim();
+        const locationEdited = Boolean(input.fields?.includes("ubicacion"));
+        // UBICACIÓN borrada: sale del mapa (el stock no cambia). Escrita: se refleja, y también cuando el código, la cantidad,
+        // el cliente o el insumo se completan DESPUÉS de la ubicación (cualquier orden de carga).
+        if (locationEdited && !declared) await clearMaterialFromMap(ubActor, m.id);
+        else if (declared && !/[,;/]/.test(declared) && (!input.fields || input.fields.some((f) => MATERIAL_FIELDS.has(f)))) await syncMaterialToMap(ubActor, m.id, declared);
       }
     }
-    if (touchesIngreso) for (const id of ingresoIds) await syncIngresoToMap(ubActor, id);
+    if (touchesIngreso) for (const id of ingresoIds) await syncIngresoToMap(ubActor, id, { locationEdited: Boolean(input.fields?.includes("ubicacion")) });
     codes.delete("");
     await reconcileMeCodes(ubActor, [...codes]);
   } catch (err) {
