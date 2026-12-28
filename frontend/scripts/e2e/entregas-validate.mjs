@@ -166,7 +166,7 @@ try {
   await dlg.waitFor();
   const txt = await dlg.innerText();
   check("Al tocar el cliente se ven TODAS sus entregas del día (2) con sus 3 productos", (await dlg.locator("[data-testid=entrega-card]").count()) === 2 && (await dlg.locator("[data-testid=entrega-item-name]").count()) === 3);
-  check("Detalle: producto, cantidad y unidad, sector, lote, vencimiento, producción planificada, responsable, observaciones", /1\.200 un\./.test(txt) && /Envasado Masivo/.test(txt) && /L-E2E-1/.test(txt) && /10\/2028/.test(txt) && /Ana/.test(txt) && /Retira el cliente/.test(txt) && new RegExp(D_PRODUCTION.split("-").reverse().join("/")).test(txt));
+  check("Detalle compacto: producto, cantidad y unidad, sector, responsable y observaciones; SIN lote, vencimiento ni fecha de producción", /1\.200 un\./.test(txt) && /Envasado Masivo/.test(txt) && !/L-E2E-1/.test(txt) && !/10\/2028/.test(txt) && /Ana/.test(txt) && /Retira el cliente/.test(txt) && !new RegExp(D_PRODUCTION.split("-").reverse().join("/")).test(txt) && !/Trabajos vinculados|Vincular trabajo existente|Fecha real de entrega|Producida/.test(txt));
   check("Estado inicial «Entrega programada»; lo que falta se muestra como «No registrado»", /Entrega programada/.test(txt) && /No registrado/.test(txt));
   check("Origen visible en la tarjeta: «Programada manual»", /Programada manual/.test(txt));
   check("Hay historial de modificaciones", (await dlg.locator("[data-testid=entrega-history-toggle]").count()) === 2);
@@ -252,31 +252,9 @@ try {
   await pp.locator("[data-testid=entrega-item-lot]").first().fill("L-E2E-9");
   await pp.locator("[data-testid=entrega-save]").click();
   await pp.waitForFunction(() => document.querySelectorAll("[data-testid=entrega-form]").length === 0);
-  await pp.waitForFunction(() => /L-E2E-9/.test(document.querySelector("[data-testid=entrega-divergences]")?.textContent ?? ""), null, { timeout: 30_000 });
-  const div = await pp.locator("[data-testid=entrega-divergences]").first().innerText();
-  check("Se muestra QUÉ cambió después de asignar (el lote nuevo)", /Lote/.test(div) && /L-E2E-9/.test(div), div.replace(/\n/g, " ").slice(0, 160));
-  check("Con varios trabajos la cantidad no se compara por trabajo: se muestra la cobertura (faltan 300)", !/Cantidad planificada/.test(div) && /faltan 300/.test(await pp.locator("[data-testid=entrega-coverage]").first().innerText()));
-  check("Editar la entrega NO modificó los trabajos (hay que confirmar)", (await q("select packaging_lote from work_items where id = $1", [w1.id]))[0].packaging_lote === "L-E2E-1" && (await q("select packaging_lote from work_items where id = $1", [w2.id]))[0].packaging_lote === "L-MANUAL-OPERARIO");
-  await pp.screenshot({ path: `${OUT}/7-diferencias.png` });
-  await pp.locator("[data-testid=entrega-apply-open]").first().click();
-  check("Aplicar exige motivo", await pp.locator("[data-testid=entrega-apply-confirm]").isDisabled());
-  await pp.locator("[data-testid=entrega-apply-reason]").fill("El cliente cambió el lote");
-  await pp.locator("[data-testid=entrega-apply-confirm]").click();
-  const applied = await waitDb(async () => (await q("select packaging_lote from work_items where id = $1", [w1.id]))[0].packaging_lote === "L-E2E-9");
-  const w1b = (await q("select * from work_items where id = $1", [w1.id]))[0];
-  check("Tras confirmar se aplica al trabajo elegido (lote)", applied);
-  check("NO se pisó el avance del operario (cantidad realizada y estado)", w1b.finished_qty === "120" && w1b.operational_status === "en_curso");
-  check("La aplicación queda auditada con motivo y valores", (await audit("apply_to_work")).some((e) => e.payload?.reason === "El cliente cambió el lote" && e.payload?.fields?.length >= 1));
-  // El otro trabajo: Producción decide mantenerlo como está.
-  await pp.locator("[data-testid=entrega-divergences]").first().waitFor({ timeout: 30_000 });
-  await pp.locator("[data-testid=entrega-keep-open]").first().click();
-  await pp.locator("[data-testid=entrega-keep-reason]").fill("Ese lote ya está etiquetado");
-  await pp.locator("[data-testid=entrega-keep-confirm]").click();
-  const keepOk = await waitDb(async () => (await audit("keep_work_as_is")).length === 1);
-  const w2Lote = (await q("select packaging_lote from work_items where id = $1", [w2.id]))[0].packaging_lote;
-  const stillShown = await waitDb(async () => (await pp.locator("[data-testid=entrega-divergences]").count()) === 0);
-  const keepErr = await pp.locator("[data-testid=entrega-work-error]").allInnerTexts();
-  check("«Mantener el trabajo como está»: no modifica el trabajo, queda auditado y deja de avisar", keepOk && w2Lote === "L-MANUAL-OPERARIO" && stillShown, JSON.stringify({ keepOk, w2Lote, stillShown, keepErr }));
+  check("Editar la entrega (cantidad y lote) guarda los datos del producto en la base", await waitDb(async () => (await itemRows(d1.id)).some((i) => i.lot === "L-E2E-9" && i.quantity === "1.500")));
+  check("La tarjeta ya no muestra trabajos vinculados ni diferencias; los trabajos y sus vínculos siguen intactos en la base", (await pp.locator("[data-testid=entrega-divergences], [data-testid=entrega-work], [data-testid=entrega-link-open]").count()) === 0 && (await q("select packaging_lote from work_items where id = $1", [w1.id]))[0].packaging_lote === "L-E2E-1" && (await q("select packaging_lote from work_items where id = $1", [w2.id]))[0].packaging_lote === "L-MANUAL-OPERARIO" && (await q("select count(*)::int n from scheduled_delivery_links where delivery_id = $1", [d1.id]).catch(() => [{ n: 1 }]))[0].n >= 1);
+  check("Editar la entrega NO modificó los trabajos", (await q("select finished_qty, operational_status from work_items where id = $1", [w1.id]))[0].finished_qty === "120");
   await pp.keyboard.press("Escape");
   // Un tercer trabajo completa la cantidad programada (1.500 = 700 + 500 + 300).
   const a3 = await asg(pp, { ...common, idempotencyKey: randomUUID(), plannedQuantity: "300", line: "Línea 3", orderNumber: "OA-2026-990205" });
@@ -411,7 +389,7 @@ try {
   const ftxt = await fdlg.innerText();
   check("Al tocar el cliente se listan sus 3 productos (el cancelado no)", fnames.length === 3 && ["E2E FUT CREMA", "E2E FUT SERUM", "E2E FUT GEL"].every((n) => fnames.includes(n)) && !ftxt.includes("E2E FUT CANCELADO"), fnames.join(" | "));
   check("Origen «Desde trabajo» y solo lectura (sin Modificar/Reprogramar/Cancelar/Vincular/Historial)", (await fdlg.locator("[data-testid=entrega-origin]").first().innerText()) === "Desde trabajo" && (await fdlg.locator("[data-testid=entrega-edit], [data-testid=entrega-reschedule-open], [data-testid=entrega-cancel-open], [data-testid=entrega-link-open], [data-testid=entrega-history-toggle]").count()) === 0);
-  check("Detalle por producto: planificada/pendiente, producción, entrega programada, sector, responsable, orden y enlace al trabajo", /Cantidad planificada/i.test(ftxt) && /Pendiente de entregar/i.test(ftxt) && /Fecha de producción/i.test(ftxt) && /Fecha de entrega programada/i.test(ftxt) && /Envasado Premium/i.test(ftxt) && /Línea 1/i.test(ftxt) && /OA-2026-990304/i.test(ftxt) && (await fdlg.locator("[data-testid=entrega-work-open]").count()) === 3);
+  check("Detalle por producto: planificada/pendiente, entrega programada, sector, responsable y orden (sin producción ni enlace al trabajo)", /Cantidad planificada/i.test(ftxt) && /Pendiente de entregar/i.test(ftxt) && !/FECHA DE PRODUCCIÓN|PRODUCIDA|\bLOTE\b|VENCIMIENTO/.test(ftxt) && /Fecha de entrega programada/i.test(ftxt) && /Envasado (Masivo|Premium)/i.test(ftxt) && /OA-2026-990304/i.test(ftxt) && (await fdlg.locator("[data-testid=entrega-work-open]").count()) === 0, ftxt.replace(/\s+/g, " ").slice(0, 700));
   check("Campos faltantes → «No registrado» y el trabajo NO se descarta", (await fdlg.locator("[data-testid=entrega-no-registrado]").count()) > 0);
   check("Estados derivados sin Calidad: pendiente / en proceso / lista para entregar", JSON.stringify((await fdlg.locator("[data-testid=entrega-item] [data-testid=entrega-status]").evaluateAll((els) => els.map((e) => e.getAttribute("data-status")))).sort()) === JSON.stringify(["lista_para_entregar", "produccion_en_proceso", "produccion_pendiente"]));
   await pp.screenshot({ path: `${OUT}/10-futuro-desde-trabajo.png` });

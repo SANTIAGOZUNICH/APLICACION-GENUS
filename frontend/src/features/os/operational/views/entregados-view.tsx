@@ -1,7 +1,7 @@
 "use client";
 
 import { describeDeliveryPacking } from "@/lib/remitos/delivery-packing";
-import { expandDeliveryRows, type DeliveryRowEntry, packingBreakdown, deliveryPackingEntries, unitsAndCajasText, type DeliveryLineLike } from "@/lib/remitos/packing-breakdown";
+import { expandDeliveryRows, remitoNumbersText, type DeliveryRowEntry, packingBreakdown, deliveryPackingEntries, unitsAndCajasText, type DeliveryLineLike } from "@/lib/remitos/packing-breakdown";
 import { PackingSummary } from "../components/packing-summary";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -371,6 +371,7 @@ export function EntregadosView() {
             record.client,
             record.lote,
             record.remito,
+            remitoNumbersText(record.id, null, deliveryLines),
             record.receivedBy,
             record.observations,
           ].join(" ").toLowerCase();
@@ -393,7 +394,7 @@ export function EntregadosView() {
     // Ordenar SIEMPRE sobre el array filtrado COMPLETO, antes del slice de
     // paginación de más abajo (pagedDeliveries) — nunca sobre la página visible.
     return applySort(filtered, ENTREGADOS_SORT_OPTIONS, sort);
-  }, [activeDeliveries, client, codigo, fromDate, lote, month, product, search, sector, sort, timeliness, toDate, year]);
+  }, [activeDeliveries, client, codigo, deliveryLines, fromDate, lote, month, product, search, sector, sort, timeliness, toDate, year]);
 
   const pagedDeliveries = filteredDeliveries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const totalPages = Math.max(1, Math.ceil(filteredDeliveries.length / PAGE_SIZE));
@@ -620,10 +621,11 @@ export function EntregadosView() {
   const deliveryColumns: OperationalTableColumn<DeliveryRow>[] = [
     { key: "actual", header: "Entregado", render: (record) => formatDateTime(record.__e.line?.actualDeliveredAt && record.__e.count > 1 ? record.__e.line.actualDeliveredAt : record.actualDeliveredAt) },
     {
-      key: "planned",
-      header: "Plan",
+      key: "remitoNro",
+      header: "Remito Nº",
       hideOnMobile: true,
-      render: (record) => formatDate(record.plannedDeliveryDate),
+      text: (record) => remitoNumbersText(record.id, record.__e.line, deliveryLines),
+      render: (record) => remitoNumbersText(record.id, record.__e.line, deliveryLines),
     },
     {
       key: "product",

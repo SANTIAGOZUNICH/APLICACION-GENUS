@@ -79,6 +79,8 @@ export type ExcelImportPreviewDialogProps = {
   }) => void | Promise<void>;
   onToast?: (message: string, type?: "success" | "info") => void;
   idempotencyPrefix?: string;
+  /** Con miles de filas, la vista previa dibuja solo las primeras N (se importan todas las seleccionadas). */
+  maxPreviewRows?: number;
 };
 
 type UndoSnapshot = {
@@ -108,6 +110,7 @@ export function ExcelImportPreviewDialog({
   onConfirm,
   onToast,
   idempotencyPrefix = "excel-import",
+  maxPreviewRows,
 }: ExcelImportPreviewDialogProps) {
   const [raw, setRaw] = useState("");
   const [customMapping, setCustomMapping] = useState<ColumnMapping>({});
@@ -197,6 +200,7 @@ export function ExcelImportPreviewDialog({
         return { ...row, selected };
       });
   }, [parsed.allRows, excludedSet, selection]);
+  const previewRows = useMemo(() => (maxPreviewRows && rows.length > maxPreviewRows ? rows.slice(0, maxPreviewRows) : rows), [rows, maxPreviewRows]);
 
   // Fresh paste/mapping => new idempotency key; clear row errors.
   useEffect(() => {
@@ -532,6 +536,9 @@ export function ExcelImportPreviewDialog({
             </p>
           ) : (
             <>
+              {maxPreviewRows && rows.length > maxPreviewRows ? (
+                <p className="px-2 pb-1 text-xs text-[var(--os-text-muted)]" data-testid="excel-preview-truncated">Vista previa de las primeras {maxPreviewRows.toLocaleString("es-AR")} de {rows.length.toLocaleString("es-AR")} filas: se importan todas las seleccionadas.</p>
+              ) : null}
               <div className="hidden h-full overflow-auto md:block">
                 <table className="w-full min-w-0 table-fixed border-separate border-spacing-0 text-left text-[13px]">
                   <thead className="sticky top-0 z-10 bg-[var(--os-bg)]">
@@ -556,7 +563,7 @@ export function ExcelImportPreviewDialog({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((row) => {
+                    {previewRows.map((row) => {
                       const status = classifyExcelPreviewIssues(row.issues);
                       return (
                         <tr key={row.id} className="border-t border-[var(--os-border-subtle)] align-top">
@@ -614,7 +621,7 @@ export function ExcelImportPreviewDialog({
                   />
                   Seleccionar todo
                 </label>
-                {rows.map((row) => {
+                {previewRows.map((row) => {
                   const status = classifyExcelPreviewIssues(row.issues);
                   return (
                     <article

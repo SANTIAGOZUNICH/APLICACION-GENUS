@@ -86,7 +86,7 @@ describe("EntregasView — calendario mensual", () => {
     await waitFor(() => expect(label()).toBe(start));
   });
 
-  it("al tocar el cliente abre la tarjeta con TODAS sus entregas del día: productos, cantidades, lote, vencimiento y sector", async () => {
+  it("al tocar el cliente abre la tarjeta con TODAS sus entregas del día: productos, cantidades y sector (sin lote ni vencimiento)", async () => {
     listMock.mockResolvedValue([
       delivery({ id: "a", client: "FIRMEA", responsible: "Ana", notes: "Retira el cliente", items: [item({ id: "i1", product: "CREMA ACLARANTE", quantity: "1.200", lot: "L-77", vto: "03/2028", sector: "ENVASADO_PREMIUM" }), item({ id: "i2", product: "SERUM", quantity: null, lot: null })] }),
       delivery({ id: "b", client: "FIRMEA", items: [item({ id: "i3", product: "GEL" })] }),
@@ -99,8 +99,9 @@ describe("EntregasView — calendario mensual", () => {
     const names = within(dlg).getAllByTestId("entrega-item-name").map((n) => n.textContent);
     expect(names).toEqual(["CREMA ACLARANTE", "SERUM", "GEL"]);
     expect(dlg.textContent).toMatch(/1\.200 un\./);
-    expect(dlg.textContent).toMatch(/L-77/);
-    expect(dlg.textContent).toMatch(/03\/2028/);
+    // Lote y vencimiento ya no se muestran en esta tarjeta (siguen en la base).
+    expect(dlg.textContent).not.toMatch(/L-77/);
+    expect(dlg.textContent).not.toMatch(/03\/2028/);
     expect(dlg.textContent).toMatch(/Envasado Premium/);
     expect(dlg.textContent).toMatch(/Ana/);
     expect(dlg.textContent).toMatch(/Retira el cliente/);
@@ -175,9 +176,11 @@ describe("EntregasView — calendario mensual", () => {
     // Solo lectura: sin editar/reprogramar/cancelar/vincular ni historial; no pide detalle al servidor.
     for (const id of ["entrega-edit", "entrega-reschedule-open", "entrega-cancel-open", "entrega-link-open", "entrega-history-toggle"]) expect(within(dlg).queryByTestId(id)).toBeNull();
     expect(detailMock).not.toHaveBeenCalled();
-    expect(within(dlg).getAllByTestId("entrega-work-open").length).toBe(3); // enlace al trabajo original
+    // Detalle compacto: sin trabajos vinculados ni campos de producción/lote/vencimiento.
+    expect(within(dlg).queryAllByTestId("entrega-work-open").length).toBe(0);
     expect(dlg.textContent).toMatch(/Lista para entregar/);
-    expect(dlg.textContent).toMatch(/Fecha de producción/);
+    for (const gone of ["Producida", "Entregada", "Lote", "Vencimiento", "Fecha de producción", "Fecha real de entrega", "Trabajos vinculados", "Vincular trabajo existente"]) expect(dlg.textContent).not.toContain(gone);
+    for (const kept of ["Cantidad planificada", "Fecha de entrega programada", "Sector", "Responsable"]) expect(dlg.textContent).toContain(kept);
     expect(dlg.textContent).toMatch(/Pendiente de entregar/);
     cleanup();
 
@@ -186,8 +189,8 @@ describe("EntregasView — calendario mensual", () => {
     fireEvent.click((await screen.findAllByTestId("entregas-client"))[0]!);
     const dlg2 = await screen.findByTestId("entrega-detail");
     expect(within(dlg2).getByTestId("entrega-origin").textContent).toBe("Entrega registrada");
-    expect(within(dlg2).getByTestId("entrega-fecha-real").textContent).toMatch(/\d{2}\/\d{2}\/\d{4}/);
-    expect(within(dlg2).getByTestId("entrega-work-completed").textContent).toMatch(/01\/09\/2026/); // fin de producción, distinta de la entrega
+    expect(within(dlg2).queryByTestId("entrega-fecha-real")).toBeNull();
+    expect(within(dlg2).queryByTestId("entrega-work-completed")).toBeNull();
     expect(within(dlg2).getAllByTestId("entrega-status").every((e) => e.getAttribute("data-status") === "entregada")).toBe(true);
     cleanup();
 

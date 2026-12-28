@@ -46,7 +46,20 @@ export type DeliveryLineLike = {
   actualDeliveredAt?: string | null;
   observations?: string | null;
   deliveredBy?: string | null;
+  /** Números de los remitos vigentes (no anulados, ya numerados) en los que figura esta entrega; los calcula el servidor al listar. */
+  remitoNumbers?: string[];
 };
+
+/**
+ * «Remito Nº» de Entregados: los números reales de los remitos vinculados a la entrega (o a todas las vigentes del trabajo), separados por coma.
+ * Vacío si todavía no tiene remito numerado. Nunca muestra identificadores internos.
+ */
+export function remitoNumbersText(recordId: string, line: DeliveryLineLike | null, lines: DeliveryLineLike[]): string {
+  const src = line ? [line] : lines.filter((l) => l.deliveryId === recordId && l.status !== "ANULADA");
+  const seen = new Set<string>();
+  for (const l of src) for (const n of l.remitoNumbers ?? []) if (n?.trim()) seen.add(n.trim());
+  return [...seen].join(", ");
+}
 
 export type DeliveryPackingEntry = { key: string; label: string | null; breakdown: PackingBreakdown | null };
 
