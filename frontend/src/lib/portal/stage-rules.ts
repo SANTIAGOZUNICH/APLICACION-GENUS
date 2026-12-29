@@ -366,7 +366,9 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   // ENTREGADO derivado: el cliente retiró todo lo producido y no hay fabricación pendiente (sin cierre manual de Producción).
   const manufacturingPending = !ctx.closedShort && ctx.pedidoQ != null && ctx.pedidoQ - produced > EPS;
   const allTaken = clientQty > EPS && availableQty <= EPS && !manufacturingPending;
-  if (allFinalDelivered && !reworkDown && (ctx.clientDelivered || allTaken || availableQty > EPS || clientQty <= EPS)) {
+  // Lo PEDIDO ya salió del último sector: está listo aunque nadie haya pulsado «Finalizar» (un parcial nunca cierra el trabajo).
+  const requestedCovered = ctx.pedidoQ != null && ctx.pedidoQ > EPS && ctx.pedidoQ - produced <= EPS;
+  if ((allFinalDelivered || requestedCovered) && !reworkDown && (ctx.clientDelivered || allTaken || availableQty > EPS || clientQty <= EPS)) {
     const listoAt = lastDeliveryAt;
     if (ctx.clientDelivered || allTaken) {
       return {

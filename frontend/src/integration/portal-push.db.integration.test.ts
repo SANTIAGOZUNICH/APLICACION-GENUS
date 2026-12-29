@@ -263,7 +263,9 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: notificaciones push en Postgres real$
     const send = sender();
     const deps = { sender: send, vapid: { publicKey: "k", privateKey: "k", subject: "mailto:x@y.z" } };
     await s.runPushWorker(deps); // detecta el pedido nuevo (ya en envasado)
-    const types = async () => (await outboxOf(A.id, `OP-A4-${RUN}`)).map((r) => r.event_type);
+    // «LISTO_PARCIAL» (lo que ya se puede retirar) es un aviso aparte: acá se verifica que el «Listo» del PEDIDO no se adelante.
+    const all = async () => (await outboxOf(A.id, `OP-A4-${RUN}`)).map((r) => r.event_type);
+    const types = async () => (await all()).filter((t) => t !== "LISTO_PARCIAL");
     expect(await types()).toEqual(["ENVASADO"]);
     // Primer producto listo, segundo pendiente.
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [w1]);
@@ -273,6 +275,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: notificaciones push en Postgres real$
     await deliver(w1, 5000); // entrega final del primer producto; el segundo sigue pendiente
     await s.runPushWorker(deps);
     expect(await types()).toEqual(["ENVASADO"]); // sin «Listo» prematuro
+    expect((await all()).filter((t) => t === "LISTO_PARCIAL")).toHaveLength(1); // pero sí avisa lo que ya se puede retirar
     await q("update work_items set operational_status = 'revision', completed_at = now() where id = $1", [w2]);
     await markReadyForDelivery(envasado as never, { workItemId: w2, idempotencyKey: `it-pp-${RUN}-w2` });
     await deliver(w2, 5000);

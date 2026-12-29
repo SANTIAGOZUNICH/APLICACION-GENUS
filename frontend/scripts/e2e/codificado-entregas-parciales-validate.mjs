@@ -96,7 +96,7 @@ try {
   const cod = await login(E2E_USERS.codificado);
   const c = cod.page;
   await c.getByRole("button", { name: /Ver como lista/ }).click({ timeout: 60_000 }).catch(() => undefined);
-  await c.getByText(/Recibidas 2050 de/).first().waitFor({ timeout: 120_000 }).catch(async (e) => { await c.screenshot({ path: `${OUT}/debug-codificado.png` }); console.log("DEBUG:", (await c.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 700)); throw e; });
+  await c.getByText(/Recibidas 2050/).first().waitFor({ timeout: 120_000 }).catch(async (e) => { await c.screenshot({ path: `${OUT}/debug-codificado.png` }); console.log("DEBUG:", (await c.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 700)); throw e; });
   await c.getByRole("button", { name: /^Abrir/ }).first().click();
   await c.locator("[data-testid=codificado-deliver-partial]").waitFor({ timeout: 30_000 });
   check("0) el trabajo de Codificado ofrece «Entregar parcial» además de «Entregar» (igual que Envasado)", (await c.locator("[data-testid=codificado-deliver]").count()) === 1);
