@@ -1082,10 +1082,11 @@ export function RemitosView({ initialRemitoId }: { initialRemitoId?: string } = 
                             className="flex flex-wrap items-center gap-2 rounded border border-dashed border-[var(--os-border)] bg-[var(--os-bg)] px-2 py-1"
                             data-testid={`remito-line-extra-${idx}-${ei}`}
                           >
-                            <span className="w-16 shrink-0 font-medium">Extra {ei + 1}:</span>
+                            <span className="w-16 shrink-0 font-medium">{extra.sueltas ? "Sueltas:" : `Extra ${ei + 1}:`}</span>
                             <input
                               type="number"
                               min={0}
+                              disabled={extra.sueltas}
                               className="w-20 rounded border border-[var(--os-border)] px-2 py-1"
                               value={extra.cajas}
                               onChange={(e) => {

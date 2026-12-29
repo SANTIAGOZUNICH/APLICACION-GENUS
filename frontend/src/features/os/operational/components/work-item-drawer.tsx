@@ -1,5 +1,7 @@
 "use client";
 
+import { PartialDeliveriesSection } from "./partial-deliveries-section";
+
 import { MeBadge } from "./me-badge";
 import { WorkItemPriorityBadge } from "./work-item-priority-badge";
 import { useEffect, useRef, useState } from "react";
@@ -33,7 +35,6 @@ import { WorkItemPlanEditor } from "./work-item-plan-editor";
 import { WorkFormulaPanel } from "./work-formula-panel";
 import { isNativeWorkItemId } from "@/lib/planning/work-item-cell-edit";
 import { SendToCodificadoDialog } from "./send-to-codificado-dialog";
-import { DeliverToCodificadoDialog } from "./deliver-to-codificado-dialog";
 import { EnvasadoCodificadoSummary } from "@/features/os/codificado-transfer/codificado-transfer-panel";
 import { useTransferView } from "@/features/os/codificado-transfer/use-transfer-view";
 import { SendToEnvasadoDialog, type SendToEnvasadoPayload } from "./send-to-envasado-dialog";
@@ -126,7 +127,6 @@ export function WorkItemDrawer({
   const [deliverMode, setDeliverMode] = useState<"final" | "partial">("final");
   const [packagingDraft, setPackagingDraft] = useState<PackagingDraft | null>(null);
   const [confirmCodificado, setConfirmCodificado] = useState(false);
-  const [confirmTransfer, setConfirmTransfer] = useState(false);
   const [confirmCancelCodificado, setConfirmCancelCodificado] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -399,6 +399,9 @@ export function WorkItemDrawer({
             ) : null}
           </div>
           {transferView && !isElaboracion && !inCodificado && (transferView.transfers.length > 0 || String(sectorId).toUpperCase().startsWith("ENVASADO")) ? <EnvasadoCodificadoSummary view={transferView} /> : null}
+          {!isElaboracion && isNativeWorkItemId(item.id) ? (
+            <div className="rounded-xl bg-[#10304a]"><PartialDeliveriesSection workItemId={item.id} /></div>
+          ) : null}
           {/* Último sector del recorrido: confirmación explícita de disponibilidad (Envasado sin Codificado). */}
           {!isElaboracion && !inCodificado ? <MarkReadyPanel workItemId={item.id} orderFallback={item.oaRef ?? null} /> : null}
         </DrawerBody>
@@ -407,16 +410,6 @@ export function WorkItemDrawer({
           <Button variant="secondary" disabled={transferred} onClick={() => onSaveProgress(item.id, { finishedQty, observation })}>
             Guardar avance
           </Button>
-          {showCodificado && !inCodificado && !item.viaCodificado && !item.codificadoCancelledAt && String(sectorId).toUpperCase().startsWith("ENVASADO") ? (
-            <Button
-              variant="primary"
-              disabled={transferred}
-              onClick={() => setConfirmTransfer(true)}
-              data-testid="deliver-to-codificado-btn"
-            >
-              Entregar a Codificado
-            </Button>
-          ) : null}
           {showCodificado && !inCodificado && (item.viaCodificado || item.codificadoCancelledAt || (transferView?.transfers.length ?? 0) === 0) ? (
             <Button
               variant="secondary"
@@ -448,16 +441,6 @@ export function WorkItemDrawer({
               data-testid="send-to-envasado-btn"
             >
               {WORK_TRANSFER.sendToEnvasadoAction}
-            </Button>
-          ) : null}
-          {showDeliver ? (
-            <Button
-              variant="secondary"
-              disabled={transferred}
-              onClick={() => openDeliver("partial")}
-              data-testid="deliver-partial-btn"
-            >
-              {WORK_TRANSFER.deliverPartialAction}
             </Button>
           ) : null}
           {showDeliver ? (
@@ -536,18 +519,6 @@ export function WorkItemDrawer({
         />
       ) : null}
 
-      {showCodificado ? (
-        <DeliverToCodificadoDialog
-          open={confirmTransfer}
-          onOpenChange={setConfirmTransfer}
-          item={item}
-          finishedDraft={finishedQty}
-          onDone={() => {
-            refreshTransfer();
-            onPlanningChanged?.();
-          }}
-        />
-      ) : null}
 
       {showCodificado && onSendToCodificado ? (
         <SendToCodificadoDialog

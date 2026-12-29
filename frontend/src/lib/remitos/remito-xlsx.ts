@@ -147,7 +147,10 @@ function writeX(sheet: ExcelJS.Worksheet, addr: string, hasPair: boolean) {
  * estilo. La fila de lote/vencimiento lleva solo esos datos. Devuelve las filas que usan cajas (para fórmulas y totales).
  */
 function writeProductBlock(sheet: ExcelJS.Worksheet, dataRow: number, line: FillLine): { rows: number[]; overflow: RemitoCajaCombo[] } {
-  const combos = lineCajaCombos(line).filter((c) => (c.cajas || 0) > 0 || (c.unidades || 0) > 0);
+  const all = lineCajaCombos(line);
+  // Sueltas: no van en una columna de cajas; se suman a la fórmula y se anotan como texto.
+  const loose = all.filter((c) => c.sueltas).reduce((a, c) => a + (c.unidades || 0), 0);
+  const combos = all.filter((c) => !c.sueltas && ((c.cajas || 0) > 0 || (c.unidades || 0) > 0));
   const slots = comboRowsOf(dataRow).length * 3;
   const placed = combos.slice(0, slots);
   // Más de 9 configuraciones (no entran en el bloque): se anotan como texto en la última fila libre, nunca se pierden.
@@ -172,11 +175,12 @@ function writeProductBlock(sheet: ExcelJS.Worksheet, dataRow: number, line: Fill
   // Fórmula auditable + result cacheado (Excel/LibreOffice muestran valor sin recalcular).
   const extraU = extrasUnits(overflow);
   sheet.getCell(`A${dataRow}`).value = {
-    formula: rows.map(rowFormula).join("+") + (extraU > 0 ? `+${extraU}` : ""),
+    formula: rows.map(rowFormula).join("+") + (extraU > 0 ? `+${extraU}` : "") + (loose > 0 ? `+${loose}` : ""),
     result: total,
   };
   sheet.getCell(`C${dataRow + 1}`).value = formatLoteVtoCell(line.lote, line.vto);
-  if (overflow.length > 0) sheet.getCell(`C${dataRow + 3}`).value = `+ ${overflow.map((e) => `${e.cajas}×${e.unidades}`).join(" + ")}`;
+  const extraText = [...overflow.map((e) => `${e.cajas}×${e.unidades}`), ...(loose > 0 ? [`${loose} u. sueltas`] : [])];
+  if (extraText.length > 0) sheet.getCell(`C${dataRow + 3}`).value = `+ ${extraText.join(" + ")}`;
   return { rows, overflow };
 }
 

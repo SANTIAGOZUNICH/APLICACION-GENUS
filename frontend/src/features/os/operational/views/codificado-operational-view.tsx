@@ -629,13 +629,6 @@ export function CodificadoOperationalView() {
                     Guardar avance
                   </Button>
                   <Button
-                    variant="secondary"
-                    onClick={() => tryDeliver("partial")}
-                    data-testid="codificado-deliver-partial"
-                  >
-                    {WORK_TRANSFER.deliverPartialAction}
-                  </Button>
-                  <Button
                     variant="primary"
                     onClick={() => tryDeliver("final")}
                     data-testid="codificado-deliver"

@@ -17,6 +17,15 @@ const todayIso = () => new Date().toLocaleDateString("en-CA", { timeZone: "Ameri
  * lo disponible en los últimos 25 días. Se tildan productos, se editan cantidades (entrega parcial) y se genera UN solo remito en borrador.
  * El borrador no registra entregas ni mueve stock. Mismo panel para Producción y Depósito General.
  */
+const REFRESH_MS = 10_000;
+const SECTOR_NAME: Record<string, string> = { ENVASADO_MASIVO: "Envasado Masivo", ENVASADO_PREMIUM: "Envasado Premium", CODIFICADO: "Codificado" };
+const boxesOf = (d: EligibleDelivery) => {
+  if (!d.packingGroups.length) return "Sin detalle";
+  const cajas = d.packingGroups.reduce((a, g) => a + g.cajas, 0);
+  const loose = d.quantity - d.packingGroups.reduce((a, g) => a + g.cajas * g.unidadesPorCaja, 0);
+  return `${d.packingGroups.map((g) => `${g.cajas} × ${g.unidadesPorCaja}`).join(" + ")} (${cajas} ${cajas === 1 ? "caja" : "cajas"}${loose > 0 ? ` + ${loose} sueltas` : ""})`;
+};
+
 export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { session: Session; canManage: boolean; onCreated: (remitoId?: string) => void }) {
   const [items, setItems] = useState<EligibleDelivery[]>([]);
   const [loading, setLoading] = useState(true);
@@ -34,8 +43,8 @@ export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { ses
   const requestId = useRef<string>(crypto.randomUUID().replace(/-/g, ""));
   const today = todayIso();
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const r = await fetchEligibleDeliveriesApi(session);
       setItems(r.deliveries);
@@ -49,6 +58,13 @@ export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { ses
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
+  }, [load]);
+  // Los parciales que el laboratorio termina aparecen solos (sin recargar); la selección y las cantidades escritas se conservan.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") void load(true);
+    }, REFRESH_MS);
+    return () => clearInterval(t);
   }, [load]);
 
   const clients = useMemo(() => summarizeClients(items), [items]);
@@ -145,11 +161,11 @@ export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { ses
             {canManage ? <label className="flex items-center gap-2"><input type="checkbox" className="size-5" checked={allSelected} onChange={toggleAll} data-testid="remito-cons-all" /> Seleccionar todo</label> : null}
           </div>
           <div className="overflow-x-auto rounded border border-[var(--os-border)] bg-[var(--os-surface)]">
-            <table className="w-full min-w-[56rem] text-left text-xs" data-testid="remito-cons-table">
+            <table className="w-full min-w-[70rem] text-left text-xs" data-testid="remito-cons-table">
               <thead className="text-[var(--os-text-muted)]">
                 <tr>
                   {canManage ? <th className="w-10 px-2 py-2" /> : null}
-                  <th className="px-2 py-2">Producto</th><th className="px-2 py-2">OP / Pedido</th><th className="px-2 py-2">OC</th><th className="px-2 py-2">Lote</th>
+                  <th className="px-2 py-2">Producto</th><th className="px-2 py-2">Parcial</th><th className="px-2 py-2">Cajas</th><th className="px-2 py-2">OP / Pedido</th><th className="px-2 py-2">OC</th><th className="px-2 py-2">Lote</th>
                   <th className="px-2 py-2">Entregada</th><th className="px-2 py-2">Disponible</th><th className="px-2 py-2">A incluir</th><th className="px-2 py-2">Disponible desde</th>
                 </tr>
               </thead>
@@ -160,6 +176,8 @@ export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { ses
                     <tr key={d.deliveryLineId} className={`border-t border-[var(--os-border)] ${on ? "bg-[var(--os-teal)]/15" : ""}`} data-testid="remito-cons-row">
                       {canManage ? <td className="px-2 py-1.5"><input type="checkbox" className="size-5" checked={on} onChange={() => toggle(d.deliveryLineId)} aria-label={`Elegir ${d.product}`} data-testid="remito-cons-check" /></td> : null}
                       <td className="px-2 py-1.5 font-medium">{d.product}</td>
+                      <td className="px-2 py-1.5" data-testid="remito-cons-partial">{d.sequence ? `Parcial ${d.sequence}` : "—"}{d.sourceSector ? <span className="block text-[var(--os-text-muted)]">{SECTOR_NAME[d.sourceSector] ?? d.sourceSector}</span> : null}</td>
+                      <td className="px-2 py-1.5" data-testid="remito-cons-boxes">{boxesOf(d)}</td>
                       <td className="px-2 py-1.5">{d.pedido ?? "—"}</td>
                       <td className="px-2 py-1.5">{d.orderRef ?? "—"}</td>
                       <td className="px-2 py-1.5 font-mono">{d.lote || "—"}</td>
@@ -174,7 +192,7 @@ export function RemitosConsolidadoPanel({ session, canManage, onCreated }: { ses
                     </tr>
                   );
                 })}
-                {visible.length === 0 && !loading ? <tr><td colSpan={9} className="px-3 py-3 text-[var(--os-text-muted)]">No hay entregas de este cliente en el período elegido.</td></tr> : null}
+                {visible.length === 0 && !loading ? <tr><td colSpan={11} className="px-3 py-3 text-[var(--os-text-muted)]">No hay entregas de este cliente en el período elegido.</td></tr> : null}
               </tbody>
             </table>
           </div>

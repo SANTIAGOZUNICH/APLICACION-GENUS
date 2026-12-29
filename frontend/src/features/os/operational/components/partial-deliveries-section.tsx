@@ -5,6 +5,9 @@
  * alta sin cambiar de pantalla, corrección/anulación y finalización explícita. El servidor valida todo.
  */
 import { useEffect, useRef, useState } from "react";
+import { PackingGroupsEditor } from "./packing-groups-editor";
+import { validateDeliveryPacking } from "@/lib/remitos/delivery-packing";
+import type { PackingGroup } from "@/lib/remitos/packing-math";
 import { useOptionalPreviewSession } from "@/features/os/session/preview-context";
 import { correctPartial, partialsAction, subscribePartials, type PartialDestination, type WorkPartialsView } from "../adapters/work-partials-client";
 
@@ -13,6 +16,13 @@ const when = (iso: string) => new Date(iso).toLocaleString("es-AR", { day: "2-di
 const DEST: Record<PartialDestination, string> = { CODIFICADO: "Codificado", PRODUCCION: "Producción" };
 const btn = "min-h-10 rounded-md border border-white/20 px-3 text-[13px] font-semibold text-[#e6f0f6] disabled:opacity-50";
 const input = "min-h-10 rounded-md border border-white/20 bg-[#0b2233] px-2 text-[15px] text-white";
+/** «10 × 48 + 1 × 20 · 11 cajas · 3 sueltas»; vacío si no se informaron cajas. */
+export function boxesSummary(groups: PackingGroup[], quantity: number): string {
+  if (!groups.length) return "";
+  const cajas = groups.reduce((a, g) => a + g.cajas, 0);
+  const loose = quantity - groups.reduce((a, g) => a + g.cajas * g.unidadesPorCaja, 0);
+  return `${groups.map((g) => `${g.cajas} × ${fmt(g.unidadesPorCaja)}`).join(" + ")} · ${cajas} ${cajas === 1 ? "caja" : "cajas"}${loose > 0 ? ` · ${fmt(loose)} sueltas` : ""}`;
+}
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `p-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 export function PartialDeliveriesSection({ workItemId }: { workItemId: string }) {
@@ -23,7 +33,10 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
   const signedIn = session != null;
   const [view, setView] = useState<WorkPartialsView | null>(null);
   const [adding, setAdding] = useState(false);
-  const [quantity, setQuantity] = useState("");
+  const [typed, setTyped] = useState("");
+  const [showBoxes, setShowBoxes] = useState(false);
+  const [boxes, setBoxes] = useState<PackingGroup[]>([]);
+  const [loose, setLoose] = useState("");
   const [destination, setDestination] = useState<PartialDestination | null>(null);
   const [confirmMore, setConfirmMore] = useState(false);
   const [editing, setEditing] = useState<{ id: string; mode: "edit" | "cancel"; value: string } | null>(null);
@@ -39,6 +52,13 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
   const who = { email, sector: sectorId };
   const dest = destination ?? view.destinations[0]!;
   const canCorrect = view.canRegister;
+  // Con cajas o sueltas, la cantidad se CALCULA; sin ellas, se escribe.
+  const checked = validateDeliveryPacking(boxes, null);
+  const groups = showBoxes && checked.ok ? checked.groups : [];
+  const looseUnits = showBoxes ? Number(loose.replace(",", ".")) || 0 : 0;
+  const computed = (groups.length ? groups.reduce((a, g) => a + g.cajas * g.unidadesPorCaja, 0) : 0) + looseUnits;
+  const quantity = computed > 0 ? String(computed) : typed;
+  const boxesProblem = showBoxes && !checked.ok ? checked.error : null;
 
   async function run(action: () => Promise<void>, done: () => void) {
     if (busy) return;
@@ -56,10 +76,13 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
 
   const register = () =>
     run(
-      () => partialsAction(who, id, { action: "register", quantity, destination: dest, confirmProduced: confirmMore, idempotencyKey: key.current }),
+      () => partialsAction(who, id, { action: "register", quantity, destination: dest, packingGroups: groups.length ? groups : null, confirmProduced: confirmMore, idempotencyKey: key.current }),
       () => {
         key.current = newKey();
-        setQuantity("");
+        setTyped("");
+        setBoxes([]);
+        setLoose("");
+        setShowBoxes(false);
         setConfirmMore(false);
         setAdding(false);
       }
@@ -99,7 +122,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
 
       {adding && view.canRegister && (
         <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="partials-form">
-          <input className={`${input} w-28`} inputMode="decimal" placeholder="Cantidad" aria-label="Cantidad a entregar" data-testid="partials-quantity" value={quantity} onChange={(e) => { setQuantity(e.target.value); key.current = newKey(); }} />
+          <input className={`${input} w-28`} inputMode="decimal" placeholder="Cantidad" aria-label="Cantidad a entregar" data-testid="partials-quantity" value={quantity} readOnly={computed > 0} onChange={(e) => { setTyped(e.target.value); key.current = newKey(); }} />
           {view.destinations.length > 1 ? (
             <select className={input} aria-label="Destino" data-testid="partials-destination" value={dest} onChange={(e) => { setDestination(e.target.value as PartialDestination); key.current = newKey(); }}>
               {view.destinations.map((d) => <option key={d} value={d}>{DEST[d]}</option>)}
@@ -107,9 +130,25 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
           ) : (
             <span className="text-[13px]">a {DEST[dest]}</span>
           )}
-          <button type="button" className={`${btn} bg-emerald-700/60`} disabled={busy || !quantity.trim()} data-testid="partials-confirm" onClick={register}>
+          <button type="button" className={`${btn} bg-emerald-700/60`} disabled={busy || !quantity.trim() || boxesProblem != null} data-testid="partials-confirm" onClick={register}>
             {busy ? "Guardando…" : "Confirmar entrega"}
           </button>
+          <button type="button" className={btn} aria-expanded={showBoxes} data-testid="partials-boxes-toggle" onClick={() => { setShowBoxes((v) => !v); key.current = newKey(); }}>
+            {showBoxes ? "Sin cajas" : "Cargar cajas"}
+          </button>
+          {showBoxes && (
+            <div className="basis-full space-y-2 rounded-md border border-white/15 p-2" data-testid="partials-boxes">
+              <PackingGroupsEditor groups={boxes} onChange={(g) => { setBoxes(g); key.current = newKey(); }} testIdPrefix="partials-box" />
+              <label className="flex items-center gap-2 text-[13px]">
+                Unidades sueltas
+                <input className={`${input} w-24`} inputMode="numeric" data-testid="partials-loose" value={loose} onChange={(e) => { setLoose(e.target.value); key.current = newKey(); }} />
+              </label>
+              <p className="text-[13px] font-semibold" data-testid="partials-boxes-total">
+                Total: {fmt(computed)} {view.unit}{groups.length ? ` · ${boxesSummary(groups, computed)}` : ""}
+              </p>
+              {boxesProblem && <p className="text-[12px] text-amber-200">{boxesProblem}</p>}
+            </div>
+          )}
           {view.received == null && (/realiz/i.test(error ?? "") || confirmMore) && (
             <label className="flex basis-full items-center gap-2 text-[13px]">
               <input type="checkbox" className="size-5" checked={confirmMore} data-testid="partials-confirm-produced" onChange={(e) => setConfirmMore(e.target.checked)} />
@@ -121,6 +160,14 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
 
       {error && <p role="alert" className="mt-1 text-[12px] font-semibold text-amber-200" data-testid="partials-error">{error}</p>}
 
+      {view.incoming?.length > 0 && (
+        <ul className="mt-1 text-[12px] text-[#9fb8c8]" data-testid="partials-incoming">
+          {view.incoming.map((r, i) => (
+            <li key={`${r.at}-${i}`}>Recibido {fmt(r.quantity)} {view.unit} · {when(r.at)}{r.packingGroups.length ? ` · ${boxesSummary(r.packingGroups, r.quantity)}` : ""}</li>
+          ))}
+        </ul>
+      )}
+
       {view.entries.length > 0 && (
         <ul className="mt-1 divide-y divide-white/10 text-[13px]" data-testid="partials-history">
           {view.entries.map((e) => (
@@ -130,6 +177,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
               <span className="tabular-nums text-[#9fb8c8]">{when(e.at)}</span>
               <span>→ {DEST[e.to]}</span>
               <span className="text-[11px] text-[#9fb8c8]">{e.by}</span>
+              {e.packingGroups?.length > 0 && <span className="basis-full text-[12px] text-[#9fb8c8]" data-testid="partials-entry-boxes">{boxesSummary(e.packingGroups, e.quantity)}</span>}
               {canCorrect && !e.cancelled && (
                 <span className="ml-auto flex gap-1">
                   <button type="button" className={btn} data-testid="partials-edit" onClick={() => setEditing({ id: e.id, mode: "edit", value: String(e.quantity) })}>Corregir</button>

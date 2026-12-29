@@ -19,10 +19,10 @@ import { getDb, isDatabaseConfigured, remitoLineLockKey, withAdvisoryLocks } fro
 import { OrdersValidationError } from "@/lib/orders/types";
 import { isIntegerUnit } from "@/lib/utils/ar-number-parsing";
 import { describeDeliveryPacking, validateDeliveryPacking, type DeliveryPackingGroup } from "./delivery-packing";
-import { mergePackingGroups, packingTotals } from "./delivery-boxes-input";
+import { mergePackingGroups, packingTotals, remainingPacking } from "./delivery-boxes-input";
 import { marksTableReady } from "./delivery-marks";
 import { loadResolvedPackingByLine } from "./delivery-packing-resolve";
-import { packingGroupsToRemitoSlots } from "./packing-math";
+import { remitoSlotsWithLoose } from "./packing-math";
 import { getRemitoService, type RemitoActor } from "./remito-service";
 import type { RemitoApprovalInput, RemitoRecord } from "./types";
 
@@ -36,7 +36,15 @@ const fmt = (n: number) => new Intl.NumberFormat("es-AR", { maximumFractionDigit
 /** Clave de vínculo remito ↔ entrega. La primera/única remitada por completo conserva la clave histórica `dl:<id>`. */
 export const deliveryKey = (lineId: string, token?: string | null) => (token ? `dl:${lineId}:${token}` : `dl:${lineId}`);
 
-export type RemitoRef = { id: string; number: string | null; status: string; units: number; key: string };
+export type RemitoRef = {
+  /** Cajas que se llevó ese renglón. */
+  groups?: DeliveryPackingGroup[];
+  id: string;
+  number: string | null;
+  status: string;
+  units: number;
+  key: string;
+};
 export type LineRemittance = {
   /** Unidades de la entrega que ya figuran en remitos vigentes (no anulados). */
   remitted: number;
@@ -44,6 +52,14 @@ export type LineRemittance = {
   /** Marca manual: EXCLUIDA (quitada de pendientes) o REMITO_EXTERNO (ya remitada fuera de GENUS OS): no se ofrece a remitir. */
   mark: "EXCLUIDA" | "REMITO_EXTERNO" | null;
 };
+
+/** Cajas que un renglón de remito se llevó. */
+function remitoLineGroups(r: Row): DeliveryPackingGroup[] {
+  const p = (r.payload ?? {}) as { cajas3?: number; unidades3?: number; extraCajas?: Array<{ cajas: number; unidades: number }> };
+  return [[r.cajas1, r.unidades1], [r.cajas2, r.unidades2], [p.cajas3, p.unidades3], ...(p.extraCajas ?? []).map((e) => [e.cajas, e.unidades])]
+    .map(([cajas, upc]) => ({ cajas: Number(cajas) || 0, unidadesPorCaja: Number(upc) || 0 }))
+    .filter((g) => g.cajas > 0 && g.unidadesPorCaja > 0);
+}
 
 /** Remitos vigentes (y marcas) de las entregas indicadas. Una sola consulta por tipo; sin remitos → mapa con ceros. */
 export async function loadRemittanceByLine(lineIds: string[], exec: Exec = getDb()): Promise<Map<string, LineRemittance>> {
@@ -54,7 +70,7 @@ export async function loadRemittanceByLine(lineIds: string[], exec: Exec = getDb
   try {
     const res = await exec.execute(sql`
       select substring(rl.work_item_id from 4 for 36) as line_id, rl.work_item_id as key, rl.total_units::float8 as units,
-             r.id::text as remito_id, r.remito_number, r.status
+             rl.cajas1, rl.unidades1, rl.cajas2, rl.unidades2, rl.payload, r.id::text as remito_id, r.remito_number, r.status
         from remito_lines rl join remitos r on r.id = rl.remito_id
        where rl.work_item_id like 'dl:%' and r.status <> 'ANULADO' and substring(rl.work_item_id from 4 for 36) in (${list})`);
     for (const r of res.rows as Row[]) {
@@ -62,7 +78,7 @@ export async function loadRemittanceByLine(lineIds: string[], exec: Exec = getDb
       if (!cur) continue;
       const units = Number(r.units) || 0;
       cur.remitted += units;
-      cur.remitos.push({ id: String(r.remito_id), number: r.remito_number == null ? null : String(r.remito_number), status: String(r.status), units, key: String(r.key) });
+      cur.remitos.push({ id: String(r.remito_id), number: r.remito_number == null ? null : String(r.remito_number), status: String(r.status), units, key: String(r.key), groups: remitoLineGroups(r) });
     }
   } catch {
     // remitos aún no migrados: nada está remitido
@@ -155,6 +171,8 @@ export type ReceivedDelivery = {
   packingSource: "ENTREGA" | "TRABAJO" | "SNAPSHOT" | "NINGUNA";
   packingWarning: string | null;
   packingSuggested: DeliveryPackingGroup[];
+  /** Cajas todavía sin remitir (las de la entrega menos las ya remitidas; [] si no se puede saber). */
+  availableGroups: DeliveryPackingGroup[];
   boxesText: string | null;
   cajas: number;
 };
@@ -202,6 +220,7 @@ async function hydrate(rows: Row[]): Promise<ReceivedDelivery[]> {
       mark: re.mark,
       observations: r.observations == null ? null : String(r.observations),
       packingGroups: groups,
+      availableGroups: re.remitted > EPS ? remainingPacking(delivered, groups, re.remitos.map((x) => ({ units: x.units, groups: x.groups ?? [] }))) : groups,
       packingSource: rp?.source ?? (groups.length > 0 ? "ENTREGA" : "NINGUNA"),
       packingWarning: rp?.warning ?? null,
       packingSuggested: rp?.suggested ?? [],
@@ -285,17 +304,20 @@ export async function prepareRemitoFromDelivery(actor: RemitoActor, input: Prepa
     // informar para que Producción las complete — nunca se dividen cajas ni se inventa un embalaje.
     let groups: DeliveryPackingGroup[];
     if (input.packingGroups !== undefined) {
-      const chk = validateDeliveryPacking(input.packingGroups ?? [], quantity);
+      // Las cajas pueden sumar menos que lo remitido (unidades sueltas), nunca más.
+      const chk = validateDeliveryPacking(input.packingGroups ?? [], quantity, { lenient: true });
       if (!chk.ok) throw new OrdersValidationError(chk.error);
+      if (chk.unidades > quantity + EPS) throw new OrdersValidationError(`Las cajas suman ${fmt(chk.unidades)} u. y se remiten ${fmt(quantity)} u.`);
       groups = chk.groups;
-    } else if (Math.abs(quantity - d.delivered) <= EPS && d.remitted <= EPS) {
+    } else if (Math.abs(quantity - d.available) <= EPS) {
       // Si las cajas de la entrega no suman lo entregado (diferencia por conciliar), el borrador lleva las unidades reales y las cajas quedan
       // para completar antes de emitir: el remito no toma unidades «inventadas» de un desglose que no cierra.
-      groups = Math.abs(packingTotals(d.packingGroups).unidades - quantity) <= EPS || d.packingGroups.length === 0 ? d.packingGroups : [];
+      // Se remite todo lo que queda: van las cajas que quedan (la diferencia son unidades sueltas).
+      groups = packingTotals(d.availableGroups).unidades <= quantity + EPS ? d.availableGroups : [];
     } else {
       groups = [];
     }
-    const slots = packingGroupsToRemitoSlots(groups);
+    const slots = remitoSlotsWithLoose(groups, quantity);
     const whole = Math.abs(quantity - d.delivered) <= EPS && d.remitted <= EPS;
     const approval: RemitoApprovalInput = {
       workItemId: whole ? deliveryKey(lineId) : deliveryKey(lineId, token),

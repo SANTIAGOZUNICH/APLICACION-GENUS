@@ -41,6 +41,8 @@ export type RemitoLineTrace = {
 export type RemitoCajaCombo = {
   cajas: number;
   unidades: number;
+  /** Unidades SUELTAS (sin caja): `cajas` = 0 y `unidades` = cuántas. Suman al total y no cuentan como caja. */
+  sueltas?: boolean;
 };
 
 export type RemitoLine = {

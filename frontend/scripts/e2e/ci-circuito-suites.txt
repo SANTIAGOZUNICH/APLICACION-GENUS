@@ -36,3 +36,4 @@ me-oa-consumo
 remito-consolidado
 parciales-circuito
 remito-entrega-cliente
+parciales-cajas-remitos

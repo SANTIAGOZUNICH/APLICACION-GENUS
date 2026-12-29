@@ -36,8 +36,8 @@ export function RemitosGenerarPanel({ session, canManage, onCreated }: { session
   const [prep, setPrep] = useState<PrepareRemitoTarget | null>(null);
   const SRC: Record<string, string> = { ENVASADO_MASIVO: "Envasado Masivo", ENVASADO_PREMIUM: "Envasado Premium", CODIFICADO: "Codificado" };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       const r = await fetchEligibleDeliveriesApi(session);
       setItems(r.deliveries);
@@ -53,6 +53,13 @@ export function RemitosGenerarPanel({ session, canManage, onCreated }: { session
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
+  }, [load]);
+  // Los parciales terminados aparecen solos, sin recargar.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") void load(true);
+    }, 10_000);
+    return () => clearInterval(t);
   }, [load]);
 
   const toggle = (id: string) => setSelected((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
