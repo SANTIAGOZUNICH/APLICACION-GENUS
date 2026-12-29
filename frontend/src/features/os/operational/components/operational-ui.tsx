@@ -273,17 +273,51 @@ function useTableMode(tableId: string | undefined, editable: boolean) {
       setMode(readTableMode(tableId, editable));
     }
   }, [tableId, editable]);
+  const persist = (next: "excel" | "list") => {
+    try {
+      window.localStorage.setItem(tableId ? tableModeKey(tableId) : LEGACY_TABLE_MODE_KEY, next);
+    } catch {
+      // sin persistencia: solo esta sesión
+    }
+  };
   const toggle = () =>
     setMode((m) => {
       const next = m === "excel" ? "list" : "excel";
-      try {
-        window.localStorage.setItem(tableId ? tableModeKey(tableId) : LEGACY_TABLE_MODE_KEY, next);
-      } catch {
-        // sin persistencia: solo esta sesión
-      }
+      persist(next);
       return next;
     });
   return { mode, toggle };
+}
+
+/**
+ * Selector PERMANENTE de vista (planilla / lista), siempre visible en AMBAS vistas (también con la tabla vacía o filtrada sin resultados) y táctil:
+ * dos botones, el activo resaltado. Cambiar de vista solo cambia cómo se dibujan los mismos datos (no escribe nada, no reordena).
+ * El botón de la vista que NO está activa lleva `data-testid="os-table-mode-toggle"` (la acción «cambiar»).
+ */
+function ViewModeSwitch({ mode, onToggle }: { mode: "excel" | "list"; onToggle: () => void }) {
+  const btn = (target: "excel" | "list", label: string, Icon: typeof Table2) => {
+    const active = mode === target;
+    return (
+      <button
+        type="button"
+        onClick={active ? undefined : onToggle}
+        aria-pressed={active}
+        className={`inline-flex min-h-9 items-center gap-1 px-3 py-1 text-xs font-medium ${active ? "bg-[var(--os-teal)] text-[var(--os-navy)]" : "text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50"}`}
+        data-testid={active ? `os-table-mode-${target}-active` : "os-table-mode-toggle"}
+      >
+        <Icon className="size-3.5" aria-hidden="true" />
+        {label}
+      </button>
+    );
+  };
+  return (
+    <div className="flex justify-end" data-testid="os-table-view-switch">
+      <div className="inline-flex overflow-hidden rounded-[var(--os-radius-sm)] border border-[var(--os-border)]" role="group" aria-label="Vista de la tabla">
+        {btn("excel", "Ver como planilla", Table2)}
+        {btn("list", "Ver como lista", Rows3)}
+      </div>
+    </div>
+  );
 }
 
 /** En modo lista de una tabla EDITABLE: aviso visible de que la edición es en las celdas de la planilla. */
@@ -352,26 +386,14 @@ export function ExcelOrList<T>({
     return (
       <div className="space-y-1">
         {!disabled && editable && rows.length > 0 && process.env.NODE_ENV !== "test" ? <EditInSheetHint onClick={toggle} /> : null}
-        {!disabled && rows.length > 0 && process.env.NODE_ENV !== "test" ? (
-          <div className="flex justify-end">
-            <button type="button" onClick={toggle} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50" data-testid="os-table-mode-toggle">
-              <Table2 className="size-3.5" aria-hidden="true" />
-              Ver como planilla
-            </button>
-          </div>
-        ) : null}
+        {!disabled && rows.length > 0 && process.env.NODE_ENV !== "test" ? <ViewModeSwitch mode={mode} onToggle={toggle} /> : null}
         {children}
       </div>
     );
   }
   return (
     <div className="space-y-1" data-testid={tableId ? `${tableId}-excel` : "os-table-excel"} ref={sheetRef}>
-      <div className="flex justify-end">
-        <button type="button" onClick={toggle} className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50" data-testid="os-table-mode-toggle">
-          <Rows3 className="size-3.5" aria-hidden="true" />
-          Ver como lista
-        </button>
-      </div>
+      <ViewModeSwitch mode={mode} onToggle={toggle} />
       <ExcelView columns={columns} rows={rows} rowKey={rowKey} tableId={tableId} onCellsCommit={onCellsCommit} canEditCells={canEditCells} rowVersion={rowVersion} reasonRequired={reasonRequired} reasonInline={reasonInline} rowClassName={rowClassName} rowCheck={rowCheck} sheet={sheetOn} maxHeight={sheetOn ? sheetHeight : undefined} confirmSensitive={confirmSensitive} />
     </div>
   );
@@ -603,9 +625,12 @@ export function OperationalTable<T>({
 
   if (rows.length === 0 && !(draftRows && editableTable)) {
     return (
-      <p className="rounded-[var(--os-radius-sm)] border border-dashed border-[var(--os-border)] px-4 py-8 text-center text-sm text-[var(--os-text-muted)]">
-        {emptyMessage}
-      </p>
+      <div className="space-y-1">
+        {excel && editableTable && process.env.NODE_ENV !== "test" ? <ViewModeSwitch mode={mode} onToggle={toggleMode} /> : null}
+        <p className="rounded-[var(--os-radius-sm)] border border-dashed border-[var(--os-border)] px-4 py-8 text-center text-sm text-[var(--os-text-muted)]">
+          {emptyMessage}
+        </p>
+      </div>
     );
   }
 
@@ -613,17 +638,7 @@ export function OperationalTable<T>({
   if (showExcel) {
     return (
       <div className="space-y-1" data-testid={tableId ? `${tableId}-excel` : "os-table-excel"} ref={sheetRef}>
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={toggleMode}
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50"
-            data-testid="os-table-mode-toggle"
-          >
-            <Rows3 className="size-3.5" aria-hidden="true" />
-            Ver como lista
-          </button>
-        </div>
+        <ViewModeSwitch mode={mode} onToggle={toggleMode} />
         <ExcelView
           columns={allColumns}
           rows={rows}
@@ -664,22 +679,14 @@ export function OperationalTable<T>({
           : undefined
       }
     >
-      {excel && !selectionActive && mode === "list" && editableTable && process.env.NODE_ENV !== "test" ? (
+      {excel && !selectionProp && mode === "list" && editableTable && process.env.NODE_ENV !== "test" ? (
         <div className="border-b border-[var(--os-border)] p-2">
           <EditInSheetHint onClick={toggleMode} />
         </div>
       ) : null}
-      {excel && !selectionActive && mode === "list" && process.env.NODE_ENV !== "test" ? (
-        <div className="flex justify-end border-b border-[var(--os-border)] px-2 py-1">
-          <button
-            type="button"
-            onClick={toggleMode}
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[var(--os-text-muted)] hover:bg-[var(--os-teal-soft)]/50"
-            data-testid="os-table-mode-toggle"
-          >
-            <Table2 className="size-3.5" aria-hidden="true" />
-            Ver como planilla
-          </button>
+      {excel && !selectionProp && mode === "list" && process.env.NODE_ENV !== "test" ? (
+        <div className="sticky left-0 top-0 z-[2] border-b border-[var(--os-border)] bg-[var(--os-surface)] px-2 py-1">
+          <ViewModeSwitch mode={mode} onToggle={toggleMode} />
         </div>
       ) : null}
       <table className="os-table w-full max-w-full table-fixed border-collapse text-[length:var(--os-table-font,12.75px)]">

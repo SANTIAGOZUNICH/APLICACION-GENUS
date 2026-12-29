@@ -181,11 +181,11 @@ export async function ensureBlankIngresoRows(count: number, append = false): Pro
 }
 
 /** Inventario ME: deja (o agrega, con `append`) `count` filas en blanco REALES al final de la planilla. Idempotente. */
-export async function ensureBlankMaterialRows(count: number, append = false): Promise<{ added: number }> {
+export async function ensureBlankMaterialRows(count: number, append = false): Promise<{ added: number; compacted: number }> {
   const res = await fetch("/api/v1/inventory/rows", { method: "POST", headers: actorHeaders(), body: JSON.stringify({ action: append ? "append_blank" : "ensure_blank", resource: "me_inventario", count }) });
-  const json = (await res.json().catch(() => ({}))) as { added?: number; error?: string; code?: string };
+  const json = (await res.json().catch(() => ({}))) as { added?: number; compacted?: number; error?: string; code?: string };
   if (!res.ok) throw new InventoryClientError(friendlyServerMessage(res.status, json.error), res.status, json.code);
-  return { added: json.added ?? 0 };
+  return { added: json.added ?? 0, compacted: json.compacted ?? 0 };
 }
 
 /** Mueve la fila `id` para que quede antes de `beforeId` (null = al final). */

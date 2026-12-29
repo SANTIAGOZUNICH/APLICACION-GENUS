@@ -234,8 +234,8 @@ export function MeInventarioView() {
       if (ensuring.current) return;
       ensuring.current = true;
       try {
-        const { added } = await ensureBlankMaterialRows(count, append);
-        if (added > 0) await reload();
+        const { added, compacted } = await ensureBlankMaterialRows(count, append);
+        if (added > 0 || compacted > 0) await reload();
       } catch {
         ensureFailedAt.current = Date.now();
       } finally {
@@ -252,6 +252,13 @@ export function MeInventarioView() {
     }
     return n;
   }, [rows]);
+  // Una vez por apertura: repara los bloques de filas vacías que dejó una importación anterior entre materiales (no borra ni modifica nada).
+  const compactedOnce = useRef(false);
+  useEffect(() => {
+    if (!canWrite || !persistence || !listLoaded || compactedOnce.current) return;
+    compactedOnce.current = true;
+    void ensureBlank(BLANK_MIN);
+  }, [canWrite, persistence, listLoaded, ensureBlank]);
   useEffect(() => {
     if (!canWrite || !persistence || !listLoaded) return;
     if (trailingBlank >= BLANK_MIN) return;

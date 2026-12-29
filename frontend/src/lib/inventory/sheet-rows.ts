@@ -349,3 +349,85 @@ export async function tailBlankMaterialIds(tx: { execute: (q: never) => Promise<
   return blanks.slice(0, n);
 }
 export const ME_SHEET_ORDER_LOCK = LOCK.me_inventario;
+
+type MatKind = "hidden" | "blank" | "data";
+
+/** Reasigna `load_seq` para que las filas `final` (orden deseado de TODAS) queden así; solo toca desde la primera diferencia y reutiliza las mismas posiciones. */
+async function applyFinalOrder(tx: Tx, table: string, current: SeqRow[], final: string[]): Promise<number> {
+  let i = 0;
+  while (i < final.length && current[i]?.id === final[i]) i += 1;
+  if (i >= final.length) return 0;
+  const seqs = current.slice(i).map((r) => r.seq); // ya ascendentes
+  const changes: SeqRow[] = final.slice(i).map((id, k) => ({ id, seq: seqs[k]! }));
+  await applySeq(tx, table, changes);
+  return changes.length;
+}
+
+const MIN_BLANK_TAIL = 10;
+
+/**
+ * Importación masiva de Inventario ME: deja los materiales NUEVOS (`orderedIds`, en el orden exacto del Excel) en filas CONSECUTIVAS a continuación de la
+ * última fila escrita, sin bloques de filas vacías intercalados, y mantiene al menos MIN_BLANK_TAIL filas vacías disponibles al final.
+ * Nunca cambia el orden relativo de las filas ya escritas. Debe correr dentro de la transacción de la importación (candado de la planilla tomado).
+ */
+export async function placeImportedMaterials(tx: Tx, orderedIds: string[]): Promise<void> {
+  const table = "inv_me_materials";
+  const res = (await tx.execute(sql.raw(`select id::text as id, load_seq::float8 as seq, (${ME_MATERIAL_BLANK_SQL}) as kind from "${table}" order by load_seq asc`))) as unknown as {
+    rows: Array<{ id: string; seq: number; kind: MatKind }>;
+  };
+  const current: SeqRow[] = res.rows.map((r) => ({ id: r.id, seq: Number(r.seq) }));
+  const kindOf = new Map(res.rows.map((r) => [r.id, r.kind]));
+  const mine = new Set(orderedIds);
+  const rest = res.rows.filter((r) => !mine.has(r.id));
+  let lastData = -1;
+  rest.forEach((r, i) => { if (r.kind === "data") lastData = i; });
+  const final = [...rest.slice(0, lastData + 1).map((r) => r.id), ...orderedIds.filter((id) => kindOf.has(id)), ...rest.slice(lastData + 1).map((r) => r.id)];
+  await applyFinalOrder(tx, table, current, final);
+  // Vacías disponibles al final.
+  let blanks = 0;
+  for (let i = final.length - 1; i >= 0; i--) { const k = kindOf.get(final[i]!); if (k === "hidden") continue; if (k === "blank") blanks += 1; else break; }
+  const need = MIN_BLANK_TAIL - blanks;
+  if (need > 0) {
+    const now = new Date().toISOString();
+    for (let i = 0; i < need; i++) {
+      const id = randomUUID();
+      await tx.execute(sql`insert into inv_me_materials (id, payload, updated_at, seq_criterio) values (${id}::uuid, ${JSON.stringify(blankSheetPayload("me_inventario", id, "import", now))}::jsonb, now(), 'alta')`);
+    }
+  }
+}
+
+/** Longitud mínima de un bloque de filas vacías ENTRE filas escritas que se considera un hueco de importación (no una fila vacía puesta a propósito). */
+const GAP_MIN = 8;
+
+/**
+ * Repara Inventario ME ya importado: los bloques de GAP_MIN o más filas vacías entre materiales se mandan al final (sin borrar ni modificar nada; el orden relativo
+ * de las filas escritas se conserva). Idempotente; devuelve cuántas filas vacías se movieron.
+ */
+export async function compactMeInventarioGaps(actor: InventoryActor): Promise<{ moved: number }> {
+  await open(actor, "me_inventario");
+  const table = "inv_me_materials";
+  return getDb().transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${LOCK.me_inventario}))`);
+    const res = (await tx.execute(sql.raw(`select id::text as id, load_seq::float8 as seq, (${ME_MATERIAL_BLANK_SQL}) as kind from "${table}" order by load_seq asc`))) as unknown as {
+      rows: Array<{ id: string; seq: number; kind: MatKind }>;
+    };
+    const lastData = res.rows.map((r) => r.kind).lastIndexOf("data");
+    const keep: string[] = []; const tail: string[] = [];
+    let run: string[] = [];
+    const flush = (toTail: boolean) => { if (toTail && run.length >= GAP_MIN) tail.push(...run); else keep.push(...run); run = []; };
+    res.rows.forEach((r, i) => {
+      if (r.kind === "blank" && i < lastData) { run.push(r.id); return; }
+      flush(true);
+      keep.push(r.id);
+    });
+    flush(false);
+    if (tail.length === 0) return { moved: 0 };
+    const current: SeqRow[] = res.rows.map((r) => ({ id: r.id, seq: Number(r.seq) }));
+    const final = [...keep.slice(0, keep.length), ...tail];
+    // las filas vacías finales originales (después de lastData) ya están en `keep` al final; las movidas van detrás: orden total estable.
+    await applyFinalOrder(tx, table, current, final);
+    const a = audit(actor, "me_inventario", "tail", "compact_blank_gaps", null, { moved: tail.length });
+    await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
+    return { moved: tail.length };
+  });
+}
