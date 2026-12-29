@@ -95,6 +95,7 @@ async function loadMany(tx: Tx, ids: string[], lock = false) {
     .from(operationalEvents)
     .where(and(inArray(operationalEvents.workItemId, ids), inArray(operationalEvents.type, ["WORK_CLOSED", "WORK_REOPENED"])))
     .orderBy(desc(operationalEvents.createdAt));
+  const aggregates: Array<{ workItemId: string }> = await tx.select({ workItemId: workItemDeliveries.workItemId }).from(workItemDeliveries).where(and(inArray(workItemDeliveries.workItemId, ids), eq(workItemDeliveries.status, "ENTREGADO")));
   return rows.map((row) => {
     const l = lines.filter((x) => x.workItemId === row.id);
     const t = transfers.filter((x) => x.workItemId === row.id);
@@ -104,7 +105,9 @@ async function loadMany(tx: Tx, ids: string[], lock = false) {
     const finished = parseQuantity(row.finishedQty, row.unit);
     const mark = marks.find((m) => m.workItemId === row.id);
     const closed = row.operationalStatus === "entregado" || (row.operationalStatus === "completo" && mark?.type === "WORK_CLOSED");
-    return { row, lines: l, transfers: t, own, toCod, delivered: own + toCod, received, finished, closed };
+    // Entrega histórica o sincronizada SIN renglones: no hay cantidad que respalde saldo ni faltante, y no se reabre (duplicaría unidades).
+    const untracked = own <= 0 && aggregates.some((a) => a.workItemId === row.id);
+    return { row, lines: l, transfers: t, own, toCod, delivered: own + toCod, received, finished, closed, untracked };
   });
 }
 
@@ -157,12 +160,12 @@ function buildView(s: Loaded, changes: Changes, actor: PlanningActor): WorkParti
     available: base == null ? null : Math.max(0, base - s.delivered),
     pending: s.closed ? 0 : requested == null ? null : Math.max(0, requested - real),
     excess: requested == null ? 0 : Math.max(0, real - requested),
-    shortfall: s.closed && requested != null ? Math.max(0, requested - real) : 0,
+    shortfall: s.closed && !s.untracked && requested != null ? Math.max(0, requested - real) : 0,
     closed: s.closed,
     destinations,
     canRegister: published && !s.closed && mine,
     canClose: published && !s.closed && mine && real > 0,
-    canReopen: s.closed && isAdmin(actorSector),
+    canReopen: s.closed && !s.untracked && isAdmin(actorSector),
     entries,
   };
 }
@@ -242,7 +245,8 @@ export async function closeWork(input: { workItemId: string; confirmShortfall?: 
         operationalStatus: status,
         finishedQty: fmtFor(unit, real),
         // Lo que este trabajo entregó como último sector es su objetivo definitivo (regla única de cierre del pedido y Portal).
-        ...(s.own > DELIVERY_EPSILON ? { deliverableUnits: Math.round(s.own), packagingTotalUnits: Math.round(s.own) } : {}),
+        // Columnas enteras: con decimales (kg) no se escriben (la cantidad real queda en `finishedQty`).
+        ...(s.own > DELIVERY_EPSILON && Number.isInteger(s.own) ? { deliverableUnits: s.own, ...(isReceiver ? { packagingTotalUnits: s.own } : {}) } : {}),
         completedAt: now,
         completedBy: actorName,
         ...(row.sector === "CODIFICADO" ? { deliveredFromCodificadoAt: now, deliveredFromCodificadoBy: actorName } : {}),
@@ -259,7 +263,7 @@ export async function closeWork(input: { workItemId: string; confirmShortfall?: 
       toStatus: status,
       actorEmail: actor.email,
       actorSector: actor.sector,
-      note: `solicitada=${row.plannedQuantity ?? "s/d"} | real=${formatQty(real)} | entregada=${formatQty(s.delivered)} | sin entregar=${formatQty(Math.max(0, unsent))}`,
+      note: `solicitada=${row.plannedQuantity ?? "s/d"} | real=${formatQty(real)} | entregada=${formatQty(s.delivered)} | sin entregar=${formatQty(Math.max(0, unsent))}${row.deliverableUnits != null ? ` | embalado_previo=${row.deliverableUnits}` : ""}`,
     });
     await closePedidoIfAllDelivered(tx, row, { email: actor.email, sector: actor.sector, displayName: actorName });
   });
@@ -275,10 +279,13 @@ export async function reopenWork(input: { workItemId: string; reason: string }, 
   await getDb().transaction(async (tx: Tx) => {
     const s = await load(tx, id, true);
     if (!s.closed) return;
+    if (s.untracked) throw new PlanningValidationError("Este trabajo tiene una entrega histórica sin detalle por parciales: corregila desde Entregados.");
+    const [last] = await tx.select({ note: operationalEvents.note }).from(operationalEvents).where(and(eq(operationalEvents.workItemId, id), eq(operationalEvents.type, "WORK_CLOSED"))).orderBy(desc(operationalEvents.createdAt)).limit(1);
+    const previous = /embalado_previo=(\d+)/.exec(last?.note ?? "")?.[1];
     const now = new Date();
     await tx
       .update(workItems)
-      .set({ operationalStatus: "en_curso", completedAt: null, completedBy: null, deliveredFromCodificadoAt: null, deliveredFromCodificadoBy: null, deliverableUnits: null, packagingTotalUnits: s.received ?? null, version: Number(s.row.version) + 1, updatedAt: now })
+      .set({ operationalStatus: "en_curso", completedAt: null, completedBy: null, deliveredFromCodificadoAt: null, deliveredFromCodificadoBy: null, deliverableUnits: previous ? Number(previous) : null, ...(s.received != null ? { packagingTotalUnits: Math.round(s.received) } : {}), version: Number(s.row.version) + 1, updatedAt: now })
       .where(eq(workItems.id, id));
     await tx.update(workItemDeliveries).set({ deliveryComplete: false, updatedAt: now }).where(and(eq(workItemDeliveries.workItemId, id), eq(workItemDeliveries.status, "ENTREGADO"), eq(workItemDeliveries.archived, false)));
     await tx.insert(operationalEvents).values({ workItemId: id, planningWeekId: s.row.planningWeekId, type: "WORK_REOPENED", fromStatus: s.row.operationalStatus, toStatus: "en_curso", actorEmail: actor.email, actorSector: actor.sector, note: reason.slice(0, 500) });

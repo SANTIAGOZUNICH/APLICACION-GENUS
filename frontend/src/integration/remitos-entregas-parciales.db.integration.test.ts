@@ -234,6 +234,8 @@ describe.skipIf(Boolean(PROBLEM))(`Remitos por entrega parcial y auditoría del 
     const pid = String(pedido!.id);
     const id = await newWork("ENVASADO_MASIVO", "1000", "1000", pid);
     await deliver(masivo, id, 1000, [{ cajas: 10, unidadesPorCaja: 100 }]);
+    // Un parcial no finaliza el trabajo: el pedido queda listo al finalizarlo explícitamente.
+    await (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId: id }, { email: prod.email, sector: "PRODUCCION", displayName: prod.displayName });
     expect((await q("select estado from production_pedidos where id = $1", [pid]))[0]!.estado).toBe("LISTO_PARA_ENTREGAR");
     const r = await rem();
     const svc = await ids();

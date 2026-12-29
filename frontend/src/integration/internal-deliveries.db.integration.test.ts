@@ -92,7 +92,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
     expect((await lines(id)).map((l) => Number(l.quantity))).toEqual([1000, 800, 250]);
     expect((await item(id)).planned_quantity).toBe("2000");
     // no se puede entregar más de lo realizado
-    await expect(deliver(premium, id, 1)).resolves.toMatchObject({ complete: true }); // ya estaba entregado: reintento sin efecto
+    await expect(deliver(premium, id, 1)).rejects.toThrow(/finalizado/); // finalizado: se rechaza, no se pierde en silencio
     expect((await lines(id)).length).toBe(3);
   });
 

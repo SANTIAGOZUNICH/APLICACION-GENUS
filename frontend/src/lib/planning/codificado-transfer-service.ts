@@ -17,7 +17,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { operationalEvents, workItemCodificadoTransfers, workItemDeliveries, workItems } from "@/lib/db/schema";
 import { canTransferToCodificado, canWorkReceivedCodificado, planCodificadoTransfer, summarizeCodificado, type CodificadoSummary } from "@/lib/planning/circuit/codificado-transfer";
-import { sumActiveDeliveredUnits } from "@/lib/planning/circuit/delivery-core";
+import { isExplicitlyClosed, reopenPedidoIfNotAllDelivered, sumActiveDeliveredUnits } from "@/lib/planning/circuit/delivery-core";
 import { touchPedidoEnCodificado } from "@/lib/planning/codificado-handoff-service";
 import { parseQuantity } from "@/lib/planning/circuit/delivery-math";
 import { validateDeliveryPacking, type DeliveryPackingGroup } from "@/lib/remitos/delivery-packing";
@@ -184,6 +184,7 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
     if (row.operationalStatus === "entregado" || row.operationalStatus === "cancelado") {
       throw new PlanningValidationError("Este trabajo ya está entregado o cancelado.");
     }
+    if (await isExplicitlyClosed(tx, row)) throw new PlanningValidationError("El trabajo está finalizado: pedí a Producción que lo reabra para registrar más entregas.");
     if (row.viaCodificado) throw new PlanningValidationError("Este trabajo ya fue enviado completo a Codificado: no admite entregas parciales.");
 
     const unit = row.unit;
@@ -268,9 +269,13 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
       await tx.insert(operationalEvents).values({ workItemId: child!.id, planningWeekId: row.planningWeekId, type: "CODIFICADO_RECEIVING_ITEM_CREATED", fromStatus: row.sector, toStatus: "EN_CODIFICADO", actorEmail: actor.email, actorSector: actor.sector, note: `parent:${id}` });
     } else {
       // Llegan unidades a un trabajo que ya se había cerrado: vuelve a estar abierto (la entrega vigente deja de estar completa).
+      const reopens = child.operationalStatus === "completo" || child.operationalStatus === "entregado";
+      if (reopens) await tx.insert(operationalEvents).values({ workItemId: child.id, planningWeekId: child.planningWeekId, type: "WORK_REOPENED", fromStatus: child.operationalStatus, toStatus: "en_curso", actorEmail: actor.email, actorSector: actor.sector, note: "Llegaron más unidades desde Envasado" });
       await tx.update(workItemDeliveries).set({ deliveryComplete: false, updatedAt: now }).where(and(eq(workItemDeliveries.workItemId, child.id), eq(workItemDeliveries.status, "ENTREGADO")));
-      [child] = await tx.update(workItems).set({ codificadoCancelledAt: null, codificadoCancelledBy: null, codificadoCancelReason: null, packagingLote: row.packagingLote ?? child.packagingLote, packagingVto: row.packagingVto ?? child.packagingVto, packagingTotalUnits: cumulativeToCod, ...(child.operationalStatus === "completo" || child.operationalStatus === "entregado" ? { operationalStatus: "en_curso" as const, completedAt: null, completedBy: null, deliveredFromCodificadoAt: null, deliveredFromCodificadoBy: null } : {}), version: sql`${workItems.version} + 1`, updatedAt: now }).where(eq(workItems.id, child.id)).returning();
+      [child] = await tx.update(workItems).set({ codificadoCancelledAt: null, codificadoCancelledBy: null, codificadoCancelReason: null, packagingLote: row.packagingLote ?? child.packagingLote, packagingVto: row.packagingVto ?? child.packagingVto, packagingTotalUnits: cumulativeToCod, ...(child.operationalStatus === "completo" || child.operationalStatus === "entregado" ? { operationalStatus: "en_curso" as const, completedAt: null, completedBy: null, deliveredFromCodificadoAt: null, deliveredFromCodificadoBy: null, deliverableUnits: null } : {}), version: sql`${workItems.version} + 1`, updatedAt: now }).where(eq(workItems.id, child.id)).returning();
     }
+
+    await reopenPedidoIfNotAllDelivered(tx as never, child!.id, { email: actor.email, sector: actor.sector, displayName: actorName });
 
     const [transfer] = await tx
       .insert(workItemCodificadoTransfers)

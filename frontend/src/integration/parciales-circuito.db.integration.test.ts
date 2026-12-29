@@ -169,4 +169,68 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito de parciales en Postgres real${PROBL
     await reg(premium, id, 10, "CODIFICADO", randomUUID(), true);
     expect((await q("select portal_client_id::text as c from work_items where parent_work_item_id = $1", [id]))[0]!.c).toBe(client.id);
   });
+
+  const childOf = async (id: string) => String((await q("select id from work_items where parent_work_item_id = $1", [id]))[0]!.id);
+  const classic = async (actor: typeof cod | typeof prod | typeof premium, id: string, over: Record<string, unknown> = {}) =>
+    (await import("@/lib/planning/work-item-progress-repository")).deliverWorkDurable(
+      { workItemId: id, codigo: null, sourceSector: actor.sector, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, idempotencyKey: randomUUID(), ...over } as never,
+      { email: actor.email, sector: actor.sector, displayName: actor.displayName }
+    );
+
+  it("revisión 2: la entrega completa de un receptor nunca supera lo recibido (ni con dos a la vez)", async () => {
+    const id = await newWork("1000");
+    await reg(premium, id, 300, "CODIFICADO");
+    const child = await childOf(id);
+    await classic(prod, child);
+    expect((await (await svc()).getWorkPartials(child, cod)).delivered).toBe(300);
+    expect((await item(child)).operational_status).not.toBe("entregado");
+    await reg(premium, id, 200, "CODIFICADO");
+    await Promise.allSettled([codDeliver(child, 200), codDeliver(child, 200)]);
+    expect((await (await svc()).getWorkPartials(child, cod)).delivered).toBe(500);
+  });
+
+  it("revisión 3 y 4: un trabajo finalizado no acepta movimientos ni se reabre por editar una observación", async () => {
+    const id = await newWork("1000");
+    await reg(premium, id, 400, "CODIFICADO");
+    const { closeWork } = await svc();
+    await closeWork({ workItemId: id, confirmShortfall: true }, premium);
+    await expect(transfer(id, 50)).rejects.toThrow(/finalizado/);
+    await expect(classic(premium, id, { partial: true, deliverQuantity: 10 })).rejects.toThrow(/finalizado/);
+    const [t] = await q("select id from work_item_codificado_transfers where work_item_id = $1", [id]);
+    const { editInternalDelivery } = await import("@/lib/planning/internal-deliveries-service");
+    await editInternalDelivery(premium, { kind: "CODIFICADO", id: String(t!.id), observations: "nota", expectedVersion: 0 });
+    expect((await item(id)).operational_status).toBe("completo");
+
+    const child = await childOf(id);
+    await codDeliver(child, 300);
+    await closeWork({ workItemId: child, confirmShortfall: true }, cod);
+    const [l] = await q("select id from work_item_delivery_lines where work_item_id = $1", [child]);
+    await editInternalDelivery(cod, { kind: "PRODUCCION", id: String(l!.id), observations: "nota", expectedVersion: 0 });
+    expect((await item(child)).operational_status).toBe("entregado");
+    await expect(classic(cod, child, { partial: true, deliverQuantity: 1 })).rejects.toThrow(/finalizado/);
+  });
+
+  it("revisión 6: llegan más unidades a un receptor finalizado → queda reabierto y auditado", async () => {
+    const id = await newWork("1000");
+    await reg(premium, id, 400, "CODIFICADO");
+    const child = await childOf(id);
+    await codDeliver(child, 400);
+    await (await svc()).closeWork({ workItemId: child }, cod);
+    await reg(premium, id, 100, "CODIFICADO");
+    expect((await (await svc()).getWorkPartials(child, cod)).closed).toBe(false);
+    expect((await q("select deliverable_units from work_items where id = $1", [child]))[0]!.deliverable_units).toBeNull();
+    expect((await q("select 1 from operational_events where work_item_id = $1 and type = 'WORK_REOPENED'", [child])).length).toBe(1);
+  });
+
+  it("revisión 7: finalizar con kilos no redondea ni altera el total embalado", async () => {
+    const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
+    const id = (await assignWorkItemDurable({ sector: "ENVASADO_PREMIUM", client: CLIENT, product: `Granel ${RUN}`, plannedQuantity: "20", unit: "kg", plannedDate: "2031-06-10", line: "Línea 1", idempotencyKey: randomUUID() } as never, prod, randomUUID())).item.id as string;
+    await reg(premium, id, 12.5, "PRODUCCION");
+    const v = await (await svc()).closeWork({ workItemId: id }, premium);
+    expect(v).toMatchObject({ delivered: 12.5, shortfall: 7.5 });
+    // Las columnas enteras no se escriben con un valor redondeado (antes quedaba 13 para 12,5 kg).
+    const [w] = await q("select deliverable_units, packaging_total_units from work_items where id = $1", [id]);
+    expect(w!.deliverable_units).toBeNull();
+    expect(Number(w!.packaging_total_units ?? 0)).not.toBe(13);
+  });
 });

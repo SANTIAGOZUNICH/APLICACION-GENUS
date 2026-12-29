@@ -162,6 +162,8 @@ export function parseSubscriptionInput(v: unknown): { endpoint: string; p256dh: 
 // ───────────────────────── Parcial listo para retirar ─────────────────────────
 
 export const PUSH_PARTIAL_READY_TYPE = "LISTO_PARCIAL";
+/** Alta de la función: lo que ya estaba listo antes no se avisa al desplegar (sin retroactivos). */
+export const PARTIAL_READY_SINCE = "2026-12-29T00:00:00Z";
 
 export type PartialReadyProduct = {
   orderKey: string;
@@ -190,7 +192,8 @@ export function detectPartialReady(products: ReadonlyArray<PartialReadyProduct>,
   for (const p of products) {
     if (p.orderComplete || !(p.available > 0)) continue;
     const total = p.availabilityHistory.reduce((a, h) => a + h.quantity, 0);
-    const before = baselineAt ? p.availabilityHistory.filter((h) => new Date(h.at) <= new Date(baselineAt)).reduce((a, h) => a + h.quantity, 0) : 0;
+    const cutoff = Math.max(Date.parse(PARTIAL_READY_SINCE), baselineAt ? Date.parse(baselineAt) : 0);
+    const before = p.availabilityHistory.filter((h) => Date.parse(h.at) <= cutoff).reduce((a, h) => a + h.quantity, 0);
     const fresh = Math.min(total - Math.max(before, announced.get(p.productId) ?? 0), p.available);
     if (!(fresh > 1e-6)) continue;
     const qty = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3, useGrouping: "always" }).format(fresh);

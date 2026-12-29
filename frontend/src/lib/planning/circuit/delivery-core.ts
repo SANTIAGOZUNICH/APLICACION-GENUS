@@ -298,6 +298,11 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
     };
   }
 
+  // Finalizado explícitamente (o parcial sobre algo ya completo): se rechaza con mensaje; nunca se «acepta» sin registrar.
+  if (!params.syncOnly && ((await isExplicitlyClosed(tx, row) && (params.partial || !active?.deliveryComplete)) || (params.partial && active?.deliveryComplete))) {
+    throw new PlanningValidationError("El trabajo está finalizado: pedí a Producción que lo reabra para registrar más entregas.");
+  }
+
   // Entrega histórica ya completa (sin líneas): comportamiento previo — idempotente, devuelve la existente.
   if (active && active.deliveryComplete && lineCount === 0) {
     return {
@@ -438,6 +443,17 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
     // Un parcial NUNCA finaliza el trabajo, aunque cubra lo pedido: finalizar es explícito (work-closure).
     complete = false;
     if (step.producedRaisedTo != null) producedRaised = step.producedRaisedTo + toCodificado;
+  } else if (target != null && received != null) {
+    // RECEPTOR, entrega completa: nunca más que lo recibido y todavía no entregado (se valida acá, con el trabajo bloqueado).
+    const onHand = Math.max(0, received - alreadyDelivered);
+    if (onHand <= DELIVERY_EPSILON) throw new PlanningValidationError("Codificado no tiene unidades recibidas pendientes de entregar: esperá una nueva entrega de Envasado.");
+    if (requested != null && requested > onHand + DELIVERY_EPSILON) throw new PlanningValidationError(`Solo hay ${formatQty(onHand)} unidades recibidas sin entregar (recibidas ${formatQty(received)}).`);
+    const step = planDeliveryStep({ target, alreadyDelivered, requested: requested ?? onHand, unit });
+    if (!step.ok) throw new PlanningValidationError(step.error);
+    stepQuantity = step.quantity;
+    cumulative = step.cumulative;
+    pending = step.pending;
+    complete = step.complete;
   } else if (target != null) {
     const toCodificado = await sumActiveCodificadoTransfers(tx, params.workItemId);
     const step = planDeliveryStep({ target: target - toCodificado, alreadyDelivered, requested, unit, confirmProduced: params.confirmProduced === true && !row.parentWorkItemId });
@@ -833,6 +849,18 @@ async function loadClosureWorks(tx: Tx, pedidoId: string): Promise<{ works: Rule
     deliveries: byWork.get(s.id) ?? [],
   }));
   return { works, adjusted };
+}
+
+/** «Finalizar trabajo» vigente: terminado y con la última marca de cierre = WORK_CLOSED. */
+export async function isExplicitlyClosed(tx: Tx, row: { id: string; operationalStatus: string }): Promise<boolean> {
+  if (row.operationalStatus !== "completo" && row.operationalStatus !== "entregado") return false;
+  const [mark] = await tx
+    .select({ type: operationalEvents.type })
+    .from(operationalEvents)
+    .where(and(eq(operationalEvents.workItemId, row.id), inArray(operationalEvents.type, ["WORK_CLOSED", "WORK_REOPENED"])))
+    .orderBy(sql`${operationalEvents.createdAt} desc`)
+    .limit(1);
+  return mark?.type === "WORK_CLOSED";
 }
 
 /**
