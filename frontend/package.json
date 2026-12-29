@@ -22,6 +22,8 @@
     "test:e2e:me-inventario-edicion": "bash scripts/e2e/run-me-inventario-edicion-local.sh",
     "test:e2e:me-inventario-ui": "bash scripts/e2e/run-me-inventario-ui-local.sh",
     "test:e2e:me-reinicio": "bash scripts/e2e/run-me-reinicio-local.sh",
+    "test:e2e:doble-modalidad": "bash scripts/e2e/run-doble-modalidad-local.sh",
+    "test:e2e:ingresos-me-estres": "bash scripts/e2e/run-ingresos-me-estres-local.sh",
     "test:e2e:mejoras": "bash scripts/e2e/run-mejoras-local.sh",
     "test:e2e:libertad-edicion": "bash scripts/e2e/run-libertad-edicion-local.sh",
     "test:e2e:me-ubicaciones-sync": "bash scripts/e2e/run-me-ubicaciones-sync-local.sh",
