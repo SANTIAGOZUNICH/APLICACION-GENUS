@@ -126,8 +126,12 @@ if [[ "${GENUS_E2E_PRODUCTION_BUILD:-}" == "1" ]]; then
   # canonicaliza a localhost para que el navegador nunca salga hacia el dominio de Production.
   APP_ENV+=(NODE_ENV=production VERCEL_ENV=production GENUS_DATA_MODE=real NEXT_PUBLIC_GENUS_DATA_MODE=real CANONICAL_HOST=localhost
     VERCEL_GIT_COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo e2e)")
-  echo "[e2e] next build (configuración equivalente a Production)…"
-  env -i "${APP_ENV[@]}" NODE_OPTIONS="${GENUS_E2E_BUILD_NODE_OPTIONS:---max-old-space-size=6144}" npx next build > "$STATE_DIR/next-build.log" 2>&1 || { tail -40 "$STATE_DIR/next-build.log" >&2; exit 1; }
+  if [[ "${GENUS_E2E_REUSE_BUILD:-}" == "1" && -f .next/BUILD_ID ]]; then
+    echo "[e2e] reutilizando el build existente (GENUS_E2E_REUSE_BUILD=1; el código no cambió desde ese build)"
+  else
+    echo "[e2e] next build (configuración equivalente a Production)…"
+    env -i "${APP_ENV[@]}" NODE_OPTIONS="${GENUS_E2E_BUILD_NODE_OPTIONS:---max-old-space-size=6144}" npx next build > "$STATE_DIR/next-build.log" 2>&1 || { tail -40 "$STATE_DIR/next-build.log" >&2; exit 1; }
+  fi
   setsid env -i "${APP_ENV[@]}" npx next start -H 127.0.0.1 -p "$PORT" > "$STATE_DIR/next-mi-trabajo.log" 2>&1 &
 else
   APP_ENV+=(NODE_ENV=development GENUS_DATA_MODE=demo NEXT_PUBLIC_GENUS_DATA_MODE=demo)

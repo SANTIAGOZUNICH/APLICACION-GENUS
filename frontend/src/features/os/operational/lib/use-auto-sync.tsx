@@ -5,7 +5,7 @@
  *
  * Vuelve a pedir los datos al servidor cada `intervalMs` mientras la pantalla está activa, al volver a la pestaña / recuperar la conexión, y a pedido
  * (`syncNow`, p. ej. tras un ingreso confirmado). Nunca escribe nada: ni datos, ni stock, ni almacenamiento local. Se POSTERGA (no se descarta) mientras
- * la persona edita una celda o hay una ventana abierta (carga o lectura de remitos, formularios), así no pisa cambios pendientes ni interrumpe la edición.
+ * la persona ESCRIBE en una celda (últimos segundos) o hay una ventana abierta (carga o lectura de remitos, formularios), así no pisa cambios pendientes ni interrumpe la edición.
  * Quien la usa debe actualizar su estado SOLO si los datos cambiaron (comparar firma), para no mover el desplazamiento ni re-renderizar sin necesidad.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,16 +23,45 @@ export function isUserBusy(root: Document = document): boolean {
   return Boolean(el.closest(".dsg-container, [data-testid*='grid'], form"));
 }
 
+/**
+ * Última vez que la persona TECLEÓ. Mientras escribe se posterga la actualización (no se le mueve la celda bajo los dedos), pero una celda que quedó
+ * seleccionada SIN escribir nada no frena la sincronización: de lo contrario, quien deja el cursor en una celda dejaría de ver los ingresos nuevos de
+ * otras sesiones para siempre (Depósito y Depósito General no se verían entre sí).
+ */
+let lastKeyAt = 0;
+let keyListener = false;
+function trackTyping() {
+  if (keyListener || typeof document === "undefined") return;
+  keyListener = true;
+  const mark = () => { lastKeyAt = Date.now(); };
+  document.addEventListener("keydown", mark, true);
+  document.addEventListener("input", mark, true);
+  document.addEventListener("compositionupdate", mark, true);
+}
+export const TYPING_QUIET_MS = 3000;
+
+/** Ocupación para la sincronización de planillas: ventanas/formularios abiertos, o escribiendo en una celda AHORA (últimos segundos). */
+export function isSheetBusy(root: Document = document): boolean {
+  if (root.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) return true;
+  const el = root.activeElement as HTMLElement | null;
+  if (!el || el === root.body) return false;
+  const editable = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable;
+  if (!editable) return false;
+  if (el.closest("form")) return true; // un formulario abierto se respeta siempre
+  if (!el.closest(".dsg-container, [data-testid*='grid']")) return false;
+  return Date.now() - lastKeyAt < TYPING_QUIET_MS;
+}
+
 export type AutoSyncState = { lastSyncAt: Date | null; error: string | null; syncing: boolean; deferred: boolean };
 
 export function useAutoSync(opts: { enabled?: boolean; intervalMs?: number; run: () => Promise<void>; isBusy?: () => boolean }) {
   const { enabled = true, intervalMs = AUTO_SYNC_INTERVAL_MS } = opts;
   const [state, setState] = useState<AutoSyncState>({ lastSyncAt: null, error: null, syncing: false, deferred: false });
   const runRef = useRef(opts.run);
-  const busyRef = useRef(opts.isBusy ?? isUserBusy);
+  const busyRef = useRef(opts.isBusy ?? isSheetBusy);
   useEffect(() => {
     runRef.current = opts.run;
-    busyRef.current = opts.isBusy ?? isUserBusy;
+    busyRef.current = opts.isBusy ?? isSheetBusy;
   });
   const inFlight = useRef(false);
   const alive = useRef(true);
@@ -65,6 +94,7 @@ export function useAutoSync(opts: { enabled?: boolean; intervalMs?: number; run:
 
   useEffect(() => {
     alive.current = true;
+    trackTyping();
     if (!enabled) return () => undefined;
     const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
     const tick = () => {
