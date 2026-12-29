@@ -1,3 +1,4 @@
+import { withClientDelivery } from "./remito-client-delivery";
 import { randomUUID } from "node:crypto";
 import { desc, eq, inArray } from "drizzle-orm";
 import { getDb, isDatabaseConfigured } from "@/lib/db/client";
@@ -780,7 +781,7 @@ export class RemitoService {
     await linkRemitoNumberToDeliveries(withMeta);
     const { emitBillingForRemito } = await import("@/lib/notifications/billing-notifications");
     await emitBillingForRemito("GENERADO", withMeta, actor.email);
-    return this.attachVersions(withMeta);
+    return withClientDelivery(actor, await this.attachVersions(withMeta));
   }
 
   /**
@@ -929,7 +930,7 @@ export class RemitoService {
       throw err;
     }
 
-    return this.attachVersions(remito);
+    return withClientDelivery(actor, await this.attachVersions(remito), { onlyExisting: true });
   }
 
   async renameDisplayName(
@@ -1105,7 +1106,7 @@ export class RemitoService {
       actor: { email: actor.email, sector: actor.sector },
       reason: normalizeOptionalReason(reason),
     });
-    return this.attachVersions(remito);
+    return withClientDelivery(actor, await this.attachVersions(remito), { onlyExisting: true });
   }
 
   async archive(actor: RemitoActor, remitoId: string): Promise<RemitoRecord> {

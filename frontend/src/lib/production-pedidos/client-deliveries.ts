@@ -389,3 +389,89 @@ export async function voidProductionAdjustment(actor: ClientDeliveryActor, id: s
     return mapAdj(rows[0]);
   });
 }
+
+// ─────────────────────────── Remito generado = entrega al cliente ───────────────────────────
+
+type RemitoForDelivery = {
+  id: string;
+  remitoNumber: string | null;
+  deliveryDate: string;
+  status: string;
+  lines: Array<{ workItemId: string; totalUnits: number; lote?: string | null }>;
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Unidades del remito por pedido. El renglón apunta a una entrega interna (`dl:<id>[:token]`) o a un trabajo. */
+async function remitoUnitsByPedido(db: Tx, remito: RemitoForDelivery) {
+  const out = new Map<string, { quantity: number; lots: Set<string> }>();
+  for (const line of remito.lines) {
+    const [prefix, ref] = line.workItemId.startsWith("dl:") ? line.workItemId.split(":") : ["work", line.workItemId.replace(/^native:/, "")];
+    if (!UUID_RE.test(ref ?? "") || !(line.totalUnits > 0)) continue;
+    const rows = (await db.execute(
+      prefix === "dl"
+        ? sql`select w.production_pedido_id::text as pid from work_item_delivery_lines l join work_items w on w.id = l.work_item_id where l.id = ${ref}::uuid`
+        : sql`select production_pedido_id::text as pid from work_items where id = ${ref}::uuid`
+    )).rows as Array<{ pid: string | null }>;
+    const pid = rows[0]?.pid;
+    if (!pid) continue; // sin pedido vinculado: no hay saldo de cliente que mover
+    const cur = out.get(pid) ?? { quantity: 0, lots: new Set<string>() };
+    cur.quantity += line.totalUnits;
+    if (line.lote?.trim()) cur.lots.add(line.lote.trim());
+    out.set(pid, cur);
+  }
+  return out;
+}
+
+/**
+ * Deja las entregas al cliente de un remito iguales a lo que el remito dice HOY (generado: sus unidades; anulado: nada).
+ * Idempotente. Nunca registra más que lo terminado y todavía no entregado (si se había cargado a mano, se avisa en vez de duplicar).
+ * `onlyExisting` (edición / anulación): solo toca remitos que ya habían registrado entregas; los anteriores a esta función quedan como están.
+ */
+export async function syncRemitoClientDeliveries(
+  actor: ClientDeliveryActor,
+  remito: RemitoForDelivery,
+  opts: { onlyExisting?: boolean } = {}
+): Promise<{ notice: string | null; pedidoIds: string[] }> {
+  const db = getDb();
+  const prefix = `remito:${remito.id}:`;
+  const units = remito.status === "ANULADO" ? new Map<string, { quantity: number; lots: Set<string> }>() : await remitoUnitsByPedido(db as unknown as Tx, remito);
+  const previous = (await db.execute(sql`select distinct production_pedido_id::text as pid from production_pedido_client_deliveries where idempotency_key like ${prefix + "%"}`)).rows as Array<{ pid: string }>;
+  if (opts.onlyExisting && previous.length === 0) return { notice: null, pedidoIds: [] };
+  const notices: string[] = [];
+  const touched: string[] = [];
+  for (const pedidoId of new Set([...units.keys(), ...previous.map((p) => p.pid)])) {
+    const want = units.get(pedidoId)?.quantity ?? 0;
+    await db.transaction(async (tx) => {
+      const t = tx as unknown as Tx;
+      const ped = (await t.execute(sql`select id::text as id, op, estado from production_pedidos where id = ${pedidoId}::uuid and deleted_at is null for update`)).rows as Array<{ id: string; op: string | null; estado: string | null }>;
+      if (!ped[0]) return;
+      const mine = (await t.execute(sql`select id::text as id, quantity::float8 as quantity, partial_no from production_pedido_client_deliveries
+        where production_pedido_id = ${pedidoId}::uuid and voided_at is null and idempotency_key like ${prefix + "%"}`)).rows as Array<{ id: string; quantity: number; partial_no: number | null }>;
+      const have = mine.reduce((a, r) => a + Number(r.quantity), 0);
+      if (Math.abs(have - want) <= 1e-6) return;
+      for (const r of mine) {
+        await t.execute(sql`update production_pedido_client_deliveries set voided_at = now(), voided_by = ${actor.email}, void_reason = ${remito.status === "ANULADO" ? "Remito anulado" : "Remito corregido"} where id = ${r.id}::uuid`);
+      }
+      const q = want > 0 ? await loadPedidoQuantities(t, pedidoId) : null;
+      const quantity = Math.min(want, q?.available ?? 0);
+      if (want - quantity > 1e-6) {
+        notices.push(`Pedido ${ped[0].op ?? "sin OP"}: se registraron ${quantity} de ${want} unidades como entregadas; no quedaban más terminadas sin entregar (revisá si ya se habían cargado a mano).`);
+      }
+      if (quantity > 0) {
+        const today = new Date().toISOString();
+        const day = `${remito.deliveryDate.slice(0, 10)}T12:00:00.000Z`;
+        const lot = [...(units.get(pedidoId)?.lots ?? [])].join(", ").slice(0, 80) || null;
+        await t.execute(sql`
+          insert into production_pedido_client_deliveries (id, production_pedido_id, quantity, delivered_at, registered_by, note, idempotency_key, partial_no, pedido_op, lot, replaces_id)
+          values (${randomUUID()}::uuid, ${pedidoId}::uuid, ${quantity}, ${day > today ? today : day}::timestamptz, ${actor.email}, ${`Remito Nº ${remito.remitoNumber ?? "s/n"}`}, ${prefix + randomUUID()},
+                  coalesce(${mine[0]?.partial_no ?? null}::int, (select coalesce(max(partial_no), 0) + 1 from production_pedido_client_deliveries where production_pedido_id = ${pedidoId}::uuid)),
+                  ${ped[0].op}, ${lot}, ${mine[0]?.id ?? null}::uuid)`);
+      }
+      await audit(t, pedidoId, actor, ped[0].estado, String(ped[0].estado ?? ""), quantity >= have ? "ENTREGA_CLIENTE_REMITO" : "ENTREGA_CLIENTE_ANULADA", `Remito Nº ${remito.remitoNumber ?? "s/n"}: ${have} → ${quantity}`);
+      if (quantity < have) await silencePush(t, pedidoId);
+      touched.push(pedidoId);
+    });
+  }
+  return { notice: notices.join(" ") || null, pedidoIds: touched };
+}
