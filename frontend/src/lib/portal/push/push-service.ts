@@ -30,6 +30,8 @@ import {
   PUSH_MAX_SUBSCRIPTION_FAILURES,
   buildPushMessage,
   computeBaseline,
+  detectPartialReady,
+  PUSH_PARTIAL_READY_TYPE,
   detectTransitions,
   parseSubscriptionInput,
   pushBackoffMs,
@@ -91,8 +93,10 @@ export async function updatePushSettings(staff: PushStaff, patch: { globalSendEn
 
 export const orderKeyOf = (orderRef: string | null, opaqueId: string): string => (orderRef?.trim() ? `op:${clientKey(orderRef)}` : `id:${opaqueId}`);
 
-export async function loadOrderSnapshots(clientId: string, now: Date, db: SqlExec): Promise<OrderSnapshot[]> {
-  const { overview } = await loadPortalOverview(clientId, now, db);
+type Overview = Awaited<ReturnType<typeof loadPortalOverview>>["overview"];
+
+export async function loadOrderSnapshots(clientId: string, now: Date, db: SqlExec, loaded?: Overview): Promise<OrderSnapshot[]> {
+  const overview = loaded ?? (await loadPortalOverview(clientId, now, db)).overview;
   return overview.orders.map((o) => ({
     orderKey: orderKeyOf(o.orderRef, o.id),
     orderRef: o.orderRef,
@@ -101,6 +105,31 @@ export async function loadOrderSnapshots(clientId: string, now: Date, db: SqlExe
     cancelled: o.cancelled,
     todoListo: o.todoListo,
   }));
+}
+
+/** «Parcial listo»: encola solo la cantidad nueva de cada producto (dedupe por producto + acumulado producido). */
+async function enqueuePartialReady(db: SqlExec, clientId: string, overview: Overview, summary: PushWorkerSummary) {
+  const prior = (await db.execute(sql`select product_key from portal_push_outbox where client_id = ${clientId}::uuid and event_type = ${PUSH_PARTIAL_READY_TYPE}`)).rows as Row[];
+  const announced = new Map<string, number>();
+  for (const r of prior) {
+    const [productId, total] = String(r.product_key).split("#");
+    announced.set(productId!, Math.max(announced.get(productId!) ?? 0, Number(total) || 0));
+  }
+  const pilot = ((await db.execute(sql`select baseline_at from portal_push_client_pilot where client_id = ${clientId}::uuid`)).rows as Row[])[0];
+  const orders = new Map(overview.orders.map((o) => [o.id, o]));
+  const products = overview.products.flatMap((p) => {
+    const o = orders.get(p.orderId);
+    if (!o || o.cancelled || p.commercial.id === 0 || p.commercial.id === 6) return [];
+    return [{ orderKey: orderKeyOf(o.orderRef, o.id), orderRef: o.orderRef, orderOpaqueId: o.id, productId: p.id, name: p.product, available: p.quantities.mixedUnits ? 0 : p.quantities.available, orderComplete: o.todoListo, availabilityHistory: p.availabilityHistory ?? [] }];
+  });
+  for (const e of detectPartialReady(products, announced, isoOrNull(pilot?.baseline_at))) {
+    summary.detected++;
+    const ins = (await db.execute(sql`
+      insert into portal_push_outbox (id, client_id, order_key, order_ref, order_opaque_id, product_key, event_type, title, body, url)
+      values (${randomUUID()}::uuid, ${clientId}::uuid, ${e.orderKey}, ${e.orderRef}, ${e.opaqueId}, ${e.productKey}, ${PUSH_PARTIAL_READY_TYPE}, ${e.title}, ${e.body}, ${pushUrlForOrder(e.opaqueId)})
+      on conflict (client_id, order_key, event_type, product_key) do nothing returning id`)).rows;
+    if (ins.length) summary.enqueued++;
+  }
 }
 
 /** Guarda el estado: `overwrite` (baseline) fija el estado actual aunque sea menor; si no, solo sube (GREATEST). */
@@ -507,7 +536,8 @@ export async function detectAndEnqueue(db: SqlExec, now: Date, summary: PushWork
     const clientId = String(c.id);
     summary.clients++;
     try {
-      const snaps = await loadOrderSnapshots(clientId, now, db);
+      const { overview } = await loadPortalOverview(clientId, now, db);
+      const snaps = await loadOrderSnapshots(clientId, now, db, overview);
       const st = (await db.execute(sql`select order_key, last_rank from portal_push_order_state where client_id = ${clientId}::uuid`)).rows as Row[];
       const state = new Map(st.map((r) => [String(r.order_key), { lastRank: Number(r.last_rank) }]));
       // D11: editar el `op` cambia el order_key; un renombre 1:1 CON EVIDENCIA hereda el estado ya notificado en vez de re-avisar.
@@ -538,6 +568,7 @@ export async function detectAndEnqueue(db: SqlExec, now: Date, summary: PushWork
         if (ins.length) summary.enqueued++;
       }
       await writeState(db, clientId, upserts, false);
+      await enqueuePartialReady(db, clientId, overview, summary);
     } catch (err) {
       summary.clientErrors++;
       console.error("[portal-push] error detectando transiciones de un cliente (no afecta a Producción)", err);

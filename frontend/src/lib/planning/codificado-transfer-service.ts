@@ -252,6 +252,8 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
           sentToCodificadoBy: actorName,
           codificadoRevision: 1,
           productionPedidoId: row.productionPedidoId,
+          // Sin esto el aviso al cliente no sabe a quién pertenece el movimiento de Codificado.
+          portalClientId: row.portalClientId,
           orderId: row.orderId,
           orderNumber: row.orderNumber,
           deliveryDate: row.deliveryDate,

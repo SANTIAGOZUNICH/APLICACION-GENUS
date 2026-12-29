@@ -477,3 +477,16 @@
 .gp-figs .is-excess b { color: var(--gp-warn); }
 .gp-hist-group + .gp-hist-group { margin-top: 12px; }
 .gp-hist-ref { font-size: 12.5px; font-weight: 700; color: var(--gp-muted); margin: 6px 2px 4px; }
+
+.gp-figs .is-short b { color: var(--gp-warn); }
+.gp-bar { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--gp-line); margin: 8px 0 2px; }
+.gp-seg { display: block; min-width: 3px; transition: width .4s ease; }
+.gp-seg.delivered { background: var(--gp-navy); }
+.gp-seg.ready { background: var(--gp-ok); }
+.gp-seg.making { background: var(--gp-sky); }
+.gp-seg.short { background: var(--gp-warn); }
+.gp-history { margin-top: 8px; font-size: 13px; color: var(--gp-muted); }
+.gp-history summary { cursor: pointer; color: var(--gp-blue); min-height: 32px; display: flex; align-items: center; }
+.gp-history ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.gp-history li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; padding: 4px 0; border-top: 1px solid var(--gp-line); }
+.gp-history li b { color: var(--gp-navy); }

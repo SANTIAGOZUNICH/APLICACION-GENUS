@@ -53,6 +53,8 @@ export type RawWorkRow = {
   /** work_items.planned_date (YYYY-MM-DD): fecha programada del trabajo. En Elaboración decide cuándo pasa a «En elaboración». */
   plannedDate?: string | null;
   /** work_items.parent_work_item_id: trabajo de Envasado del que Codificado recibe traspasos parciales (solo para detectar tránsito). */
+  /** Último evento de cierre vigente del trabajo es «finalizado» (WORK_CLOSED). */
+  explicitlyClosed?: boolean;
   parentWorkItemId?: string | null;
   plannedQuantity: string | null;
   unit: string | null;
@@ -157,6 +159,8 @@ export type PortalProductView = {
   /** Fecha y hora en que un usuario autorizado confirmó la primera disponibilidad vigente (null = nada confirmado). */
   availableSince: string | null;
   timeline: PortalTimelineStep[];
+  /** Parciales que quedaron listos para retirar, en orden cronológico. */
+  availabilityHistory?: Array<{ at: string; quantity: number }>;
   deliveries: PortalDeliveryView[];
 };
 
@@ -301,7 +305,10 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
   const produced = sumDeliveries(finalDeliveriesOf(facts)) + adjustQty;
   const clientQty = sumClientDeliveries(clientDeliveries);
   const lastClientAt = clientDeliveries.map((d) => d.at).sort().at(-1) ?? null;
-  const derived = deriveProductStage(facts, { clientDelivered, clientDeliveredAt: estadoAt, today, producedQty: produced, producedAdjustQty: adjustQty, clientDeliveredQty: clientQty, lastClientDeliveryAt: lastClientAt, pedidoQ: pedidoQuantity(pedidoQ) });
+  // «Finalizar trabajo» explícito (WORK_CLOSED vigente) en el último sector, sin nada abierto: el faltante es definitivo.
+  const down = rows.filter((r) => r.sector !== "ELABORACION");
+  const closedShort = down.length > 0 && down.every((r) => r.operationalStatus === "entregado" || r.operationalStatus === "completo") && down.some((r) => r.explicitlyClosed === true);
+  const derived = deriveProductStage(facts, { closedShort, clientDelivered, clientDeliveredAt: estadoAt, today, producedQty: produced, producedAdjustQty: adjustQty, clientDeliveredQty: clientQty, lastClientDeliveryAt: lastClientAt, pedidoQ: pedidoQuantity(pedidoQ) });
   if (!derived) return null;
   // «En elaboración»: con fecha programada de Elaboración manda la FECHA (hoy >= fecha) o un avance real; asignar/enviar el pedido ya no alcanza.
   // Sin fecha programada se conserva la regla anterior (el pedido enviado a Elaboración cuenta desde que se asigna).
@@ -327,7 +334,7 @@ export function resolveProductGroup(rows: readonly RawWorkRow[], facts: readonly
     : visible;
   const commercial = deriveClientProductStatus({ hasWork: true, cancelled: false, stage: stage.stage, substage: stage.substage, started, reprocess });
   // Solicitado/entregado/pendiente: SIEMPRE desde el pedido original de Producción (no desde trabajos, asignaciones ni lotes).
-  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, closed: stage.stage === "ENTREGADO" && clientDelivered, produced, clientDelivered: clientQty, fallback: stage.quantities }) };
+  const shown: ProductStage = { ...stage, quantities: resolvePortalQuantities({ pedidoQ, closed: stage.stage === "ENTREGADO" && clientDelivered, closedShort, produced, clientDelivered: clientQty, fallback: stage.quantities }) };
   return { stage: shown, commercial, cs: commercial.status!, estadoAt, reprocess, clientDelivered };
 }
 
@@ -439,6 +446,8 @@ export function buildOverview(input: {
       availableSince: stage.availableSince,
       timeline: timelineOf(stage.stage, stage.milestones),
       deliveries: dels,
+      // Cantidades que fueron quedando listas (entregas finales del último sector), solo cuando ya se le informa esa etapa.
+      availabilityHistory: stage.stage === "ELABORACION" ? [] : finalDeliveriesOf(g.facts).filter((d) => (d.quantity ?? 0) > 0).map((d) => ({ at: d.at, quantity: d.quantity as number })).sort((a, b) => (a.at < b.at ? -1 : 1)),
     });
   }
 
@@ -566,7 +575,8 @@ const pickProduct = (p: PortalProductView): PortalProductView => ({
   substage: p.substage,
   stageIndex: p.stageIndex,
   message: p.message,
-  quantities: { unit: p.quantities.unit, requested: p.quantities.requested, delivered: p.quantities.delivered, pending: p.quantities.pending, available: p.quantities.available, mixedUnits: p.quantities.mixedUnits, excess: p.quantities.excess ?? 0 },
+  quantities: { unit: p.quantities.unit, requested: p.quantities.requested, delivered: p.quantities.delivered, pending: p.quantities.pending, available: p.quantities.available, mixedUnits: p.quantities.mixedUnits, excess: p.quantities.excess ?? 0, productionGap: p.quantities.productionGap ?? 0 },
+  availabilityHistory: (p.availabilityHistory ?? []).map((h) => ({ at: h.at, quantity: h.quantity })),
   partialDelivery: p.partialDelivery,
   countdown: p.countdown
     ? { totalDays: p.countdown.totalDays, remainingDays: p.countdown.remainingDays, elapsedDays: p.countdown.elapsedDays, estimatedDate: p.countdown.estimatedDate, overdue: p.countdown.overdue, progressPct: p.countdown.progressPct, startedDate: p.countdown.startedDate }

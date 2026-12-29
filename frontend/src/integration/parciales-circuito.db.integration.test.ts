@@ -142,4 +142,31 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito de parciales en Postgres real${PROBL
     expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
     expect((await (await svc()).getWorkPartials(child, cod)).delivered).toBe(400);
   });
+
+  it("Portal: cada tanda que queda lista encola un aviso solo por la cantidad nueva", async () => {
+    const adm = await import("@/lib/portal/admin-service");
+    const push = await import("@/lib/portal/push/push-service");
+    const staff = { email: "it-pc-dir@laboratoriogenus.com.ar", sector: "DIRECCION", role: "ROL-SU" } as never;
+    const name = `${CLIENT} PUSH`;
+    const client = await adm.createClient(staff, { displayName: name, aliases: [name], emails: [] } as never);
+    const [ped] = await q("insert into production_pedidos (op, producto, cliente, q, estado, created_by, created_by_sector) values ($1,'Serum push',$2,5000,'EN_PROCESO','IT','PRODUCCION') returning id::text as id", [`OP-PUSH-${RUN}`, name]);
+    const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
+    const today = new Date().toISOString().slice(0, 10);
+    const id = (await assignWorkItemDurable({ sector: "ENVASADO_PREMIUM", client: name, product: "Serum push", plannedQuantity: "5000", unit: "un.", plannedDate: today, line: "Línea 1", idempotencyKey: randomUUID() } as never, prod, randomUUID())).item.id as string;
+    await q("update work_items set production_pedido_id = $2::uuid where id = $1", [id, ped!.id]);
+    await push.setClientPilot(staff, client.id, true);
+    const run = () => push.runPushWorker({ sender: null, onlyClientId: client.id, trigger: "inmediato" });
+    const outbox = async () => (await q("select body from portal_push_outbox where client_id = $1::uuid and event_type = 'LISTO_PARCIAL' order by created_at", [client.id])).map((r) => String(r.body));
+    await reg(premium, id, 2500, "PRODUCCION");
+    await run();
+    await run(); // reintento / recarga
+    expect(await outbox()).toEqual(["Ya podés retirar 2.500 unidades de Serum push."]);
+    await reg(premium, id, 1500, "PRODUCCION");
+    await run();
+    expect(await outbox()).toEqual(["Ya podés retirar 2.500 unidades de Serum push.", "Ya podés retirar 1.500 unidades de Serum push."]);
+    // El trabajo de Codificado que nace de un traspaso hereda el vínculo con el cliente (el aviso inmediato depende de él).
+    await q("update work_items set portal_client_id = $2::uuid where id = $1", [id, client.id]);
+    await reg(premium, id, 10, "CODIFICADO", randomUUID(), true);
+    expect((await q("select portal_client_id::text as c from work_items where parent_work_item_id = $1", [id]))[0]!.c).toBe(client.id);
+  });
 });

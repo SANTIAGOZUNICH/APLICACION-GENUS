@@ -130,6 +130,7 @@ export type ProductStage = {
     excess?: number;
     /** true si hay trabajos con unidades distintas: no se suma entre unidades. */
     mixedUnits: boolean;
+    productionGap?: number;
   };
   partialDelivery: boolean;
   /** Fecha de la última entrega final registrada por el último sector. */
@@ -230,6 +231,8 @@ export type StageContext = {
   /** Regularización de producción terminada (suma al finalizado; declara que Producción terminó lo que los registros no reflejan). */
   producedAdjustQty?: number;
   lastClientDeliveryAt?: string | null;
+  /** Trabajos finalizados explícitamente con faltante: no queda fabricación pendiente. */
+  closedShort?: boolean;
   /** Cantidad solicitada del pedido original (para saber si queda fabricación pendiente). */
   pedidoQ?: number | null;
 };
@@ -361,7 +364,7 @@ export function deriveProductStage(works: readonly WorkFact[], ctx: StageContext
   const reworkDown = down.some((w) => w.reworkOpen);
 
   // ENTREGADO derivado: el cliente retiró todo lo producido y no hay fabricación pendiente (sin cierre manual de Producción).
-  const manufacturingPending = ctx.pedidoQ != null && ctx.pedidoQ - produced > EPS;
+  const manufacturingPending = !ctx.closedShort && ctx.pedidoQ != null && ctx.pedidoQ - produced > EPS;
   const allTaken = clientQty > EPS && availableQty <= EPS && !manufacturingPending;
   if (allFinalDelivered && !reworkDown && (ctx.clientDelivered || allTaken || availableQty > EPS || clientQty <= EPS)) {
     const listoAt = lastDeliveryAt;

@@ -108,6 +108,12 @@ export async function findPedidoWorkIds(db: SqlExec, pedidoIds: string[]): Promi
   return rows.map((r) => String(r.id));
 }
 
+const isClosedByLastEvent = (events: Row[], id: string): boolean =>
+  events
+    .filter((e) => e.work_item_id === id && (e.type === "WORK_CLOSED" || e.type === "WORK_REOPENED"))
+    .sort((a, b) => new Date(a.created_at as string).getTime() - new Date(b.created_at as string).getTime())
+    .at(-1)?.type === "WORK_CLOSED";
+
 export type ClientFacts = { works: RawWorkRow[]; deliveries: RawDeliveryRow[]; events: RawEventRow[]; marks: RawMarkRow[]; pedidos: RawPedidoRow[]; clientDeliveries: RawClientDeliveryRow[]; productionAdjustments: RawProductionAdjustmentRow[] };
 
 const CANCELLED_WORK = sql`(w2.operational_cancelled_at is not null or w2.operational_status = 'cancelado' or w2.status::text = 'CANCELADO')`;
@@ -182,7 +188,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
      where w.id in (${list}) and ${LIVE}`)).rows as Row[];
   const events = (await db.execute(sql`
     select work_item_id::text as work_item_id, type, created_at from operational_events
-     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION', 'SENT_TO_ENVASADO')`)).rows as Row[];
+     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION', 'SENT_TO_ENVASADO', 'WORK_CLOSED', 'WORK_REOPENED')`)).rows as Row[];
   // Entregas FINALES al cliente vigentes (mismo criterio que el calendario interno de Entregas).
   const lines = (await db.execute(sql`
     select l.id::text as id, l.work_item_id::text as work_item_id, l.actual_delivered_at as at, l.quantity::float8 as quantity, coalesce(l.unit, d.unit) as unit
@@ -238,6 +244,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         product: String(r.product ?? ""),
         sector: String(r.sector) as PortalWorkSector,
         operationalStatus: String(r.operational_status ?? "pendiente"),
+        explicitlyClosed: isClosedByLastEvent(events, String(r.id)),
         source: str(r.source),
         createdAt: isoOrNull(r.created_at),
         completedAt: isoOrNull(r.completed_at),
