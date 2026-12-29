@@ -304,10 +304,11 @@ export async function prepareRemitoFromDelivery(actor: RemitoActor, input: Prepa
     // informar para que Producción las complete — nunca se dividen cajas ni se inventa un embalaje.
     let groups: DeliveryPackingGroup[];
     if (input.packingGroups !== undefined) {
-      // Las cajas pueden sumar menos que lo remitido (unidades sueltas), nunca más.
-      const chk = validateDeliveryPacking(input.packingGroups ?? [], quantity, { lenient: true });
+      // Las cajas deben sumar lo remitido; solo pueden sumar menos en la medida de las unidades SUELTAS que la entrega tiene.
+      const loose = d.availableGroups.length > 0 ? Math.max(0, d.available - packingTotals(d.availableGroups).unidades) : 0;
+      let chk = validateDeliveryPacking(input.packingGroups ?? [], quantity, { lenient: true });
+      if (chk.ok && chk.groups.length > 0 && (chk.unidades > quantity + EPS || quantity - chk.unidades > loose + EPS)) chk = validateDeliveryPacking(input.packingGroups ?? [], quantity);
       if (!chk.ok) throw new OrdersValidationError(chk.error);
-      if (chk.unidades > quantity + EPS) throw new OrdersValidationError(`Las cajas suman ${fmt(chk.unidades)} u. y se remiten ${fmt(quantity)} u.`);
       groups = chk.groups;
     } else if (Math.abs(quantity - d.available) <= EPS) {
       // Si las cajas de la entrega no suman lo entregado (diferencia por conciliar), el borrador lleva las unidades reales y las cajas quedan

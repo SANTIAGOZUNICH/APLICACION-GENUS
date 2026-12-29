@@ -167,7 +167,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas flexibles en Postgres real${PROBLEM 
     const [d1] = (await rem.listDeliveriesOfWork(id)).deliveries;
     const actor = { email: prod.email, sector: prod.sector, displayName: prod.displayName } as never;
     const a = await rem.prepareRemitoFromDelivery(actor, { deliveryLineId: d1!.deliveryLineId });
-    expect(a.remito.lines[0]).toMatchObject({ totalUnits: 400, cajas1: 0 }); // 400 u. reales; sin cajas inventadas
+    // 400 u. reales: las 3 cajas informadas y 100 sueltas, sin inventar cajas.
+    expect(a.remito.lines[0]).toMatchObject({ totalUnits: 400, cajas1: 3, unidades1: 100, extraCajas: [{ cajas: 0, unidades: 100, sueltas: true }] });
     await expect(rem.prepareRemitoFromDelivery(actor, { deliveryLineId: d1!.deliveryLineId })).rejects.toThrow();
     const svc = await import("@/lib/planning/internal-deliveries-service");
     await expect(svc.cancelInternalDelivery(prod as never, { kind: "PRODUCCION", id: d1!.deliveryLineId, reason: "x" })).rejects.toThrow(/No se puede cancelar/);
