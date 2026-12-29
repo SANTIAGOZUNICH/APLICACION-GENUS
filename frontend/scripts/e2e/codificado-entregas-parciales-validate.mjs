@@ -115,7 +115,7 @@ try {
   const ls = await lines(ids.child);
   check("3) tres entregas independientes (800 + 600 + 650 = 2.050), cada una con su desglose", ls.length === 3 && ls.map((l) => l.quantity).join() === "800,600,650" && JSON.stringify(ls[2].packing_groups) === JSON.stringify([{ cajas: 6, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]));
   const done = (await q("select operational_status from work_items where id = $1", [ids.child]))[0].operational_status;
-  check("   al completar lo recibido (2.050 > 2.000 pedidas) el trabajo queda entregado y no hubo bloqueo por superar lo solicitado", done === "entregado");
+  check("   al entregar todo lo recibido (2.050 > 2.000 pedidas) no hubo bloqueo y el trabajo sigue abierto: finalizar es explícito", done !== "entregado");
 
   // entrega sin cajas / validación de diferencias (otro trabajo no hace falta: se prueba por API en el trabajo completo)
   const over = await codApi.post(`/api/v1/work-items/${ids.child}/codificado`, { data: { action: "deliver", deliverQuantity: 10, idempotencyKey: `${randomUUID()}-x`, deliveryPackingGroups: null } });
@@ -167,8 +167,7 @@ try {
   const cod2 = await login(E2E_USERS.codificado);
   const c2 = cod2.page;
   await c2.getByRole("button", { name: /Ver como lista/ }).click({ timeout: 60_000 }).catch(() => undefined);
-  await nav(c2, "Entregados").catch(() => undefined);
-  await c2.getByRole("tab", { name: /Entregad/ }).click({ timeout: 5_000 }).catch(() => undefined);
+  // El trabajo sigue en Pendientes: entregar parciales no lo finaliza.
   await c2.getByRole("button", { name: /^Abrir/ }).first().click({ timeout: 60_000 });
   await c2.locator("[data-testid=wd-list]").waitFor({ timeout: 30_000 });
   const rowsAfter = await c2.locator("[data-testid=wd-row]").evaluateAll((els) => els.map((e) => [e.getAttribute("data-status"), e.textContent.replace(/\s+/g, " ")]));
