@@ -195,6 +195,14 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (resource === "me_salidas" && ME_STOCK_FIELDS.has(c.field) && row.updatedAt !== c.expectedVersion) return void (results[i] = { ok: false, code: "CONFLICT", message: "Otro usuario modificó este registro mientras editabas. Recargá y revisá antes de guardar." });
       const v = validateMeSheetValue(resource, c.field, c.value);
       if (!v.ok) return void (results[i] = { ok: false, code: "INVALID", message: v.message });
+      // INFORMACIÓN DESACTUALIZADA: la persona escribió en una celda que VEÍA vacía, pero otra sesión ya la completó. No se pisa en silencio el dato ajeno
+      // (típico: dos personas cargan la misma fila en blanco con las pantallas sin refrescar). Se rechaza ese cambio y la planilla se actualiza; sin falsos
+      // conflictos: solo aplica cuando el cliente informa explícitamente que la celda estaba vacía y hoy tiene otro valor.
+      if ((resource === "me_ingresos" || resource === "me_inventario") && c.expectedValue === "" && c.field !== "stockTotal" && c.field !== "bultosStock") {
+        const cur = (row as Record<string, unknown>)[c.field];
+        const curEmpty = cur == null || (typeof cur === "string" && cur.trim() === "") || (typeof cur === "number" && cur === 0);
+        if (!curEmpty && String(cur) !== String(v.value ?? "")) return void (results[i] = { ok: false, code: "CONFLICT", message: "Esa celda ya fue completada desde otra sesión: se actualizó la fila y no se pisó nada." });
+      }
       if (resource === "me_inventario" && ME_INVENTARIO_OPERATION_FIELDS.has(c.field)) {
         // CÓDIGO / CANTIDAD TOTAL / BULTOS no son datos del material: son operaciones (renombrar, ajustar) que se aplican abajo.
         ops.push({ i, c, row, value: v.value });

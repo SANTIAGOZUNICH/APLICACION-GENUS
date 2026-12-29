@@ -35,8 +35,10 @@ export async function syncMeAfterWrite(
     if (input.resource === "me_inventario" && input.ids?.length) {
       const mats = await db.select({ id: invMeMaterials.id, payload: invMeMaterials.payload }).from(invMeMaterials).where(inArray(invMeMaterials.id, input.ids));
       for (const m of mats) {
-        const p = m.payload as { codigo?: string; ubicacion?: string };
+        const p = m.payload as { codigo?: string; ubicacion?: string; archived?: boolean };
         codes.add(normalizeMeCodigo(p.codigo ?? ""));
+        // Material eliminado (archivado) de Inventario ME: su asignación activa sale del mapa (el historial del mapa queda).
+        if (p.archived) { await unplaceMaterialFromMap(ubActor, m.id); continue; }
         // Escribir la ubicación, o completar el CÓDIGO de una fila que ya tenía ubicación y cantidad (en cualquier orden), la lleva al mapa.
         if (input.fields?.includes("ubicacion") && !String(p.ubicacion ?? "").trim()) await unplaceMaterialFromMap(ubActor, m.id); // ubicación borrada: sale del mapa, el stock no cambia
         else if (!input.fields || input.fields.includes("ubicacion") || input.fields.includes("codigo")) await syncMaterialToMap(ubActor, m.id, p.ubicacion ?? "");

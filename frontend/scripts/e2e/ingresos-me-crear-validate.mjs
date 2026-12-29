@@ -17,7 +17,9 @@ mkdirSync(OUT, { recursive: true });
 const results = [];
 const check = (name, ok, extra = "") => { results.push({ name, ok }); console.log(`${ok ? "OK  " : "FAIL"} ${name}${extra ? " — " + extra : ""}`); };
 const pool = new Pool({ connectionString: process.env.GENUS_E2E_DATABASE_URL });
-const q = async (t, p = []) => (await pool.query(t, p)).rows;
+pool.on("error", () => undefined); // una conexión ociosa que el servidor cerró no debe tumbar la prueba: el pool la descarta
+// Infraestructura de la prueba (no la aplicación): tras ~2 min sin consultas, el proxy local puede cerrar la conexión ociosa del pool; la consulta se repite UNA vez en otra conexión.
+const q = async (t, p = []) => { try { return (await pool.query(t, p)).rows; } catch (e) { if (!/Connection terminated|ECONNRESET|socket hang up/i.test(String(e?.message ?? e))) throw e; return (await pool.query(t, p)).rows; } };
 await assertMarkedDatabase(q);
 const NOWISO = new Date().toISOString();
 const N_ROWS = 130;
@@ -157,23 +159,35 @@ async function screenCodes(page) {
   for (let pass = 0; pass < 2; pass++) (await screenCodesOnce(page)).forEach((x) => all.add(x));
   return [...all].sort();
 }
+/**
+ * Recorre la hoja virtualizada de punta a punta con `scrollTo` (sin rueda del mouse: la rueda con desplazamiento suave y un paso mayor que la ventana
+ * visible salteaba filas y daba falsos «no está en pantalla»). Paso = media ventana; en cada posición espera a que se pinten las filas.
+ * `pick(rows)` recibe las filas visibles; si devuelve algo distinto de undefined, corta y lo devuelve.
+ */
+async function sweepGrid(page, kind, arg, cols) {
+  return page.evaluate(async ([G, kind, arg, cols]) => {
+    const cont = document.querySelector(`${G} .dsg-container`); if (!cont) return null;
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const txt = (row, c) => { const e = row.querySelector(`.genus-col-${c}`); return e ? (e.querySelector("input,textarea")?.value || e.innerText || "").trim() : ""; };
+    const out = new Set();
+    const step = Math.max(60, Math.floor(cont.clientHeight * 0.5));
+    let top = 0;
+    for (let guard = 0; guard < 2000; guard++) {
+      cont.scrollTo({ top, behavior: "instant" });
+      await raf(); await new Promise((r) => setTimeout(r, 50));
+      const rows = [...document.querySelectorAll(`${G} .dsg-row:not(.dsg-row-header)`)];
+      if (kind === "codes") rows.forEach((r) => { const x = txt(r, cols.c); if (/^ZZC-/.test(x)) out.add(x); });
+      else { const row = rows.find((r) => txt(r, cols.c) === arg); if (row) return { c: txt(row, cols.c), f: txt(row, cols.f), q: txt(row, cols.q), p: txt(row, cols.p) }; }
+      const max = cont.scrollHeight - cont.clientHeight;
+      if (top >= max - 2) break;
+      top = Math.min(top + step, max);
+    }
+    return kind === "codes" ? [...out].sort() : null;
+  }, [GRID, kind, arg, cols]);
+}
 async function screenCodesOnce(page) {
-  // Códigos ZZC escritos que se VEN en la planilla (sin usar el buscador: la hoja virtualiza, se recorre de punta a punta).
-  const out = new Set();
   const cCode = await colIdx(page, "código");
-  const box = await page.locator(`${GRID} .dsg-container`).first().boundingBox();
-  if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  for (let k = 0; k < 6; k++) await page.mouse.wheel(0, -20000);
-  await sleep(400);
-  for (let t = 0; t < 70; t++) {
-    const part = await page.evaluate(([G, c]) => [...document.querySelectorAll(`${G} .dsg-row:not(.dsg-row-header) .genus-col-${c}`)].map((e) => (e.querySelector("input,textarea")?.value || e.innerText || "").trim()).filter((x) => /^ZZC-/.test(x)), [GRID, cCode]);
-    part.forEach((x) => out.add(x));
-    const atEnd = await page.evaluate((G) => { const c = document.querySelector(`${G} .dsg-container`); return c.scrollTop + c.clientHeight >= c.scrollHeight - 4; }, GRID);
-    if (atEnd && t > 0) break;
-    await page.mouse.wheel(0, 500);
-    await sleep(180);
-  }
-  return [...out].sort();
+  return (await sweepGrid(page, "codes", null, { c: cCode })) ?? [];
 }
 async function draftClickType(page, colTitle, value, tablet = false, rowCode = null, fromEnd = false) {
   const c = await colIdx(page, colTitle);
@@ -270,18 +284,7 @@ async function screenRow(page, code) {
 }
 async function screenRowOnce(page, code) {
   const cs = { c: await colIdx(page, "código"), f: await colIdx(page, "fecha"), q: await colIdx(page, "cantidad"), p: await colIdx(page, "proveedor") };
-  for (let k = 0; k < 6; k++) await page.mouse.wheel(0, -20000);
-  await sleep(300);
-  for (let t = 0; t < 220; t++) {
-    const r = await page.evaluate(([G, cs, code]) => {
-      const txt = (row, c) => { const e = row.querySelector(`.genus-col-${c}`); return e ? (e.querySelector("input,textarea")?.value || e.innerText || "").trim() : ""; };
-      const row = [...document.querySelectorAll(`${G} .dsg-row:not(.dsg-row-header)`)].find((x) => txt(x, cs.c) === code);
-      return row ? { c: txt(row, cs.c), f: txt(row, cs.f), q: txt(row, cs.q), p: txt(row, cs.p) } : null;
-    }, [GRID, cs, code]);
-    if (r) return r;
-    await page.mouse.wheel(0, 300); await sleep(140);
-  }
-  return null;
+  return sweepGrid(page, "row", code, cs);
 }
 const dmy = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso ?? "") ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "");
 /** Contenido EXACTO: lo que muestra la pantalla == lo que hay en PostgreSQL (código, fecha, cantidad, proveedor) para las filas dadas. */
@@ -412,6 +415,21 @@ try {
   { const have = new Set((await dbRows()).map((r) => r.c)); console.log("[dbg] S7 faltan en BD:", JSON.stringify(both.filter((c) => !have.has(c)))); console.log("[dbg] S7 filas BD con datos:", JSON.stringify((await q(`select load_seq, payload->>'codigo' c, payload->>'cantidad' qn from inv_me_ingresos where coalesce(payload->>'codigo','')<>'' or coalesce(payload->>'cantidad','')<>'' order by load_seq`)).map((r) => `${r.load_seq}:${r.c}:${r.qn}`))); }
   const s7a = await waitScreenHas(u.page, both, 60_000);
   const s7b = await waitScreenHas(u2.page, both, 60_000);
+  if (!(s7a.ok && s7b.ok) && process.env.DIAG_SCREEN) {
+    for (const [name, pg, st] of [["dep", u.page, s7a], ["gen", u2.page, s7b]]) {
+      if (st.ok) continue;
+      const miss = both.filter((c) => !st.scr.includes(c));
+      console.log(`[diag S7b] ${name}: faltan`, JSON.stringify(miss));
+      const sample = await pg.evaluate(async () => { const r = await fetch("/api/v1/inventory?resource=me_ingresos&includeAnulado=true", { cache: "no-store" }); const j = await r.json(); return (j.data ?? []).filter((x) => /^ZZC-/.test(x.codigo ?? "")).length; });
+      console.log(`[diag S7b] ${name}: filas ZZC en la lista del servidor:`, sample);
+      for (let k = 0; k < 4; k++) {
+        const info = await pg.evaluate(([G]) => { const c = document.querySelector(`${G} .dsg-container`); return { sh: c.scrollHeight, ch: c.clientHeight, st: c.scrollTop }; }, [GRID]);
+        const again = await screenCodes(pg);
+        console.log(`[diag S7b] ${name}: reescaneo ${k}: ${again.length} filas ZZC; faltan`, JSON.stringify(miss.filter((c) => !again.includes(c))), JSON.stringify(info));
+        await sleep(12_000);
+      }
+    }
+  }
   check("S7b) ambos ven las 30 filas (sin recargar)", s7a.ok && s7b.ok, `dep=${s7a.scr.length} gen=${s7b.scr.length}`);
   const dups = await q(`select payload->>'codigo' c, count(*)::int n from inv_me_ingresos where payload->>'codigo' like '${TAGC}-%' group by 1 having count(*)>1`);
   check("S7c) sin filas duplicadas", dups.length === 0, JSON.stringify(dups.slice(0, 3)));
