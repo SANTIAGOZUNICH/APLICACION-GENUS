@@ -1,5 +1,7 @@
 "use client";
 
+import { PartialDeliveriesSection } from "../components/partial-deliveries-section";
+import { isNativeWorkItemId } from "@/lib/planning/work-item-cell-edit";
 import { ExcelOrList, excelCol } from "../components/operational-ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkItem } from "@/types/operational/work-item";
@@ -426,6 +428,16 @@ export function CodificadoOperationalView() {
             : "Todavía no hay entregas desde Codificado."}
         </p>
       ) : (
+        <>
+        <div className="mt-4 grid gap-3 lg:grid-cols-2" data-testid="codificado-partial-cards">
+          {list.filter((i) => isNativeWorkItemId(i.id)).map((i) => (
+            <article key={i.id} className="rounded-xl border border-white/10 bg-[#10304a] p-3 text-white">
+              <p className="font-bold leading-snug">{displayField(i.product)}</p>
+              <p className="mb-2 text-xs text-[#9fb8c8]">{displayField(i.client)}</p>
+              <PartialDeliveriesSection workItemId={i.id} />
+            </article>
+          ))}
+        </div>
         <ExcelOrList
           tableId="codificado"
           rows={list}
@@ -433,7 +445,7 @@ export function CodificadoOperationalView() {
           columns={[
             excelCol("producto", "Producto", (i: (typeof list)[number]) => displayField(i.product)),
             excelCol("cliente", "Cliente", (i: (typeof list)[number]) => displayField(i.client)),
-            excelCol("cantidad", "Cant.", (i: (typeof list)[number]) => (receipts.receivedByItem.has(i.id) ? `Recibidas ${receipts.receivedByItem.get(i.id)} de ${progressMap[i.id]?.packagingTotalUnits ?? i.packagingTotalUnits ?? "—"}` : String(progressMap[i.id]?.packagingTotalUnits ?? i.packagingTotalUnits ?? (Number.parseFloat(getFinishedQty(i.id) || i.quantity || "") || "—")))),
+            excelCol("cantidad", "Cant.", (i: (typeof list)[number]) => (receipts.receivedByItem.has(i.id) ? `Recibidas ${receipts.receivedByItem.get(i.id)}` : String(progressMap[i.id]?.packagingTotalUnits ?? i.packagingTotalUnits ?? (Number.parseFloat(getFinishedQty(i.id) || i.quantity || "") || "—")))),
             excelCol("origen", "Origen", (i: (typeof list)[number]) => codificadoOriginLabel(i)),
             excelCol("estado", "Estado", (i: (typeof list)[number]) => i.status.replace(/_/g, " ")),
             {
@@ -482,7 +494,7 @@ export function CodificadoOperationalView() {
                     <td className="hidden py-2 pr-2 md:table-cell">
                       <span className="line-clamp-2">{displayField(item.client)}</span>
                     </td>
-                    <td className="py-2 tabular-nums">{receipts.receivedByItem.has(item.id) ? `Recibidas ${receipts.receivedByItem.get(item.id)} de ${total}` : total}</td>
+                    <td className="py-2 tabular-nums">{receipts.receivedByItem.has(item.id) ? `Recibidas ${receipts.receivedByItem.get(item.id)}` : total}</td>
                     <td className="hidden py-2 text-xs lg:table-cell">
                       {codificadoOriginLabel(item)}
                     </td>
@@ -501,6 +513,7 @@ export function CodificadoOperationalView() {
           </table>
         </div>
         </ExcelOrList>
+        </>
       )}
 
       <Dialog
@@ -577,6 +590,7 @@ export function CodificadoOperationalView() {
                   />
                 ) : null}
 
+                {isNativeWorkItemId(selected.id) && <div className="rounded-lg bg-[#10304a]"><PartialDeliveriesSection workItemId={selected.id} /></div>}
                 <WorkDeliveriesList workItemId={selected.id} tick={deliveriesTick} />
 
                 <PackagingQuantitiesBlock

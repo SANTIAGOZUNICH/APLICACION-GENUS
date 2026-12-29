@@ -25,6 +25,7 @@ import { isNativeWorkItemId, isWorkItemReported, MIN_WORK_ITEM_REASON, workItemR
 import { VIEW_ARCHIVE_TOOLTIP } from "@/lib/work-view-archive";
 import type { WorkItem } from "@/types/operational/work-item";
 import { usePreviewSession } from "@/features/os/session/preview-context";
+import { PartialDeliveriesSection } from "./partial-deliveries-section";
 import { useRequiredWorkspace } from "@/features/os/workspace/workspace-provider";
 import { useReloadWorkItemPriorities, useWorkItemPrioritiesAvailable, useWorkItemSemanasPriority } from "../hooks/use-work-item-priorities";
 import type { useWorkItemCellEditing } from "../hooks/use-work-item-cells";
@@ -523,6 +524,8 @@ export function WorkItemCard(props: WorkItemCardsProps & { item: WorkItem }) {
         )}
       </div>
 
+      {variant === "envasado" && !archived && isNativeWorkItemId(item.id) && <PartialDeliveriesSection workItemId={item.id} />}
+
       {(isProduccion || item.notes) && (
         <div className="text-[12px] text-[#cfe0ea]">
           <div className={T.label}>Observación de planificación</div>
@@ -544,7 +547,7 @@ export function WorkItemCard(props: WorkItemCardsProps & { item: WorkItem }) {
 
       {!props.hideActions && <div className="mt-auto flex flex-wrap gap-1.5 border-t border-white/10 pt-2">
         <ActionButton label={archived || transferred || props.readOnly ? "Ver detalle" : "Ver / Registrar avance"} variant="neutral" onClick={() => onSelectItem(item)} />
-        {variant === "envasado" && !archived && !transferred && !isProduccion && (
+        {variant === "envasado" && !archived && !transferred && !isProduccion && !isNativeWorkItemId(item.id) && (
           <ActionButton label="Entregar parcial" variant="approve" onClick={() => onSelectItem(item, "partial")} />
         )}
         {/* Mismas condiciones que la lista clásica (solo Envasado archiva/restaura de su vista). */}

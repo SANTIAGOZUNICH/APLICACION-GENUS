@@ -360,6 +360,11 @@ export function usePreviewContext(): PreviewContextValue {
   return ctx;
 }
 
+/** Para piezas embebidas en tarjetas que también se renderizan sin sesión (vistas de diseño): null = no mostrar. */
+export function useOptionalPreviewSession() {
+  return useContext(PreviewContext)?.session ?? null;
+}
+
 export function usePreviewSession(): PreviewSession {
   const { session } = usePreviewContext();
   if (!session) {

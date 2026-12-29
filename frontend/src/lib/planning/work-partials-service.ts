@@ -74,43 +74,63 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sum = (xs: Array<{ quantity: number }>) => xs.reduce((s, x) => s + Number(x.quantity), 0);
 const fmtFor = (unit: string, n: number) => (isIntegerUnit(unit) ? String(Math.round(n)) : formatQty(n));
 
-async function load(tx: Tx, id: string, lock = false) {
-  if (!UUID.test(id)) throw new PlanningValidationError("Identificador de trabajo inválido.");
-  const q = tx.select().from(workItems).where(and(eq(workItems.id, id), isNull(workItems.deletedAt)));
-  const [row] = await (lock ? q.for("update") : q).limit(1);
-  if (!row) throw new PlanningNotFoundError("Trabajo no encontrado.");
-  const lines = await tx.select().from(workItemDeliveryLines).where(eq(workItemDeliveryLines.workItemId, id)).orderBy(asc(workItemDeliveryLines.createdAt));
-  const transfers = await tx.select().from(workItemCodificadoTransfers).where(eq(workItemCodificadoTransfers.workItemId, id)).orderBy(asc(workItemCodificadoTransfers.seq));
-  const incoming = row.parentWorkItemId
-    ? await tx.select().from(workItemCodificadoTransfers).where(and(eq(workItemCodificadoTransfers.workItemId, row.parentWorkItemId), eq(workItemCodificadoTransfers.status, "ACTIVA")))
+type Line = typeof workItemDeliveryLines.$inferSelect;
+type Transfer = typeof workItemCodificadoTransfers.$inferSelect;
+type Row = typeof workItems.$inferSelect;
+
+/** Estado de uno o varios trabajos con un número FIJO de consultas (las tarjetas se piden por lote). */
+async function loadMany(tx: Tx, ids: string[], lock = false) {
+  if (!ids.length) return [];
+  if (ids.some((id) => !UUID.test(id))) throw new PlanningValidationError("Identificador de trabajo inválido.");
+  const q = tx.select().from(workItems).where(and(inArray(workItems.id, ids), isNull(workItems.deletedAt)));
+  const rows: Row[] = await (lock ? q.for("update") : q);
+  const lines: Line[] = await tx.select().from(workItemDeliveryLines).where(inArray(workItemDeliveryLines.workItemId, ids)).orderBy(asc(workItemDeliveryLines.createdAt));
+  const transfers: Transfer[] = await tx.select().from(workItemCodificadoTransfers).where(inArray(workItemCodificadoTransfers.workItemId, ids)).orderBy(asc(workItemCodificadoTransfers.seq));
+  const parents = rows.map((r) => r.parentWorkItemId).filter((x): x is string => Boolean(x));
+  const incoming: Transfer[] = parents.length
+    ? await tx.select().from(workItemCodificadoTransfers).where(and(inArray(workItemCodificadoTransfers.workItemId, parents), eq(workItemCodificadoTransfers.status, "ACTIVA")))
     : [];
-  const [mark] = await tx
-    .select({ type: operationalEvents.type })
+  const marks: Array<{ workItemId: string; type: string }> = await tx
+    .select({ workItemId: operationalEvents.workItemId, type: operationalEvents.type })
     .from(operationalEvents)
-    .where(and(eq(operationalEvents.workItemId, id), inArray(operationalEvents.type, ["WORK_CLOSED", "WORK_REOPENED"])))
-    .orderBy(desc(operationalEvents.createdAt))
-    .limit(1);
-  const activeLines = lines.filter((l: { status: string }) => l.status === "ACTIVA");
-  const activeTransfers = transfers.filter((t: { status: string }) => t.status === "ACTIVA");
-  const own = sum(activeLines);
-  const toCod = sum(activeTransfers);
-  const received: number | null = row.parentWorkItemId ? sum(incoming) : null;
-  const finished = parseQuantity(row.finishedQty, row.unit);
-  const closed = row.operationalStatus === "entregado" || (row.operationalStatus === "completo" && mark?.type === "WORK_CLOSED");
-  return { row, lines, transfers, own, toCod, delivered: own + toCod, received, finished, closed };
+    .where(and(inArray(operationalEvents.workItemId, ids), inArray(operationalEvents.type, ["WORK_CLOSED", "WORK_REOPENED"])))
+    .orderBy(desc(operationalEvents.createdAt));
+  return rows.map((row) => {
+    const l = lines.filter((x) => x.workItemId === row.id);
+    const t = transfers.filter((x) => x.workItemId === row.id);
+    const own = sum(l.filter((x) => x.status === "ACTIVA"));
+    const toCod = sum(t.filter((x) => x.status === "ACTIVA"));
+    const received = row.parentWorkItemId ? sum(incoming.filter((x) => x.workItemId === row.parentWorkItemId)) : null;
+    const finished = parseQuantity(row.finishedQty, row.unit);
+    const mark = marks.find((m) => m.workItemId === row.id);
+    const closed = row.operationalStatus === "entregado" || (row.operationalStatus === "completo" && mark?.type === "WORK_CLOSED");
+    return { row, lines: l, transfers: t, own, toCod, delivered: own + toCod, received, finished, closed };
+  });
+}
+
+async function load(tx: Tx, id: string, lock = false) {
+  const [s] = await loadMany(tx, [id], lock);
+  if (!s) throw new PlanningNotFoundError("Trabajo no encontrado.");
+  return s;
 }
 
 type Loaded = Awaited<ReturnType<typeof load>>;
+type Changes = Array<{ deliveryId: string }>;
 
-async function buildView(tx: Tx, s: Loaded, actor: PlanningActor): Promise<WorkPartialsView> {
+async function loadChanges(tx: Tx, states: Loaded[]): Promise<Changes> {
+  const ids = states.flatMap((s) => [...s.lines, ...s.transfers].map((e) => e.id));
+  return ids.length ? tx.select({ deliveryId: internalDeliveryChanges.deliveryId }).from(internalDeliveryChanges).where(inArray(internalDeliveryChanges.deliveryId, ids)) : [];
+}
+
+function buildView(s: Loaded, changes: Changes, actor: PlanningActor): WorkPartialsView {
   const { row } = s;
   const unit = String(row.unit ?? "");
   const requested = parseQuantity(row.plannedQuantity, unit);
-  const produced = s.received != null ? Math.max(s.finished ?? 0, s.own) : s.finished;
+  // Lo que ya salió está necesariamente producido (no se muestra «sin dato» si hay entregas).
+  const made = Math.max(s.finished ?? 0, s.delivered);
+  const produced = s.finished == null && made <= 0 ? null : made;
   const real = Math.max(produced ?? 0, s.delivered);
-  const base = s.received ?? (s.finished != null ? Math.max(s.finished, s.delivered) : null);
-  const ids = [...s.lines, ...s.transfers].map((e: { id: string }) => e.id);
-  const changes: Array<{ deliveryId: string }> = ids.length ? await tx.select({ deliveryId: internalDeliveryChanges.deliveryId }).from(internalDeliveryChanges).where(inArray(internalDeliveryChanges.deliveryId, ids)) : [];
+  const base = s.received ?? produced;
   const version = (id: string) => changes.filter((c) => c.deliveryId === id).length;
   const entries: PartialEntry[] = [
     ...s.transfers.map((t: typeof workItemCodificadoTransfers.$inferSelect) => ({ id: t.id, kind: "CODIFICADO" as const, quantity: Number(t.quantity), at: t.deliveredAt.toISOString(), by: t.deliveredByName || t.deliveredBy, from: t.originSector, to: "CODIFICADO" as const, lote: t.lote, cancelled: t.status !== "ACTIVA", version: version(t.id) })),
@@ -147,9 +167,10 @@ async function buildView(tx: Tx, s: Loaded, actor: PlanningActor): Promise<WorkP
   };
 }
 
+const canView = (actor: PlanningActor, itemSector: string) => canActorDeliverItem(sectorOf(actor), itemSector) || sectorOf(actor) === "CODIFICADO";
+
 function assertCanView(actor: PlanningActor, itemSector: string) {
-  const s = sectorOf(actor);
-  if (canActorDeliverItem(s, itemSector) || s === "CODIFICADO") return;
+  if (canView(actor, itemSector)) return;
   throw new PlanningForbiddenError("No tenés permiso para ver las entregas de este trabajo.");
 }
 
@@ -157,7 +178,16 @@ export async function getWorkPartials(workItemId: string, actor: PlanningActor):
   const db = getDb();
   const s = await load(db, norm(workItemId));
   assertCanView(actor, s.row.sector);
-  return buildView(db, s, actor);
+  return buildView(s, await loadChanges(db, [s]), actor);
+}
+
+/** Tarjetas: varios trabajos en una sola lectura. Los que el actor no puede ver (o ya no existen) se omiten. */
+export async function getWorkPartialsBatch(workItemIds: string[], actor: PlanningActor): Promise<WorkPartialsView[]> {
+  const db = getDb();
+  const ids = [...new Set(workItemIds.map(norm).filter((id) => UUID.test(id)))].slice(0, 200);
+  const states = (await loadMany(db, ids)).filter((s) => canView(actor, s.row.sector));
+  const changes = await loadChanges(db, states);
+  return states.map((s) => buildView(s, changes, actor));
 }
 
 export async function registerWorkPartial(
