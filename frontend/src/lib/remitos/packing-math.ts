@@ -66,6 +66,14 @@ export function summarizePackingGroups(groups: PackingGroup[]): PackingSummary {
   return { totalCajas, totalEmbalado, groups: normalized };
 }
 
+/** Renglón de remito de `quantity` unidades: sus cajas y, si las cajas suman menos, las unidades sueltas. Sin cajas: nada que repartir. */
+export function remitoSlotsWithLoose(groups: PackingGroup[], quantity: number) {
+  const slots = packingGroupsToRemitoSlots(groups);
+  const boxed = normalizePackingGroups(groups).reduce((a, g) => a + g.cajas * g.unidadesPorCaja, 0);
+  const loose = Math.round((quantity - boxed) * 1000) / 1000;
+  return boxed > 0 && loose > 0 ? { ...slots, extraCajas: [...slots.extraCajas, { cajas: 0, unidades: loose, sueltas: true }] } : slots;
+}
+
 export function packingGroupsToRemitoSlots(groups: PackingGroup[]): {
   cajas1: number;
   unidades1: number;

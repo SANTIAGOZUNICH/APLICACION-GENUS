@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { getDb, remitoLineLockKey, withAdvisoryLocks } from "@/lib/db/client";
 import { OrdersValidationError } from "@/lib/orders/types";
-import { packingGroupsToRemitoSlots } from "./packing-math";
+import { packingGroupsToRemitoSlots, remitoSlotsWithLoose } from "./packing-math";
 import { describeDeliveryPacking } from "./delivery-packing";
 import { groupDeliveries, type EligibleDelivery, type RemitoPreviewGroup } from "./delivery-grouping";
 export { groupDeliveries };
@@ -30,7 +30,7 @@ export async function listEligibleDeliveries(opts: { lineIds?: string[] } = {}):
   const list = await listAvailableDeliveries(opts);
   return list.map((d) => {
     const partial = d.remitted > 1e-6; // ya salió una parte: las cajas del saldo no se pueden asumir
-    const groups = partial ? [] : d.packingGroups;
+    const groups = d.availableGroups;
     return {
       deliveryLineId: d.deliveryLineId,
       workItemId: d.workItemId,
@@ -53,7 +53,7 @@ export async function listEligibleDeliveries(opts: { lineIds?: string[] } = {}):
       packingGroups: groups,
       boxesText: describeDeliveryPacking(groups),
       packingSource: partial ? "NINGUNA" : d.packingSource,
-      packingWarning: partial ? `Ya se remitieron ${d.remitted} de ${d.delivered} u.: las cajas del saldo (${d.available} u.) se completan al preparar el remito.` : d.packingWarning,
+      packingWarning: partial && groups.length === 0 ? `Ya se remitieron ${d.remitted} de ${d.delivered} u.: las cajas del saldo (${d.available} u.) se completan al preparar el remito.` : d.packingWarning,
       packingSuggested: partial ? [] : d.packingSuggested,
       deliveredBy: d.deliveredBy,
       deliveryRemito: null,
@@ -89,7 +89,7 @@ export async function createRemitoDraftsFromDeliveries(actor: RemitoActor, lineI
     const skipped = [...missing];
     for (const g of groups) {
       for (const l of g.lines) {
-        const slots = packingGroupsToRemitoSlots(l.packingGroups);
+        const slots = remitoSlotsWithLoose(l.packingGroups, l.quantity);
         // La entrega completa y todavía sin remitir conserva la clave histórica; el saldo de una entrega ya remitida en parte lleva clave propia.
         const whole = !(l.remittedQuantity && l.remittedQuantity > 1e-6);
         const input: RemitoApprovalInput = {

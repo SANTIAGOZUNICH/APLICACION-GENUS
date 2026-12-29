@@ -28,7 +28,7 @@ export function lineTotalUnitsFromCajas(
     "cajas1" | "unidades1" | "cajas2" | "unidades2" | "cajas3" | "unidades3" | "extraCajas"
   >
 ): number {
-  return lineCajaCombos(line).reduce((s, c) => s + (c.cajas || 0) * (c.unidades || 0), 0);
+  return lineCajaCombos(line).reduce((s, c) => s + (c.sueltas ? c.unidades || 0 : (c.cajas || 0) * (c.unidades || 0)), 0);
 }
 
 export function lineTotalCajas(

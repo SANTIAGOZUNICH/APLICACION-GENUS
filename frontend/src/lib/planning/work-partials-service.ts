@@ -14,6 +14,7 @@ import { DELIVERY_EPSILON, formatQty, parseQuantity } from "@/lib/planning/circu
 import { transferToCodificadoDurable } from "@/lib/planning/codificado-transfer-service";
 import { deliverFromCodificadoDurable } from "@/lib/planning/codificado-handoff-service";
 import { deliverWorkDurable } from "@/lib/planning/work-item-progress-repository";
+import { validateDeliveryPacking, type DeliveryPackingGroup } from "@/lib/remitos/delivery-packing";
 import { isIntegerUnit } from "@/lib/utils/ar-number-parsing";
 import type { SectorId } from "@/types/operational/sector";
 import type { PlanningActor } from "@/lib/planning/types";
@@ -36,6 +37,7 @@ export type PartialEntry = {
   to: PartialDestination;
   lote: string | null;
   cancelled: boolean;
+  packingGroups: DeliveryPackingGroup[];
   /** Versión para corregir/anular sin pisar a otro usuario. */
   version: number;
 };
@@ -64,7 +66,11 @@ export type WorkPartialsView = {
   canClose: boolean;
   canReopen: boolean;
   entries: PartialEntry[];
+  /** Solo receptor: cada envío recibido de Envasado, con sus cajas. */
+  incoming: Array<{ quantity: number; at: string; packingGroups: DeliveryPackingGroup[] }>;
 };
+
+const asGroups = (raw: unknown): DeliveryPackingGroup[] => (Array.isArray(raw) ? (raw as DeliveryPackingGroup[]) : []);
 
 const norm = (raw: string) => String(raw ?? "").trim().replace(/^native:/, "");
 const sectorOf = (a: PlanningActor) => String(a.sector ?? "").toUpperCase();
@@ -107,7 +113,7 @@ async function loadMany(tx: Tx, ids: string[], lock = false) {
     const closed = row.operationalStatus === "entregado" || (row.operationalStatus === "completo" && mark?.type === "WORK_CLOSED");
     // Entrega histórica o sincronizada SIN renglones: no hay cantidad que respalde saldo ni faltante, y no se reabre (duplicaría unidades).
     const untracked = own <= 0 && aggregates.some((a) => a.workItemId === row.id);
-    return { row, lines: l, transfers: t, own, toCod, delivered: own + toCod, received, finished, closed, untracked };
+    return { row, incoming: incoming.filter((x) => x.workItemId === row.parentWorkItemId), lines: l, transfers: t, own, toCod, delivered: own + toCod, received, finished, closed, untracked };
   });
 }
 
@@ -136,8 +142,8 @@ function buildView(s: Loaded, changes: Changes, actor: PlanningActor): WorkParti
   const base = s.received ?? produced;
   const version = (id: string) => changes.filter((c) => c.deliveryId === id).length;
   const entries: PartialEntry[] = [
-    ...s.transfers.map((t: typeof workItemCodificadoTransfers.$inferSelect) => ({ id: t.id, kind: "CODIFICADO" as const, quantity: Number(t.quantity), at: t.deliveredAt.toISOString(), by: t.deliveredByName || t.deliveredBy, from: t.originSector, to: "CODIFICADO" as const, lote: t.lote, cancelled: t.status !== "ACTIVA", version: version(t.id) })),
-    ...s.lines.map((l: typeof workItemDeliveryLines.$inferSelect) => ({ id: l.id, kind: "PRODUCCION" as const, quantity: Number(l.quantity), at: l.createdAt.toISOString(), by: l.deliveredBy, from: String(l.sourceSector), to: "PRODUCCION" as const, lote: row.packagingLote, cancelled: l.status !== "ACTIVA", version: version(l.id) })),
+    ...s.transfers.map((t: typeof workItemCodificadoTransfers.$inferSelect) => ({ id: t.id, kind: "CODIFICADO" as const, quantity: Number(t.quantity), at: t.deliveredAt.toISOString(), by: t.deliveredByName || t.deliveredBy, from: t.originSector, to: "CODIFICADO" as const, lote: t.lote, cancelled: t.status !== "ACTIVA", packingGroups: asGroups(t.packingGroups), version: version(t.id) })),
+    ...s.lines.map((l: typeof workItemDeliveryLines.$inferSelect) => ({ id: l.id, kind: "PRODUCCION" as const, quantity: Number(l.quantity), at: l.createdAt.toISOString(), by: l.deliveredBy, from: String(l.sourceSector), to: "PRODUCCION" as const, lote: row.packagingLote, cancelled: l.status !== "ACTIVA", packingGroups: asGroups(l.packingGroups), version: version(l.id) })),
   ]
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
     .map((e, i) => ({ ...e, number: i + 1 }));
@@ -167,6 +173,7 @@ function buildView(s: Loaded, changes: Changes, actor: PlanningActor): WorkParti
     canClose: published && !s.closed && mine && real > 0,
     canReopen: s.closed && !s.untracked && isAdmin(actorSector),
     entries,
+    incoming: s.incoming.map((t: Transfer) => ({ quantity: Number(t.quantity), at: t.deliveredAt.toISOString(), packingGroups: asGroups(t.packingGroups) })),
   };
 }
 
@@ -194,22 +201,27 @@ export async function getWorkPartialsBatch(workItemIds: string[], actor: Plannin
 }
 
 export async function registerWorkPartial(
-  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean },
+  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean; packingGroups?: unknown },
   actor: PlanningActor
 ): Promise<WorkPartialsView> {
   const id = norm(input.workItemId);
   const quantity = Number(input.quantity);
   if (!Number.isFinite(quantity) || quantity <= 0) throw new PlanningValidationError("La cantidad a entregar debe ser mayor que 0.");
   if (String(input.idempotencyKey ?? "").length < 8) throw new PlanningValidationError("idempotencyKey inválida.");
+  // Las cajas pueden sumar menos que las unidades (sueltas), nunca más.
+  const boxes = validateDeliveryPacking(input.packingGroups ?? null, quantity, { lenient: true });
+  if (!boxes.ok) throw new PlanningValidationError(boxes.error);
+  if (boxes.unidades > quantity + DELIVERY_EPSILON) throw new PlanningValidationError(`Las cajas suman ${formatQty(boxes.unidades)} u. y la entrega es de ${formatQty(quantity)} u.`);
+  const packingGroups = boxes.groups.length ? boxes.groups : null;
   const s = await load(getDb(), id);
   if (s.closed) throw new PlanningValidationError("El trabajo está finalizado: pedí a Producción que lo reabra para seguir entregando.");
   if (input.destination === "CODIFICADO") {
-    await transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: input.idempotencyKey, confirmProduced: input.confirmProduced }, actor);
+    await transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: input.idempotencyKey, confirmProduced: input.confirmProduced, packingGroups }, actor);
   } else if (s.row.sector === "CODIFICADO") {
-    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey }, actor);
+    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups }, actor);
   } else {
     await deliverWorkDurable(
-      { workItemId: id, codigo: null, sourceSector: s.row.sector as SectorId, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: true, deliverQuantity: quantity, confirmProduced: input.confirmProduced, idempotencyKey: input.idempotencyKey },
+      { workItemId: id, codigo: null, sourceSector: s.row.sector as SectorId, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: true, deliverQuantity: quantity, confirmProduced: input.confirmProduced, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups },
       { email: actor.email, sector: actor.sector, displayName: actor.displayName }
     );
   }

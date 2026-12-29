@@ -128,6 +128,7 @@ function parseUnits(input: RemitoApprovalInput): {
     .map((e) => ({
       cajas: Math.max(0, Math.floor(Number(e.cajas) || 0)),
       unidades: Math.max(0, Math.floor(Number(e.unidades) || 0)),
+      ...(e.sueltas ? { sueltas: true } : {}),
     }))
     .filter((e) => e.cajas > 0 || e.unidades > 0);
 
@@ -282,6 +283,7 @@ function applyLinePatch(
     line.extraCajas = pl.extraCajas.map((e) => ({
       cajas: Math.max(0, Math.floor(Number(e.cajas) || 0)),
       unidades: Math.max(0, Math.floor(Number(e.unidades) || 0)),
+      ...(e.sueltas ? { sueltas: true } : {}),
     }));
   }
   const fromCajas = lineTotalUnitsFromCajas(line);

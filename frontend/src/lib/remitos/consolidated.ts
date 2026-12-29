@@ -6,7 +6,7 @@ import { getDb, remitoLineLockKey, withAdvisoryLocks } from "@/lib/db/client";
 import { OrdersValidationError } from "@/lib/orders/types";
 import { isIntegerUnit } from "@/lib/utils/ar-number-parsing";
 import { deliveryKey, loadDeliveriesByIds } from "./delivery-remittance";
-import { packingGroupsToRemitoSlots } from "./packing-math";
+import { remitoSlotsWithLoose } from "./packing-math";
 import { normalizeClientId } from "./grouping";
 import { getRemitoService, type RemitoActor } from "./remito-service";
 import type { RemitoApprovalInput, RemitoRecord } from "./types";
@@ -80,9 +80,9 @@ export async function createConsolidatedRemito(actor: RemitoActor, input: Consol
       if (isIntegerUnit(d.unit ?? "") && !Number.isInteger(q)) throw new OrdersValidationError(`Las unidades de «${d.product}» deben ser un número entero.`);
       if (q > d.available + EPS) throw new OrdersValidationError(`De «${d.product}» solo hay ${fmt(d.available)} u. disponibles para remitir (recibidas ${fmt(d.delivered)}, ya en remitos ${fmt(d.remitted)}).`);
       const whole = Math.abs(q - d.delivered) <= EPS && d.remitted <= EPS;
-      // Cajas: solo si se remite TODA la entrega y su desglose cierra; una parte queda sin cajas (no se dividen ni se inventan).
-      const groups = whole && d.packingGroups.reduce((s, g) => s + g.cajas * g.unidadesPorCaja, 0) === q ? d.packingGroups : [];
-      const slots = packingGroupsToRemitoSlots(groups);
+      // Cajas: si se remite todo lo que queda, van las cajas que quedan (la diferencia son sueltas); una parte queda sin cajas (no se dividen).
+      const groups = Math.abs(q - d.available) <= EPS && d.availableGroups.reduce((s, g) => s + g.cajas * g.unidadesPorCaja, 0) <= q + EPS ? d.availableGroups : [];
+      const slots = remitoSlotsWithLoose(groups, q);
       lines.push({
         workItemId: keyFor(id, whole),
         clientId: d.client,

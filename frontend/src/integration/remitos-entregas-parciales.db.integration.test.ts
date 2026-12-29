@@ -100,9 +100,9 @@ describe.skipIf(Boolean(PROBLEM))(`Remitos por entrega parcial y auditoría del 
     expect(part.available).toBe(150);
     await expect(r.prepareRemitoFromDelivery(asRemitoActor(prod), { deliveryLineId: d3!.deliveryLineId, quantity: 200 })).rejects.toThrow(/Solo quedan 150 u\./);
     await expect(r.prepareRemitoFromDelivery(asRemitoActor(prod), { deliveryLineId: d3!.deliveryLineId, quantity: 150, packingGroups: [{ cajas: 1, unidadesPorCaja: 100 }] })).rejects.toThrow(/Las cajas suman 100 u\./); // cajas inconsistentes
-    // sin cajas informadas en un remito parcial: no se inventan (el borrador queda para completar)
+    // el SALDO lleva exactamente las cajas que quedaban (4×100 + 1×50 menos 3×100), sin inventar ninguna
     const rest = await r.prepareRemitoFromDelivery(asRemitoActor(prod), { deliveryLineId: d3!.deliveryLineId, quantity: 150 });
-    expect(rest.remito.lines[0]).toMatchObject({ totalUnits: 150, cajas1: 0 });
+    expect(rest.remito.lines[0]).toMatchObject({ totalUnits: 150, cajas1: 1, unidades1: 100, cajas2: 1, unidades2: 50 });
     expect(rest.available).toBe(0);
     t = (await r.listDeliveriesOfWork(id)).totals;
     expect(t).toMatchObject({ remitted: 1850, available: 0 });

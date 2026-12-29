@@ -42,3 +42,27 @@ export function samePacking(a: ReadonlyArray<DeliveryPackingGroup> | null | unde
   const key = (l: ReadonlyArray<DeliveryPackingGroup> | null | undefined) => mergePackingGroups([l]).map((g) => `${g.cajas}x${g.unidadesPorCaja}`).join("|");
   return key(a) === key(b);
 }
+
+/**
+ * Cajas que QUEDAN de una entrega después de remitir una parte. Solo si es exacto: cada renglón remitido usa cajas que la entrega
+ * tiene, y sus unidades sueltas salen de las sueltas. Si no se puede saber qué cajas salieron, devuelve [] (no se inventan).
+ */
+export function remainingPacking(
+  delivered: number,
+  base: ReadonlyArray<DeliveryPackingGroup>,
+  remitted: ReadonlyArray<{ units: number; groups: ReadonlyArray<DeliveryPackingGroup> }>
+): DeliveryPackingGroup[] {
+  const left = new Map(mergePackingGroups([base]).map((g) => [g.unidadesPorCaja, g.cajas]));
+  let loose = delivered - packingTotals(base).unidades;
+  if (loose < -1e-6) return [];
+  for (const line of remitted) {
+    for (const g of mergePackingGroups([line.groups])) {
+      const have = left.get(g.unidadesPorCaja) ?? 0;
+      if (g.cajas > have) return [];
+      left.set(g.unidadesPorCaja, have - g.cajas);
+    }
+    loose -= line.units - packingTotals(line.groups).unidades;
+    if (loose < -1e-6) return [];
+  }
+  return [...left.entries()].filter(([, cajas]) => cajas > 0).map(([unidadesPorCaja, cajas]) => ({ cajas, unidadesPorCaja })).sort((a, b) => b.unidadesPorCaja - a.unidadesPorCaja);
+}

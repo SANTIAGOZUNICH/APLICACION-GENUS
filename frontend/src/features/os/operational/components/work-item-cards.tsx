@@ -547,9 +547,6 @@ export function WorkItemCard(props: WorkItemCardsProps & { item: WorkItem }) {
 
       {!props.hideActions && <div className="mt-auto flex flex-wrap gap-1.5 border-t border-white/10 pt-2">
         <ActionButton label={archived || transferred || props.readOnly ? "Ver detalle" : "Ver / Registrar avance"} variant="neutral" onClick={() => onSelectItem(item)} />
-        {variant === "envasado" && !archived && !transferred && !isProduccion && (
-          <ActionButton label="Entregar parcial" variant="approve" onClick={() => onSelectItem(item, "partial")} />
-        )}
         {/* Mismas condiciones que la lista clásica (solo Envasado archiva/restaura de su vista). */}
         {variant === "envasado" && listMode === "active" && transferred && onArchiveFromView && (
           <ActionButton label="Archivar de mi vista" variant="neutral" disabled={busy} title={VIEW_ARCHIVE_TOOLTIP} onClick={() => onArchiveFromView(item)} />
