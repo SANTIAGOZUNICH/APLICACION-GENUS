@@ -738,6 +738,8 @@ export async function deliverFromCodificadoDurable(
     idempotencyKey: string;
     /** Entrega parcial: unidades entregadas ahora. null = todo el saldo. */
     deliverQuantity?: number | null;
+    /** Entrega PARCIAL: registra la cantidad y deja el trabajo abierto (nunca lo finaliza). */
+    partial?: boolean;
     deliveryPackingGroups?: unknown;
     remito?: string | null;
     receivedBy?: string | null;
@@ -806,6 +808,7 @@ export async function deliverFromCodificadoDurable(
       actor: { email: actor.email, sector: actor.sector, displayName: actor.displayName },
       idempotencyKey: `codificado:${key}`,
       quantity: deliverQuantity,
+      partial: input.partial === true,
       deliveryPackingGroups: input.deliveryPackingGroups ?? null,
       codigo: null,
       plannedDeliveryDate: input.plannedDeliveryDate ?? null,

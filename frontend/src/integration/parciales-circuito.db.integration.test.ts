@@ -1,0 +1,145 @@
+/**
+ * Circuito de entregas parciales Envasado → Codificado → Producción contra Postgres de PRUEBA (ejemplo obligatorio de 5.000 u.).
+ * `GENUS_E2E_VITEST_FILES=src/integration/parciales-circuito.db.integration.test.ts npm run test:e2e:semanas-priorities-db`
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
+
+const PROBLEM = e2eEnvironmentProblem() ?? (process.env.GENUS_E2E_DATABASE_URL ? null : "falta GENUS_E2E_DATABASE_URL");
+const RUN = Date.now().toString().slice(-6);
+const CLIENT = `IT PC CLIENTE ${RUN}`;
+const prod = { email: "it-pc-prod@laboratoriogenus.com.ar", sector: "PRODUCCION" as const, displayName: "IT Producción" };
+const premium = { email: "it-pc-premium@laboratoriogenus.com.ar", sector: "ENVASADO_PREMIUM" as const, displayName: "IT Premium" };
+const cod = { email: "it-pc-cod@laboratoriogenus.com.ar", sector: "CODIFICADO" as const, displayName: "IT Codificado" };
+
+describe.skipIf(Boolean(PROBLEM))(`Circuito de parciales en Postgres real${PROBLEM ? ` — saltado: ${PROBLEM}` : ""}`, () => {
+  let pool: import("@neondatabase/serverless").Pool;
+  const q = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as Record<string, unknown>[];
+
+  beforeAll(async () => {
+    process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
+    const { Pool, neonConfig } = await import("@neondatabase/serverless");
+    neonConfig.webSocketConstructor = (await import("ws")).default as never;
+    pool = new Pool({ connectionString: process.env.GENUS_E2E_DATABASE_URL });
+    await assertMarkedDatabase(q);
+    vi.resetModules();
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  const newWork = async (qty = "5000") => {
+    const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
+    const r = await assignWorkItemDurable(
+      { sector: "ENVASADO_PREMIUM", client: CLIENT, product: `Serum ${RUN} ${randomUUID().slice(0, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + Math.floor(Math.random() * 99999))}`, packagingLote: "IT-PC", notes: `IT-PC-${RUN}`, idempotencyKey: randomUUID() } as never,
+      prod,
+      randomUUID()
+    );
+    return r.item.id as string;
+  };
+  const transfer = async (id: string, quantity: number, over: Record<string, unknown> = {}) => {
+    const { transferToCodificadoDurable } = await import("@/lib/planning/codificado-transfer-service");
+    return transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: randomUUID(), ...over } as never, premium);
+  };
+  const codDeliver = async (childId: string, deliverQuantity: number) => {
+    const { deliverFromCodificadoDurable } = await import("@/lib/planning/codificado-handoff-service");
+    return deliverFromCodificadoDurable({ workItemId: childId, deliverQuantity, partial: true, idempotencyKey: randomUUID() }, cod);
+  };
+  const item = async (id: string) =>
+    (await q("select operational_status, planned_quantity, finished_qty, packaging_total_units, completed_at from work_items where id = $1", [id]))[0]!;
+
+  it("5.000 pedidas: Codificado recibe 500, procesa 300, recibe más y termina en 5.500 sin usar nunca las 5.000 como recibido", async () => {
+    const id = await newWork();
+    const t1 = await transfer(id, 500);
+    const child = t1.view.childId!;
+    expect(Number((await item(child)).packaging_total_units)).toBe(500);
+    expect(t1.view.summary.received).toBe(500);
+
+    const d1 = await codDeliver(child, 300);
+    expect(d1).toMatchObject({ complete: false, delivered: 300, pending: 200 });
+    expect((await item(child)).operational_status).not.toBe("entregado");
+    // No puede entregar más de lo recibido aunque el pedido sea de 5.000.
+    await expect(codDeliver(child, 201)).rejects.toThrow(/recibidas/i);
+
+    const t2 = await transfer(id, 2000);
+    expect(t2.view.summary.received).toBe(2500);
+    expect(Number((await item(child)).packaging_total_units)).toBe(2500);
+
+    // Sobreproducción: 3.000 más exige declararla; sin confirmar no registra nada.
+    await expect(transfer(id, 3000)).rejects.toThrow(/realiz|confirm/i);
+    const t3 = await transfer(id, 3000, { confirmProduced: true });
+    expect(t3.view.summary.received).toBe(5500);
+    expect(t3.view.transfers.map((t) => t.quantity)).toEqual([500, 2000, 3000]);
+
+    const parent = await item(id);
+    expect(Number(parent.planned_quantity)).toBe(5000);
+    expect(Number(parent.finished_qty)).toBe(5500);
+    // Registrar parciales nunca finaliza el trabajo original.
+    expect(parent.operational_status).not.toMatch(/completo|entregado/);
+    expect(parent.completed_at).toBeNull();
+    expect(Number((await item(child)).packaging_total_units)).toBe(5500);
+  });
+
+  it("entregar a Codificado exactamente lo asignado deja el trabajo abierto", async () => {
+    const id = await newWork("1000");
+    await transfer(id, 1000);
+    expect((await item(id)).operational_status).not.toBe("completo");
+    await transfer(id, 100, { confirmProduced: true });
+    expect((await item(id)).operational_status).not.toBe("completo");
+  });
+
+  const svc = () => import("@/lib/planning/work-partials-service");
+  const reg = async (actor: typeof premium | typeof cod, id: string, quantity: number, destination: "CODIFICADO" | "PRODUCCION", key: string = randomUUID(), confirmProduced = false) =>
+    (await svc()).registerWorkPartial({ workItemId: id, quantity, destination, idempotencyKey: key, confirmProduced }, actor);
+
+  it("vista única: recibido, procesado, pendiente e historial numerado; doble clic no duplica", async () => {
+    const id = await newWork();
+    const key = randomUUID();
+    await reg(premium, id, 500, "CODIFICADO", key);
+    const again = await reg(premium, id, 500, "CODIFICADO", key);
+    expect(again.entries).toHaveLength(1);
+    const child = String((await q("select id from work_items where parent_work_item_id = $1", [id]))[0]!.id);
+    const v = await reg(cod, child, 300, "PRODUCCION");
+    expect(v).toMatchObject({ requested: 5000, received: 500, produced: 300, delivered: 300, available: 200, closed: false });
+    expect(v.entries.map((e) => [e.number, e.quantity, e.to])).toEqual([[1, 300, "PRODUCCION"]]);
+  });
+
+  it("anular o reducir un envío actualiza al receptor y no permite dejarlo por debajo de lo procesado", async () => {
+    const id = await newWork();
+    await reg(premium, id, 500, "CODIFICADO");
+    const v = await reg(premium, id, 700, "CODIFICADO");
+    const child = String((await q("select id from work_items where parent_work_item_id = $1", [id]))[0]!.id);
+    await reg(cod, child, 600, "PRODUCCION");
+    const { cancelInternalDelivery, editInternalDelivery } = await import("@/lib/planning/internal-deliveries-service");
+    await expect(cancelInternalDelivery(prod, { kind: "CODIFICADO", id: v.entries[1]!.id, reason: "error", expectedVersion: 0 })).rejects.toThrow(/ya procesó/);
+    await editInternalDelivery(prod, { kind: "CODIFICADO", id: v.entries[1]!.id, quantity: 200, expectedVersion: 0 });
+    expect(Number((await item(child)).packaging_total_units)).toBe(700);
+    expect((await (await svc()).getWorkPartials(child, cod)).available).toBe(100);
+  });
+
+  it("finalizar con faltante (sin pendiente ficticio), reabrir conservando parciales y seguir", async () => {
+    const id = await newWork();
+    await reg(premium, id, 4800, "PRODUCCION", randomUUID());
+    const { closeWork, reopenWork } = await svc();
+    const closed = await closeWork({ workItemId: id }, premium);
+    expect(closed).toMatchObject({ closed: true, pending: 0, shortfall: 200, delivered: 4800 });
+    expect(Number((await item(id)).planned_quantity)).toBe(5000);
+    await expect(reg(premium, id, 1, "PRODUCCION")).rejects.toThrow();
+    await expect(reopenWork({ workItemId: id, reason: "más" }, premium)).rejects.toThrow(/Producción o Dirección/);
+    const open = await reopenWork({ workItemId: id, reason: "quedó material" }, prod);
+    expect(open).toMatchObject({ closed: false, pending: 200 });
+    const more = await reg(premium, id, 400, "PRODUCCION", randomUUID(), true);
+    expect(more.entries.map((e) => e.quantity)).toEqual([4800, 400]);
+    expect(more).toMatchObject({ delivered: 5200, excess: 200, closed: false });
+  });
+
+  it("dos operarios a la vez no entregan dos veces las mismas unidades recibidas", async () => {
+    const id = await newWork();
+    await reg(premium, id, 500, "CODIFICADO");
+    const child = String((await q("select id from work_items where parent_work_item_id = $1", [id]))[0]!.id);
+    const r = await Promise.allSettled([reg(cod, child, 400, "PRODUCCION"), reg(cod, child, 400, "PRODUCCION")]);
+    expect(r.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+    expect((await (await svc()).getWorkPartials(child, cod)).delivered).toBe(400);
+  });
+});

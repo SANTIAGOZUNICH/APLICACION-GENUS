@@ -109,7 +109,7 @@ export async function buildEvidence(db: SqlExec, pedidos: readonly PedidoRow[], 
   const facts = await loadFacts(db, workIds);
   const sums = await sumsByPedido(db, ids);
   const derivedMap = resolvePedidoEstadosFromFacts(facts, now);
-  const children = codificadoChildren(facts.works);
+  const children = codificadoChildren(facts.works, facts.deliveries);
   const today = buenosAiresToday(now);
 
   const evidence: PedidoEvidence[] = pedidos.map((p) => {

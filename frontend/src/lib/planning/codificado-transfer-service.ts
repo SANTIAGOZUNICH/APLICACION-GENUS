@@ -15,7 +15,7 @@ import "server-only";
 
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
-import { operationalEvents, workItemCodificadoTransfers, workItems } from "@/lib/db/schema";
+import { operationalEvents, workItemCodificadoTransfers, workItemDeliveries, workItems } from "@/lib/db/schema";
 import { canTransferToCodificado, canWorkReceivedCodificado, planCodificadoTransfer, summarizeCodificado, type CodificadoSummary } from "@/lib/planning/circuit/codificado-transfer";
 import { sumActiveDeliveredUnits } from "@/lib/planning/circuit/delivery-core";
 import { touchPedidoEnCodificado } from "@/lib/planning/codificado-handoff-service";
@@ -70,6 +70,8 @@ export type TransferInput = {
   observation?: string | null;
   /** Cajas de ESTA entrega (cantidades distintas por caja); si vienen, deben sumar exactamente la cantidad entregada. */
   packingGroups?: unknown;
+  /** Se produjeron más unidades que las registradas/pedidas: la entrega las declara como realizadas. */
+  confirmProduced?: boolean;
   idempotencyKey: string;
 };
 
@@ -204,8 +206,12 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
       }
     }
 
-    const plan = planCodificadoTransfer({ assigned, alreadyOut, produced: finished, requested, unit });
+    const plan = planCodificadoTransfer({ assigned, alreadyOut, produced: finished, requested, unit, confirmProduced: input.confirmProduced === true });
     if (!plan.ok) throw new PlanningValidationError(plan.error);
+    if (plan.producedRaisedTo != null) {
+      finished = plan.producedRaisedTo;
+      finishedRegistered = true;
+    }
 
     const now = new Date();
     const actorName = actor.displayName || actor.email;
@@ -238,7 +244,8 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
           packagingVto: row.packagingVto,
           asignacionLoteId: row.asignacionLoteId,
           loteLinkMethod: row.loteLinkMethod,
-          packagingTotalUnits: assigned,
+          // RECIBIDO real (no lo pedido): el receptor solo opera sobre lo que efectivamente le entregaron.
+          packagingTotalUnits: cumulativeToCod,
           viaCodificado: true,
           codificadoOriginSector: row.sector,
           sentToCodificadoAt: now,
@@ -258,7 +265,9 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
         .returning();
       await tx.insert(operationalEvents).values({ workItemId: child!.id, planningWeekId: row.planningWeekId, type: "CODIFICADO_RECEIVING_ITEM_CREATED", fromStatus: row.sector, toStatus: "EN_CODIFICADO", actorEmail: actor.email, actorSector: actor.sector, note: `parent:${id}` });
     } else {
-      [child] = await tx.update(workItems).set({ codificadoCancelledAt: null, codificadoCancelledBy: null, codificadoCancelReason: null, packagingLote: row.packagingLote ?? child.packagingLote, packagingVto: row.packagingVto ?? child.packagingVto, version: sql`${workItems.version} + 1`, updatedAt: now }).where(eq(workItems.id, child.id)).returning();
+      // Llegan unidades a un trabajo que ya se había cerrado: vuelve a estar abierto (la entrega vigente deja de estar completa).
+      await tx.update(workItemDeliveries).set({ deliveryComplete: false, updatedAt: now }).where(and(eq(workItemDeliveries.workItemId, child.id), eq(workItemDeliveries.status, "ENTREGADO")));
+      [child] = await tx.update(workItems).set({ codificadoCancelledAt: null, codificadoCancelledBy: null, codificadoCancelReason: null, packagingLote: row.packagingLote ?? child.packagingLote, packagingVto: row.packagingVto ?? child.packagingVto, packagingTotalUnits: cumulativeToCod, ...(child.operationalStatus === "completo" || child.operationalStatus === "entregado" ? { operationalStatus: "en_curso" as const, completedAt: null, completedBy: null, deliveredFromCodificadoAt: null, deliveredFromCodificadoBy: null } : {}), version: sql`${workItems.version} + 1`, updatedAt: now }).where(eq(workItems.id, child.id)).returning();
     }
 
     const [transfer] = await tx
@@ -283,14 +292,14 @@ export async function transferToCodificadoDurable(input: TransferInput, actor: P
       })
       .returning();
 
-    // El trabajo de Envasado NO se cierra por entregar: solo cuando no queda nada por entregar ni terminar.
+    // Entregar NUNCA finaliza el trabajo de Envasado: finalizar es una acción explícita (work-closure).
     const allOut = alreadyOut + plan.quantity;
     const fullyOut = assigned - allOut <= 1e-6;
     const [parentAfter] = await tx
       .update(workItems)
       .set({
         ...(finishedRegistered ? { finishedQty: String(finished) } : {}),
-        ...(fullyOut && row.operationalStatus !== "completo" ? { operationalStatus: "completo", completedAt: now, completedBy: actorName } : {}),
+        ...(row.operationalStatus === "pendiente" ? { operationalStatus: "en_curso" as const } : {}),
         version: sql`${workItems.version} + 1`,
         updatedAt: now,
       })

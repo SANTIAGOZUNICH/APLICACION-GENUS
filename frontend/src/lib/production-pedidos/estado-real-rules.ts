@@ -23,7 +23,7 @@ const BY_INTERNAL: Record<string, ProductionPedidoStatus> = {
  * resultado (no hay evidencia que contradiga lo que Producción cargó: se conserva su estado guardado).
  */
 export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[]; productionAdjustments?: readonly RawProductionAdjustmentRow[] }, now: Date = new Date()): Map<string, ProductionPedidoStatus> {
-  const children = codificadoChildren(input.works);
+  const children = codificadoChildren(input.works, input.deliveries);
   const del = new Map<string, RawDeliveryRow[]>();
   for (const d of input.deliveries) del.set(d.workItemId, [...(del.get(d.workItemId) ?? []), d]);
   const ev = new Map<string, RawEventRow[]>();
@@ -46,7 +46,7 @@ export function resolvePedidoEstadosFromFacts(input: { works: readonly RawWorkRo
 export function pedidoQuantitiesFromFacts(input: { works: readonly RawWorkRow[]; deliveries: readonly RawDeliveryRow[]; events: readonly RawEventRow[]; clientDeliveries?: readonly RawClientDeliveryRow[]; productionAdjustments?: readonly RawProductionAdjustmentRow[] }, pedidoId: string, now: Date = new Date()) {
   const rows = input.works.filter((w) => w.productionPedidoId === pedidoId);
   if (!rows.length) return null;
-  const children = codificadoChildren(input.works);
+  const children = codificadoChildren(input.works, input.deliveries);
   const facts = rows.map((w) =>
     toWorkFact(w, { events: input.events.filter((e) => e.workItemId === w.id), deliveries: input.deliveries.filter((d) => d.workItemId === w.id), hasCodificadoChild: children.has(w.id) })
   );

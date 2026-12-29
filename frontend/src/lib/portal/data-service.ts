@@ -265,7 +265,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     ),
     events: events.map((r): RawEventRow => ({ workItemId: String(r.work_item_id), type: String(r.type), at: isoOrNull(r.created_at)! })),
     deliveries: [
-      ...lines.map((r): RawDeliveryRow => ({ key: `line:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: r.quantity == null ? null : Number(r.quantity), unit: str(r.unit) })),
+      ...lines.map((r): RawDeliveryRow => ({ line: true, key: `line:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: r.quantity == null ? null : Number(r.quantity), unit: str(r.unit) })),
       ...legacy.map((r): RawDeliveryRow => {
         const q = parseQuantity(str(r.quantity));
         return { key: `delivery:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: typeof q === "number" ? q : null, unit: str(r.unit) };

@@ -50,6 +50,9 @@ describe.skipIf(Boolean(PROBLEM))(`Cantidades reales (sobreproducción) en Postg
     const { deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
     return deliverWorkDurable({ workItemId, codigo: null, sourceSector: actor.sector, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, idempotencyKey: randomUUID(), ...over } as never, actor as never);
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const partial = (id: string, qty: number, realizadas: number, boxes: Boxes | null) =>
     deliver(masivo, id, { partial: true, deliverQuantity: qty, deliveryPackingGroups: boxes, completion: { finishedQty: String(realizadas) } });
   const lines = (id: string) => q("select sequence, quantity::float8 q, kind, status, cumulative_after::float8 cum, pending_after::float8 pend, packing_groups from work_item_delivery_lines where work_item_id = $1 order by sequence", [id]);
@@ -61,7 +64,8 @@ describe.skipIf(Boolean(PROBLEM))(`Cantidades reales (sobreproducción) en Postg
     expect(r1).toMatchObject({ delivered: 605, complete: false });
     expect((await item(id)).operational_status).not.toBe("entregado");
     const r2 = await partial(id, 630, 1235, B2);
-    expect(r2).toMatchObject({ delivered: 1235, pending: 0, complete: true });
+    expect(r2).toMatchObject({ delivered: 1235, pending: 0, complete: false });
+    await close(id);
     expect((await item(id)).operational_status).toBe("entregado");
     expect(String((await item(id)).planned_quantity)).toBe("1200"); // lo solicitado no se toca
     const ls = await lines(id);
@@ -82,7 +86,8 @@ describe.skipIf(Boolean(PROBLEM))(`Cantidades reales (sobreproducción) en Postg
     expect(r1).toMatchObject({ delivered: 1200, pending: 35, complete: false });
     expect((await item(id)).operational_status).not.toBe("entregado");
     const r2 = await partial(id, 35, 1235, [{ cajas: 1, unidadesPorCaja: 35 }]);
-    expect(r2).toMatchObject({ delivered: 1235, pending: 0, complete: true });
+    expect(r2).toMatchObject({ delivered: 1235, pending: 0, complete: false });
+    await close(id);
     expect((await item(id)).operational_status).toBe("entregado");
     await partial(id, 1, 1235, null).catch(() => undefined); // ya entregado todo: un reintento con otra clave no entrega de más
     expect((await lines(id)).map((l) => l.q)).toEqual([1200, 35]);
@@ -107,7 +112,8 @@ describe.skipIf(Boolean(PROBLEM))(`Cantidades reales (sobreproducción) en Postg
   it("ENVASADO sin sobreproducción sigue igual: 1.200 → 700 + 500", { timeout: 60_000 }, async () => {
     const id = await newWork("ENVASADO_MASIVO", "1200");
     expect(await partial(id, 700, 1200, [{ cajas: 7, unidadesPorCaja: 100 }])).toMatchObject({ delivered: 700, pending: 500, complete: false });
-    expect(await partial(id, 500, 1200, [{ cajas: 5, unidadesPorCaja: 100 }])).toMatchObject({ delivered: 1200, pending: 0, complete: true });
+    expect(await partial(id, 500, 1200, [{ cajas: 5, unidadesPorCaja: 100 }])).toMatchObject({ delivered: 1200, pending: 0, complete: false });
+    await close(id);
   });
 
   it("ENVASADO: editar una parcial recalcula cantidad, cajas, acumulado y pendientes; cancelar la descuenta y la deja en el historial", { timeout: 60_000 }, async () => {

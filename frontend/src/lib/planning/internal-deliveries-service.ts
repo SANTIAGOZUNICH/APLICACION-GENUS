@@ -655,7 +655,8 @@ async function mutateLine(tx: Tx, actor: PlanningActor, input: MutationInput): P
   const target = item.parentWorkItemId ? await sumActiveCodificadoTransfers(tx, item.parentWorkItemId) : resolveTarget(item, finishedAfter, unit);
   const nextQuantities = activeLines.filter((l) => !(cancel && l.id === line.id)).map((l) => ({ id: l.id, q: l.id === line.id ? newQty : Number(l.quantity) }));
   const cum = nextQuantities.reduce((s, l) => s + l.q, 0);
-  const complete = nextQuantities.length > 0 && (target != null ? cum + toCod >= target - DELIVERY_EPSILON : true);
+  // Corregir un parcial nunca finaliza un trabajo abierto.
+  const complete = item.operationalStatus === "entregado" && nextQuantities.length > 0 && (target != null ? cum + toCod >= target - DELIVERY_EPSILON : true);
 
   // Una entrega sincronizada con otras programaciones del mismo trabajo no puede dejar de estar completa sin cancelarla entera.
   if (wasCompleteBefore && !complete && nextQuantities.length > 0) {
@@ -854,17 +855,16 @@ async function mutateTransfer(tx: Tx, actor: PlanningActor, input: MutationInput
       .where(eq(workItemCodificadoTransfers.id, t.id));
   }
 
-  // Estado del trabajo de Envasado: «completo» solo mientras ya salió todo lo asignado (igual que al entregar).
-  const wasFullyOut = assigned - (deliveredToProd + oldTransferred) <= DELIVERY_EPSILON;
+  // Una corrección nunca finaliza el trabajo (eso es explícito); si estaba «completo» y vuelve a haber saldo, se reabre.
   const fullyOut = assigned - (deliveredToProd + newTransferred) <= DELIVERY_EPSILON;
   const parentSet: Record<string, unknown> = { version: sql`${workItems.version} + 1`, updatedAt: now };
   if (finishedAfter !== finishedBefore) parentSet.finishedQty = finishedAfter;
-  if (fullyOut && parent.operationalStatus !== "completo" && parent.operationalStatus !== "entregado") Object.assign(parentSet, { operationalStatus: "completo", completedAt: now, completedBy: actorName });
-  if (!fullyOut && wasFullyOut && parent.operationalStatus === "completo") Object.assign(parentSet, { operationalStatus: "en_curso", completedAt: null, completedBy: null });
+  if (!fullyOut && parent.operationalStatus === "completo") Object.assign(parentSet, { operationalStatus: "en_curso", completedAt: null, completedBy: null });
   await tx.update(workItems).set(parentSet).where(eq(workItems.id, parent.id));
   // Si Codificado se queda sin nada recibido, su trabajo vinculado se marca cancelado (una nueva entrega lo reactiva).
   if (child) {
     const childSet: Record<string, unknown> = { version: sql`${workItems.version} + 1`, updatedAt: now };
+    childSet.packagingTotalUnits = newTransferred;
     if (newTransferred <= DELIVERY_EPSILON) Object.assign(childSet, { codificadoCancelledAt: now, codificadoCancelledBy: actorName, codificadoCancelReason: `Se cancelaron todas las entregas recibidas${input.reason ? `: ${input.reason}` : ""}`.slice(0, 500) });
     await tx.update(workItems).set(childSet).where(eq(workItems.id, child.id));
   }

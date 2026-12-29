@@ -384,9 +384,16 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
   });
   // Trabajo de Codificado que recibe entregas parciales de Envasado: si Envasado entregó MÁS que lo asignado (se realizaron más unidades),
   // Codificado puede entregar todo lo recibido; con menos, el objetivo sigue siendo lo asignado (no se cierra antes de tiempo).
-  if (row.parentWorkItemId) {
-    const received = await sumActiveCodificadoTransfers(tx, row.parentWorkItemId);
-    if (received > (target ?? 0)) target = received;
+  const received = row.parentWorkItemId ? await sumActiveCodificadoTransfers(tx, row.parentWorkItemId) : null;
+  // Parcial: el objetivo es lo recibido. Entrega final: lo recibido nunca achica un objetivo ya declarado.
+  if (received != null) {
+    if (params.partial) target = received;
+    else {
+      // Mientras el trabajo de Envasado siga abierto pueden llegar más unidades: entregar lo recibido no cierra al receptor.
+      const [parent] = await tx.select({ status: workItems.operationalStatus }).from(workItems).where(eq(workItems.id, row.parentWorkItemId!)).limit(1);
+      const moreMayArrive = parent != null && parent.status !== "completo" && parent.status !== "entregado";
+      target = Math.max(target ?? 0, received, moreMayArrive ? (parseQuantity(row.plannedQuantity, unit) ?? 0) : 0);
+    }
   }
 
   let producedRaised: number | null = null;
@@ -397,6 +404,16 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
   if (params.syncOnly) {
     // Sin cantidad física: queda completa, sin línea de entrega y sin saldo.
     pending = 0;
+  } else if (params.partial && received != null) {
+    // RECEPTOR (Codificado vinculado): solo lo recibido y no entregado; lo pedido no interviene.
+    const step = planDeliveryStep({ target: received, alreadyDelivered, requested, unit });
+    if (!step.ok) throw new PlanningValidationError(step.error);
+    stepQuantity = step.quantity;
+    cumulative = step.cumulative;
+    pending = step.pending;
+    complete = false;
+    // Lo entregado está necesariamente procesado.
+    if ((parseQuantity(nextFinishedText, unit) ?? 0) < step.cumulative) patch.finishedQty = formatQty(step.cumulative);
   } else if (params.partial) {
     // Saldo = asignada − entregado; tope = terminadas − entregado (si hay dato). Todo se valida acá, en el servidor.
     const assigned = parseQuantity(row.plannedQuantity, unit) ?? target;
@@ -417,7 +434,8 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
     stepQuantity = step.quantity;
     cumulative = step.cumulative;
     pending = step.pending;
-    complete = step.complete;
+    // Un parcial NUNCA finaliza el trabajo, aunque cubra lo pedido: finalizar es explícito (work-closure).
+    complete = false;
     if (step.producedRaisedTo != null) producedRaised = step.producedRaisedTo + toCodificado;
   } else if (target != null) {
     const toCodificado = await sumActiveCodificadoTransfers(tx, params.workItemId);
@@ -788,7 +806,9 @@ async function loadClosureWorks(tx: Tx, pedidoId: string): Promise<{ works: Rule
     adjusted = Number(adj?.total ?? 0) > 1e-6;
   }
   // Trabajos de Envasado con un trabajo vivo de Codificado vinculado (traspasos parciales): `hasCodificadoChild`.
-  const withChild = new Set(siblings.filter((s) => s.sector === "CODIFICADO" && s.parentWorkItemId).map((s) => s.parentWorkItemId as string));
+  // Salida MIXTA (entregó renglones propios a Producción además de traspasar): no es tránsito; sus entregas cuentan.
+  const ownLines = new Set(lines.map((l) => l.work_item_id));
+  const withChild = new Set(siblings.filter((s) => s.sector === "CODIFICADO" && s.parentWorkItemId && !ownLines.has(s.parentWorkItemId)).map((s) => s.parentWorkItemId as string));
   const works: RuleWork[] = siblings.map((s) => ({
     id: s.id,
     sector: s.sector,

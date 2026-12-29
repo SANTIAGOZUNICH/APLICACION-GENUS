@@ -95,7 +95,7 @@ export type RawPedidoRow = {
   q?: number | null;
 };
 export type RawMarkRow = { id: string; workItemId: string; quantity: number; at: string; /** Entregado al confirmar (base). */ deliveredBefore?: number; retracted?: boolean };
-export type RawDeliveryRow = { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null };
+export type RawDeliveryRow = { key: string; workItemId: string; at: string; quantity: number | null; unit: string | null; /** Renglón de entrega propio (no registro histórico sin renglones). */ line?: boolean };
 /** Entrega efectiva al cliente registrada (`production_pedido_client_deliveries`, no anulada). */
 export type RawClientDeliveryRow = { id: string; pedidoId: string; quantity: number; at: string; unit?: string | null; origin?: string; partialNo?: number | null; lot?: string | null };
 /** Regularización de producción terminada vigente (`production_pedido_production_adjustments`). */
@@ -240,8 +240,11 @@ function messageFor(stage: PortalStageId, substage: PortalSubstage, available: n
 const firstEvent = (events: RawEventRow[] | undefined, type: string) => (events ?? []).filter((e) => e.type === type).map((e) => e.at).sort()[0] ?? null;
 
 /** Trabajos de Envasado que ya tienen un trabajo vivo de Codificado vinculado (traspasos parciales). */
-export const codificadoChildren = (works: readonly RawWorkRow[]): Set<string> =>
-  new Set(works.filter((w) => w.sector === "CODIFICADO" && w.parentWorkItemId).map((w) => w.parentWorkItemId as string));
+export const codificadoChildren = (works: readonly RawWorkRow[], deliveries: readonly RawDeliveryRow[] = []): Set<string> => {
+  // Salida MIXTA (renglones de entrega propios además del traspaso): no es tránsito, sus entregas cuentan.
+  const ownLines = new Set(deliveries.filter((d) => d.line).map((d) => d.workItemId));
+  return new Set(works.filter((w) => w.sector === "CODIFICADO" && w.parentWorkItemId && !ownLines.has(w.parentWorkItemId)).map((w) => w.parentWorkItemId as string));
+};
 
 /** Hecho de un trabajo (entrada de `deriveProductStage`). Único armado: lo usan el Portal y el estado real de GENUS OS. */
 export function toWorkFact(
@@ -352,7 +355,7 @@ export function buildOverview(input: {
   for (const d of input.deliveries) delByWork.set(d.workItemId, [...(delByWork.get(d.workItemId) ?? []), d]);
   const marksByWork = new Map<string, RawMarkRow[]>();
   for (const m of input.marks ?? []) marksByWork.set(m.workItemId, [...(marksByWork.get(m.workItemId) ?? []), m]);
-  const withCodificadoChild = codificadoChildren(input.works);
+  const withCodificadoChild = codificadoChildren(input.works, input.deliveries);
 
   type Group = { key: string; rows: RawWorkRow[]; facts: WorkFact[] };
   const groups = new Map<string, Group>();

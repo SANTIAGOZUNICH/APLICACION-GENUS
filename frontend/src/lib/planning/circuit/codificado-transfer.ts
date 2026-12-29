@@ -20,8 +20,10 @@ export function planCodificadoTransfer(input: {
   produced: number | null | undefined;
   requested: number | null | undefined;
   unit: string | null | undefined;
+  /** Envasado declara que produjo más que lo registrado/pedido: se entrega y queda como realizado (auditado). */
+  confirmProduced?: boolean;
 }): CodificadoTransferPlan {
-  const r = planPartialDelivery({ assigned: input.assigned, alreadyDelivered: input.alreadyOut, produced: input.produced, requested: input.requested, unit: input.unit });
+  const r = planPartialDelivery({ assigned: input.assigned, alreadyDelivered: input.alreadyOut, produced: input.produced, requested: input.requested, unit: input.unit, confirmProduced: input.confirmProduced });
   if (r.ok) return r;
   if (r.code === "EXCEEDS_BALANCE") {
     return { ...r, error: `La cantidad supera lo disponible para entregar a Codificado (${formatQty(Math.max(0, input.assigned - input.alreadyOut))}). Si se realizaron más unidades, registralas primero como terminadas.` };
