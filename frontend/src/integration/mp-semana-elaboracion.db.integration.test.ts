@@ -4,6 +4,7 @@
  * Se corre con `GENUS_E2E_VITEST_FILES=src/integration/mp-semana-elaboracion.db.integration.test.ts npm run test:e2e:semanas-priorities-db`.
  */
 
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -37,7 +38,7 @@ describe.skipIf(Boolean(PROBLEM))(`MP: Semana de Elaboración — cifras reales 
   const newElab = async (kg = "60") => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector: "ELABORACION", client: CLIENT, product: `Serum SEM ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: kg, unit: "kg", plannedDate: "2031-06-10", branchOwner: "Cristian", orderNumber: `OE-2026-${String(400000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "IT-SEM", idempotencyKey: randomUUID() } as never,
+      { sector: "ELABORACION", client: CLIENT, product: `Serum SEM ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: kg, unit: "kg", plannedDate: "2031-06-10", branchOwner: "Cristian", orderNumber: `OE-2026-${String(400000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "IT-SEM", idempotencyKey: randomUUID() } as never,
       prod,
       randomUUID()
     );

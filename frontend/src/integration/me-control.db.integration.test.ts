@@ -4,6 +4,7 @@
  * proyecciones y NINGÚN movimiento de stock. Se corre con
  * `GENUS_E2E_VITEST_FILES=src/integration/me-control.db.integration.test.ts npm run test:e2e:semanas-priorities-db`.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -37,7 +38,7 @@ describe.skipIf(Boolean(PROBLEM))(`Control de ME en Postgres real${PROBLEM ? ` �
   const newWork = async (sector: string, date = "2031-06-10") => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector, client: CLIENT, product: `Crema ME ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: sector === "ELABORACION" ? "60" : "1000", unit: sector === "ELABORACION" ? "kg" : "un.", plannedDate: date, ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : { line: "Línea 1" }), orderNumber: `${sector === "ELABORACION" ? "OE" : "OA"}-2026-${String(200000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, idempotencyKey: randomUUID() } as never,
+      { sector, client: CLIENT, product: `Crema ME ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: sector === "ELABORACION" ? "60" : "1000", unit: sector === "ELABORACION" ? "kg" : "un.", plannedDate: date, ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : { line: "Línea 1" }), orderNumber: `${sector === "ELABORACION" ? "OE" : "OA"}-2026-${String(200000 + uniqueOaOffset()).padStart(6, "0")}`, idempotencyKey: randomUUID() } as never,
       prod,
       randomUUID()
     );

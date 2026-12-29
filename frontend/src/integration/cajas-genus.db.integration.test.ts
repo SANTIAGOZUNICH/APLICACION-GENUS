@@ -4,6 +4,7 @@
  * idempotencia y concurrencia. Se corre con
  * `GENUS_E2E_VITEST_FILES=src/integration/cajas-genus.db.integration.test.ts npm run test:e2e:semanas-priorities-db`.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -45,7 +46,7 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas Genus en Postgres real${PROBLEM ? ` —
   const newWork = async (sector: string, qty: string, client: string, unit = "un.") => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector, client, product: `CAJAS ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit, plannedDate: "2031-06-10", ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : { line: "Línea 1" }), orderNumber: `${sector === "ELABORACION" ? "OE" : "OA"}-2026-${String(400000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "IT-CJ", idempotencyKey: randomUUID() } as never,
+      { sector, client, product: `CAJAS ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit, plannedDate: "2031-06-10", ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : { line: "Línea 1" }), orderNumber: `${sector === "ELABORACION" ? "OE" : "OA"}-2026-${String(400000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "IT-CJ", idempotencyKey: randomUUID() } as never,
       prod as never,
       randomUUID()
     );

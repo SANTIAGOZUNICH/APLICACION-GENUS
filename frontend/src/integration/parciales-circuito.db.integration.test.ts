@@ -2,6 +2,7 @@
  * Circuito de entregas parciales Envasado → Codificado → Producción contra Postgres de PRUEBA (ejemplo obligatorio de 5.000 u.).
  * `GENUS_E2E_VITEST_FILES=src/integration/parciales-circuito.db.integration.test.ts npm run test:e2e:semanas-priorities-db`
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -32,7 +33,7 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito de parciales en Postgres real${PROBL
   const newWork = async (qty = "5000") => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector: "ENVASADO_PREMIUM", client: CLIENT, product: `Serum ${RUN} ${randomUUID().slice(0, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + Math.floor(Math.random() * 99999))}`, packagingLote: "IT-PC", notes: `IT-PC-${RUN}`, idempotencyKey: randomUUID() } as never,
+      { sector: "ENVASADO_PREMIUM", client: CLIENT, product: `Serum ${RUN} ${randomUUID().slice(0, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + uniqueOaOffset())}`, packagingLote: "IT-PC", notes: `IT-PC-${RUN}`, idempotencyKey: randomUUID() } as never,
       prod,
       randomUUID()
     );

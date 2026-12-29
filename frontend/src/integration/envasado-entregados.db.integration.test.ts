@@ -2,6 +2,7 @@
  * Envasado → pestaña «Entregados» (0085): listado paginado de las entregas del sector y «Quitar del listado» como soft-hide, contra un Postgres
  * de PRUEBA real y con los servicios reales (entrega parcial a Producción / a Codificado). Datos ficticios «IT ID»; se SALTA sin base marcada.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -36,7 +37,7 @@ describe.skipIf(Boolean(PROBLEM))(`Envasado → Entregados: historial por sector
 
   const newWork = async (sector: "ENVASADO_MASIVO" | "ENVASADO_PREMIUM", qty: string, finished: string | null = null) => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const r = await assignWorkItemDurable({ sector, client: CLIENT, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "L-IT-ID", idempotencyKey: randomUUID() } as never, prod, randomUUID());
+    const r = await assignWorkItemDurable({ sector, client: CLIENT, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "L-IT-ID", idempotencyKey: randomUUID() } as never, prod, randomUUID());
     const id = r.item.id as string;
     if (finished) await q("update work_items set finished_qty = $1 where id = $2", [finished, id]);
     return id;
