@@ -53,6 +53,8 @@ export type RawWorkRow = {
   /** work_items.planned_date (YYYY-MM-DD): fecha programada del trabajo. En Elaboración decide cuándo pasa a «En elaboración». */
   plannedDate?: string | null;
   /** work_items.parent_work_item_id: trabajo de Envasado del que Codificado recibe traspasos parciales (solo para detectar tránsito). */
+  /** Ya traspasó a Codificado todo lo asignado (aunque el trabajo siga abierto: finalizarlo es explícito). */
+  handedOffAll?: boolean;
   /** Último evento de cierre vigente del trabajo es «finalizado» (WORK_CLOSED). */
   explicitlyClosed?: boolean;
   parentWorkItemId?: string | null;
@@ -259,7 +261,8 @@ export function toWorkFact(
   return {
     id: w.id,
     sector: w.sector,
-    status: w.operationalStatus,
+    // Para LEER la etapa, un Envasado que ya pasó todo a Codificado es de tránsito aunque nadie lo haya finalizado.
+    status: ev.hasCodificadoChild && w.handedOffAll && !["completo", "entregado", "cancelado"].includes(w.operationalStatus) ? "completo" : w.operationalStatus,
     source: w.source,
     createdAt: w.createdAt,
     assignedAt: firstEvent(ev.events, "ITEM_ASSIGNED"),

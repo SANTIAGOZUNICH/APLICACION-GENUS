@@ -8,6 +8,7 @@
  * La confirmación de recepción es una constancia adicional: NO modifica stock, movimientos, consumos, lotes, cantidades
  * entregadas ni estados de producción (solo escribe en las tablas del portal y avisa a Producción).
  */
+import { parseQuantityByUnit } from "@/lib/circuito/rules";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -108,6 +109,11 @@ export async function findPedidoWorkIds(db: SqlExec, pedidoIds: string[]): Promi
   return rows.map((r) => String(r.id));
 }
 
+const isHandedOffAll = (transferred: number, planned: string | null, unit: string | null): boolean => {
+  const target = parseQuantityByUnit(planned, unit);
+  return target != null && target > 0 && transferred >= target - 1e-6;
+};
+
 const isClosedByLastEvent = (events: Row[], id: string): boolean =>
   events
     .filter((e) => e.work_item_id === id && (e.type === "WORK_CLOSED" || e.type === "WORK_REOPENED"))
@@ -182,6 +188,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
            w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, to_char(w.planned_date, 'YYYY-MM-DD') as planned_date, w.planned_quantity, w.unit,
            w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id, w.parent_work_item_id::text as parent_work_item_id,
+           (select coalesce(sum(t.quantity), 0)::float8 from work_item_codificado_transfers t where t.work_item_id = w.id and t.status = 'ACTIVA') as transferred,
            p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, p.q as pedido_q, w.quality_status, (w.rework_requested_at is not null) as rework_open
       from work_items w
       left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
@@ -245,6 +252,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         sector: String(r.sector) as PortalWorkSector,
         operationalStatus: String(r.operational_status ?? "pendiente"),
         explicitlyClosed: isClosedByLastEvent(events, String(r.id)),
+        handedOffAll: isHandedOffAll(Number(r.transferred ?? 0), str(r.planned_quantity), str(r.unit)),
         source: str(r.source),
         createdAt: isoOrNull(r.created_at),
         completedAt: isoOrNull(r.completed_at),

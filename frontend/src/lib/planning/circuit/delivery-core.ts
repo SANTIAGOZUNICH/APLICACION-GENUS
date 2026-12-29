@@ -27,6 +27,7 @@ import {
   planDeliveryStep,
   planPartialDelivery,
   resolveDeliveryTarget,
+  DELIVERY_EPSILON,
 } from "./delivery-math";
 import { closureState, parseQuantity as parseLoose, type RuleWork } from "@/lib/circuito/rules";
 import { groupSiblings, syncObsMark, type DeliveryGroupCandidate } from "./delivery-group";
@@ -809,10 +810,17 @@ async function loadClosureWorks(tx: Tx, pedidoId: string): Promise<{ works: Rule
   // Salida MIXTA (entregó renglones propios a Producción además de traspasar): no es tránsito; sus entregas cuentan.
   const ownLines = new Set(lines.map((l) => l.work_item_id));
   const withChild = new Set(siblings.filter((s) => s.sector === "CODIFICADO" && s.parentWorkItemId && !ownLines.has(s.parentWorkItemId)).map((s) => s.parentWorkItemId as string));
+  const handedOff = new Set<string>();
+  for (const s of siblings) {
+    if (!withChild.has(s.id)) continue;
+    const planned = parseQuantity(s.plannedQuantity, s.unit);
+    if (planned != null && planned > 0 && (await sumActiveCodificadoTransfers(tx, s.id)) >= planned - DELIVERY_EPSILON) handedOff.add(s.id);
+  }
   const works: RuleWork[] = siblings.map((s) => ({
     id: s.id,
     sector: s.sector,
-    status: s.operationalStatus,
+    // Ya pasó todo a Codificado: de tránsito para decidir el cierre del PEDIDO, aunque el trabajo siga sin finalizar.
+    status: handedOff.has(s.id) && withChild.has(s.id) && s.operationalStatus !== "entregado" ? "completo" : s.operationalStatus,
     viaCodificado: Boolean(s.via),
     sentToCodificadoAt: s.sentToCodificadoAt ? s.sentToCodificadoAt.toISOString() : null,
     progressUpdatedAt: s.progressAt ? s.progressAt.toISOString() : null,
