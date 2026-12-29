@@ -82,6 +82,8 @@ export type RemitoVersionInfo = {
 };
 
 export type RemitoRecord = {
+  /** Aviso de esta operación sobre la entrega al cliente (no se persiste). */
+  deliveryNotice?: string;
   id: string;
   /** Correlativo interno (no editable por el usuario). */
   remitoNumber: string | null;

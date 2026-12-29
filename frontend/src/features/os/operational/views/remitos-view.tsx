@@ -293,6 +293,7 @@ export function RemitosView({ initialRemitoId }: { initialRemitoId?: string } = 
       });
       setSelected(remito);
       setModal(null);
+      if (remito.deliveryNotice) setError(remito.deliveryNotice);
       void reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo generar");

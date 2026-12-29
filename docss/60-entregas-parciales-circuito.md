@@ -29,7 +29,7 @@
 
 ## Límites
 
-- La entrega **al cliente** la sigue registrando Producción (`client-deliveries`): generar un remito no la carga.
+- Generar un remito registra la entrega al cliente (corregirlo o anularlo la ajusta); el borrador no. Nunca supera lo terminado sin entregar. La carga manual queda para lo que sale sin remito. Los remitos generados antes de esta función no se modificaron.
 - Elaboración no tiene parciales en kg.
 - Históricos: no se modificaron. Informe: `docss/sql/parciales-historicos-solo-lectura.sql`.
 

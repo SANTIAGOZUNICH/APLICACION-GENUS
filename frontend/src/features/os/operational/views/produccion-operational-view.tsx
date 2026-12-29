@@ -429,7 +429,8 @@ export function ProduccionOperationalView({
     setRemitoError(null);
     try {
       const remitoId = await persistComposeLines();
-      await generateRemitoApi(session, remitoId, { displayName: displayNameInput });
+      const emitted = await generateRemitoApi(session, remitoId, { displayName: displayNameInput });
+      if (emitted.deliveryNotice) window.alert(emitted.deliveryNotice);
       setComposeOpen(false);
       await refreshRemitoStatuses();
       navigateTo({ view: "remitos" });

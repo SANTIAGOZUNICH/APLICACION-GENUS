@@ -140,6 +140,7 @@ export function ClientDeliveryDialog({ session, pedidoId, title, onClose, onChan
       <div className="os-modal-in w-full max-w-lg space-y-3 rounded border border-[var(--os-border)] bg-[var(--os-surface)] p-4">
         <h3 className="text-lg font-semibold">Entregas al cliente</h3>
         <p className="text-xs text-[var(--os-text-muted)]">{title}</p>
+        <p className="text-xs text-amber-300">Generar un remito ya registra la entrega. Cargá acá solo lo que salió sin remito.</p>
         {q ? (
           <p className="text-sm" data-testid="client-delivery-summary">
             Solicitado {fmt(q.requested)} · Entregado {fmt(q.delivered)} · Disponible para retirar <b>{fmt(q.available)}</b> · Pendiente de fabricación {fmt(q.pending)}{q.excess && q.excess > 0 ? <> · Excedente <b>{fmt(q.excess)}</b></> : null}
