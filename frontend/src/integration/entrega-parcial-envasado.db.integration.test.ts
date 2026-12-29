@@ -4,6 +4,7 @@
  * independiente; idempotente; concurrencia sin pasarse del saldo; sin despachos externos (Depósito → Entregas Producción).
  * Se corre con `GENUS_E2E_VITEST_FILES=src/integration/entrega-parcial-envasado.db.integration.test.ts npm run test:e2e:semanas-priorities-db`.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -37,7 +38,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado en Postgres re
   const newWork = async (sector: "ENVASADO_MASIVO" | "ENVASADO_PREMIUM", qty: string, product = `Original Black ${RUN}`) => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector, client: CLIENT, product, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "IT-EP", notes: NOTE, idempotencyKey: randomUUID() } as never,
+      { sector, client: CLIENT, product, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "IT-EP", notes: NOTE, idempotencyKey: randomUUID() } as never,
       prod,
       randomUUID()
     );

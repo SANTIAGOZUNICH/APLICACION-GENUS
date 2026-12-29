@@ -2,6 +2,7 @@
  * Remito CONSOLIDADO por cliente — Postgres de PRUEBA real (servicio de remitos respaldado por la base).
  * Datos ficticios «IT RC»; se SALTA sin base marcada. Bajo vitest el servicio de remitos usa memoria por defecto: acá se lo fuerza a la base.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -44,7 +45,7 @@ describe.skipIf(Boolean(PROBLEM))(`Remito consolidado por cliente${PROBLEM ? ` �
 
   const newWork = async (sector: "ENVASADO_MASIVO" | "ENVASADO_PREMIUM", qty: string, finished: string | null = null, pedidoId: string | null = null, client: string = CLIENT, lote = "L-IT-RC") => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const r = await assignWorkItemDurable({ sector, client, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(500000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: lote, idempotencyKey: randomUUID() } as never, prod, randomUUID());
+    const r = await assignWorkItemDurable({ sector, client, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(500000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: lote, idempotencyKey: randomUUID() } as never, prod, randomUUID());
     const id = r.item.id as string;
     if (finished) await q("update work_items set finished_qty = $1 where id = $2", [finished, id]);
     if (pedidoId) await q("update work_items set production_pedido_id = $1 where id = $2", [pedidoId, id]);

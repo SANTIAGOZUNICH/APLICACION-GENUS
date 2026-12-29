@@ -4,6 +4,7 @@
  * duplica; el trabajo de Envasado sigue abierto hasta entregar todo; idempotente; concurrencia sin pasarse del saldo; sin entregas
  * externas ni stock de Depósito. Se corre con `GENUS_E2E_VITEST_FILES=src/integration/codificado-transfers.db.integration.test.ts`.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -36,7 +37,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado a Codificado${
 
   const newWork = async (sector: "ENVASADO_MASIVO" | "ENVASADO_PREMIUM", qty: string, product = `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`) => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
-    const r = await assignWorkItemDurable({ sector, client: CLIENT, product, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "L-IT-CT", idempotencyKey: randomUUID() } as never, prod, randomUUID());
+    const r = await assignWorkItemDurable({ sector, client: CLIENT, product, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "L-IT-CT", idempotencyKey: randomUUID() } as never, prod, randomUUID());
     return r.item.id as string;
   };
   /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */

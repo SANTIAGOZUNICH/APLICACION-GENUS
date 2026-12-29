@@ -5,6 +5,7 @@
  * idempotente. Se corre con `GENUS_E2E_VITEST_FILES=src/integration/observaciones-produccion.db.integration.test.ts` (ver
  * scripts/e2e/run-observaciones-produccion-db-local.sh). Datos ficticios «IT OBS»; nunca se toca nada real.
  */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -46,7 +47,7 @@ describe.skipIf(Boolean(PROBLEM))(`Observaciones de Producción en Postgres real
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const pre = sector === "ELABORACION" ? "OE" : "OA";
     const r = await assignWorkItemDurable(
-      { sector, client: CLIENT, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit, plannedDate: "2031-06-10", ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : sector === "CODIFICADO" ? {} : { line: "Línea 1" }), orderNumber: `${pre}-2026-${String(600000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "L-IT-OBS", idempotencyKey: randomUUID(), ...extra } as never,
+      { sector, client: CLIENT, product: `Serum IT ${RUN}-${Math.random().toString(36).slice(2, 6)}`, plannedQuantity: qty, unit, plannedDate: "2031-06-10", ...(sector === "ELABORACION" ? { branchOwner: "Cristian" } : sector === "CODIFICADO" ? {} : { line: "Línea 1" }), orderNumber: `${pre}-2026-${String(600000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "L-IT-OBS", idempotencyKey: randomUUID(), ...extra } as never,
       prod as never,
       randomUUID()
     );

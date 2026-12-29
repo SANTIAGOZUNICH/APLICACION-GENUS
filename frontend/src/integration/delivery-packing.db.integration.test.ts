@@ -1,4 +1,5 @@
 /** Cajas por entrega + aviso de facturación contra Postgres de PRUEBA real (entrega parcial y completa). */
+import { uniqueOaOffset } from "./unique-oa";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { assertMarkedDatabase, e2eEnvironmentProblem } from "../../scripts/e2e/e2e-safety.mjs";
@@ -31,7 +32,7 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas por entrega en Postgres real${PROBLEM ?
   const newWork = async (qty: string) => {
     const { assignWorkItemDurable } = await import("@/lib/planning/work-assignment-service");
     const r = await assignWorkItemDurable(
-      { sector: "ENVASADO_MASIVO", client: CLIENT, product: `Crema Facial ${RUN}`, plannedQuantity: qty, unit: "u", plannedDate: "2031-05-05", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "IT-DP", notes: NOTE, idempotencyKey: randomUUID() } as never,
+      { sector: "ENVASADO_MASIVO", client: CLIENT, product: `Crema Facial ${RUN}`, plannedQuantity: qty, unit: "u", plannedDate: "2031-05-05", line: "Línea 1", orderNumber: `OA-2026-${String(700000 + uniqueOaOffset()).padStart(6, "0")}`, packagingLote: "IT-DP", notes: NOTE, idempotencyKey: randomUUID() } as never,
       prod,
       randomUUID()
     );
