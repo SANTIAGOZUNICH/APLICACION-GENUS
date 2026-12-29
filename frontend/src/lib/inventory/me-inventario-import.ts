@@ -19,7 +19,7 @@ import { normalizeMeCodigo } from "./me-codigo";
 import { auditRow, loadLedgerInputs, lockCodigos, stockOf } from "./me-planilla-db";
 import { ME_AJUSTE_TIPOS, validateMeSheetValue } from "./me-sheet-edit";
 import { canWriteInventory } from "./rbac";
-import { ME_SHEET_ORDER_LOCK, tailBlankMaterialIds } from "./sheet-rows";
+import { ME_SHEET_ORDER_LOCK, placeImportedMaterials, tailBlankMaterialIds } from "./sheet-rows";
 import type { StockAjuste } from "./memory-repo";
 import type { MeMaterial } from "./types";
 
@@ -88,7 +88,8 @@ export async function importMeInventarioDb(actor: InventoryActor, input: { impor
     // Mismo código dos veces en el pegado: se funden (lo último no vacío gana) — un solo material.
     byCode.set(c.codigo, prev ? { fila: prev.fila, codigo: c.codigo, text: { ...prev.text, ...c.text }, num: { ...prev.num, ...c.num }, cantidad: c.cantidad ?? prev.cantidad } : c);
   });
-  const clean = [...byCode.values(), ...noCode];
+  // Orden EXACTO del Excel (por número de fila pegada): ni por código ni los sin código al final.
+  const clean = [...byCode.values(), ...noCode].sort((a, b) => a.fila - b.fila);
   if (clean.length === 0) return { importId, creados: 0, actualizados: 0, sinCambios: 0, incompletas: 0, ajustes: 0, errores, paraMapa: [] };
 
   const codes = [...byCode.keys()];
@@ -116,6 +117,7 @@ export async function importMeInventarioDb(actor: InventoryActor, input: { impor
     const needNew = clean.filter((c) => !c.codigo || !(mats.get(c.codigo) ?? []).length).length;
     const blanks = await tailBlankMaterialIds(tx as never, needNew);
     let blankAt = 0;
+    const placed: string[] = []; // materiales NUEVOS en el orden del Excel
 
     const patchOf = (m: MeMaterial, c: Clean): MeMaterial => ({
       ...m, ...c.text, ...c.num, unidad: c.text.unidad ?? (m.unidad || "u"), updatedAt: nowIso,
@@ -161,6 +163,7 @@ export async function importMeInventarioDb(actor: InventoryActor, input: { impor
       };
       if (c.codigo && c.cantidad != null && c.cantidad > 0) { addAjuste(m, 0, c.cantidad); m.stockActual = c.cantidad; }
       (slot ? updates : inserts).push({ id, payload: m });
+      placed.push(id);
       audits.push(auditRow(actor, "me_stock", id, "import_create", null, { fila: c.fila, codigo: c.codigo, importId }, importReason(importId)));
       if (c.codigo) { creados += 1; if (m.ubicacion.trim() && (m.stockActual > 0)) paraMapa.add(id); } else incompletas += 1;
     }
@@ -168,6 +171,8 @@ export async function importMeInventarioDb(actor: InventoryActor, input: { impor
     await bulkUpdateMaterials(tx, updates);
     for (let i = 0; i < inserts.length; i += CHUNK) await tx.insert(invMeMaterials).values(inserts.slice(i, i + CHUNK).map((r) => ({ id: r.id, payload: r.payload, updatedAt: new Date(nowIso) })));
     for (let i = 0; i < ajustes.length; i += CHUNK) await tx.insert(invAjustes).values(ajustes.slice(i, i + CHUNK).map((a) => ({ id: a.id, payload: a, createdAt: new Date(nowIso) })));
+    // Filas consecutivas, en el orden del Excel, a continuación de la última escrita (sin huecos de filas vacías) y con vacías disponibles al final.
+    await placeImportedMaterials(tx as never, placed);
     const summary = auditRow(actor, "me_stock", importId, "import", null, { filas: rowsIn.length, creados, actualizados, sinCambios, incompletas, ajustes: ajustes.length, errores: errores.length, importId }, importReason(importId));
     for (let i = 0; i < audits.length; i += CHUNK) await tx.insert(invAudit).values([...audits.slice(i, i + CHUNK), ...(i === 0 ? [summary] : [])].map((a) => ({ id: a.id, payload: a, createdAt: new Date(a.createdAt) })));
     if (audits.length === 0) await tx.insert(invAudit).values({ id: summary.id, payload: summary, createdAt: new Date(summary.createdAt) });
