@@ -8,6 +8,7 @@
  * La confirmación de recepción es una constancia adicional: NO modifica stock, movimientos, consumos, lotes, cantidades
  * entregadas ni estados de producción (solo escribe en las tablas del portal y avisa a Producción).
  */
+import { parseQuantityByUnit } from "@/lib/circuito/rules";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -108,6 +109,17 @@ export async function findPedidoWorkIds(db: SqlExec, pedidoIds: string[]): Promi
   return rows.map((r) => String(r.id));
 }
 
+const isHandedOffAll = (transferred: number, planned: string | null, unit: string | null): boolean => {
+  const target = parseQuantityByUnit(planned, unit);
+  return target != null && target > 0 && transferred >= target - 1e-6;
+};
+
+const isClosedByLastEvent = (events: Row[], id: string): boolean =>
+  events
+    .filter((e) => e.work_item_id === id && (e.type === "WORK_CLOSED" || e.type === "WORK_REOPENED"))
+    .sort((a, b) => new Date(a.created_at as string).getTime() - new Date(b.created_at as string).getTime())
+    .at(-1)?.type === "WORK_CLOSED";
+
 export type ClientFacts = { works: RawWorkRow[]; deliveries: RawDeliveryRow[]; events: RawEventRow[]; marks: RawMarkRow[]; pedidos: RawPedidoRow[]; clientDeliveries: RawClientDeliveryRow[]; productionAdjustments: RawProductionAdjustmentRow[] };
 
 const CANCELLED_WORK = sql`(w2.operational_cancelled_at is not null or w2.operational_status = 'cancelado' or w2.status::text = 'CANCELADO')`;
@@ -176,13 +188,14 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     select w.id::text as id, w.client, w.product, w.sector::text as sector, w.operational_status, w.source, w.created_at, w.completed_at,
            w.progress_updated_at, w.sent_to_codificado_at, coalesce(w.via_codificado, false) as via_codificado, to_char(w.planned_date, 'YYYY-MM-DD') as planned_date, w.planned_quantity, w.unit,
            w.finished_qty, w.deliverable_units, w.packaging_total_units, w.production_pedido_id::text as pedido_id, w.parent_work_item_id::text as parent_work_item_id,
+           (select coalesce(sum(t.quantity), 0)::float8 from work_item_codificado_transfers t where t.work_item_id = w.id and t.status = 'ACTIVA') as transferred,
            p.op as pedido_op, p.estado as pedido_estado, coalesce((select max(e.created_at) from production_pedido_status_events e where e.pedido_id = p.id and e.to_estado = p.estado), p.updated_at) as pedido_estado_at, p.producto as pedido_producto, to_char(p.fecha, 'YYYY-MM-DD') as pedido_fecha, p.q as pedido_q, w.quality_status, (w.rework_requested_at is not null) as rework_open
       from work_items w
       left join production_pedidos p on p.id = w.production_pedido_id and p.deleted_at is null
      where w.id in (${list}) and ${LIVE}`)).rows as Row[];
   const events = (await db.execute(sql`
     select work_item_id::text as work_item_id, type, created_at from operational_events
-     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION', 'SENT_TO_ENVASADO')`)).rows as Row[];
+     where work_item_id in (${list}) and type in ('ITEM_ASSIGNED', 'RECEIVED_FROM_ELABORACION', 'SENT_TO_ENVASADO', 'WORK_CLOSED', 'WORK_REOPENED')`)).rows as Row[];
   // Entregas FINALES al cliente vigentes (mismo criterio que el calendario interno de Entregas).
   const lines = (await db.execute(sql`
     select l.id::text as id, l.work_item_id::text as work_item_id, l.actual_delivered_at as at, l.quantity::float8 as quantity, coalesce(l.unit, d.unit) as unit
@@ -238,6 +251,8 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
         product: String(r.product ?? ""),
         sector: String(r.sector) as PortalWorkSector,
         operationalStatus: String(r.operational_status ?? "pendiente"),
+        explicitlyClosed: isClosedByLastEvent(events, String(r.id)),
+        handedOffAll: isHandedOffAll(Number(r.transferred ?? 0), str(r.planned_quantity), str(r.unit)),
         source: str(r.source),
         createdAt: isoOrNull(r.created_at),
         completedAt: isoOrNull(r.completed_at),
@@ -265,7 +280,7 @@ export async function loadFacts(db: SqlExec, workIds: string[]): Promise<ClientF
     ),
     events: events.map((r): RawEventRow => ({ workItemId: String(r.work_item_id), type: String(r.type), at: isoOrNull(r.created_at)! })),
     deliveries: [
-      ...lines.map((r): RawDeliveryRow => ({ key: `line:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: r.quantity == null ? null : Number(r.quantity), unit: str(r.unit) })),
+      ...lines.map((r): RawDeliveryRow => ({ line: true, key: `line:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: r.quantity == null ? null : Number(r.quantity), unit: str(r.unit) })),
       ...legacy.map((r): RawDeliveryRow => {
         const q = parseQuantity(str(r.quantity));
         return { key: `delivery:${r.id}`, workItemId: String(r.work_item_id), at: isoOrNull(r.at)!, quantity: typeof q === "number" ? q : null, unit: str(r.unit) };

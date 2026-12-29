@@ -4,12 +4,53 @@ import type { PortalProductView } from "@/lib/portal/overview";
 import { days, fmtDate, fmtDateTime, fmtIsoDay, fmtQty } from "./format";
 import { TruckTracker } from "./truck";
 
+/** Barra segmentada con las cantidades REALES: entregado · listo para retirar · en producción · faltante. */
+function QuantityBar({ product: p }: { product: PortalProductView }) {
+  const q = p.quantities;
+  const segments = [
+    ["delivered", "Entregado", q.delivered],
+    ["ready", "Listo para entregar", q.available],
+    ["making", "En producción", q.pending ?? 0],
+    ["short", "Faltante", q.productionGap ?? 0],
+  ] as const;
+  const total = segments.reduce((a, s) => a + s[2], 0);
+  if (!(total > 0)) return null;
+  return (
+    <div className="gp-bar" role="img" aria-label={segments.filter((s) => s[2] > 0).map((s) => `${s[1]}: ${fmtQty(s[2], q.unit)}`).join(", ")} data-testid="quantity-bar">
+      {segments.map(([key, label, value]) => (value > 0 ? <i key={key} className={`gp-seg ${key}`} style={{ width: `${(value / total) * 100}%` }} title={`${label}: ${fmtQty(value, q.unit)}`} data-testid={`seg-${key}`} /> : null))}
+    </div>
+  );
+}
+
+/** Historial desplegable de parciales: lo que fue quedando listo y lo que ya se retiró, con fechas. */
+function PartialHistory({ product: p }: { product: PortalProductView }) {
+  const unit = p.quantities.unit;
+  const rows = [
+    ...(p.availabilityHistory ?? []).map((h) => ({ at: h.at, quantity: h.quantity, label: "Quedó listo", kind: "ready" })),
+    ...p.deliveries.map((d) => ({ at: d.deliveredAt, quantity: d.quantity, label: "Entregado", kind: "delivered" })),
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  if (!rows.length) return null;
+  return (
+    <details className="gp-history" data-testid="partial-history">
+      <summary>Entregas parciales ({rows.length})</summary>
+      <ul>
+        {rows.map((r, i) => (
+          <li key={`${r.kind}-${r.at}-${i}`} data-testid={`history-${r.kind}`}>
+            <span>{r.label}</span><b>{fmtQty(r.quantity, unit)}</b><span>{fmtDate(r.at)}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** Versión minimalista para la lista de pedidos: solo producto, camión, fechas y las cuatro cantidades. Sin textos explicativos. */
 export function LeanProductCard({ product: p, detailHref, hidePill }: { product: PortalProductView; detailHref?: string; hidePill?: boolean }) {
   const q = p.quantities;
   const c = p.commercial;
   const cancelled = c.id === 0;
   const mixed = q.mixedUnits;
+  const gap = q.productionGap ?? 0;
   const fig = (v: number | null | undefined) => (mixed ? "—" : fmtQty(v, q.unit));
   const dates: string[] = [];
   if (p.orderedAt) dates.push(`Pedido ${fmtIsoDay(p.orderedAt)}`);
@@ -28,14 +69,17 @@ export function LeanProductCard({ product: p, detailHref, hidePill }: { product:
           <div data-testid="fact-requested"><span>Solicitado</span><b>{mixed ? "Varias unidades" : fmtQty(q.requested, q.unit)}</b></div>
           {c.id >= 2 ? (
             <>
+              <div data-testid="fact-available" className={!mixed && q.available > 0 ? "is-ready" : ""}><span>Listo para entregar</span><b>{fig(q.available)}</b></div>
+              <div data-testid="fact-pending"><span>En producción</span><b>{fig(q.pending)}</b></div>
               <div data-testid="fact-delivered"><span>Entregado</span><b>{fig(q.delivered)}</b></div>
-              <div data-testid="fact-available" className={!mixed && q.available > 0 ? "is-ready" : ""}><span>Lista para retirar</span><b>{fig(q.available)}</b></div>
-              <div data-testid="fact-pending"><span>Pendiente de fabricación</span><b>{fig(q.pending)}</b></div>
               {!mixed && (q.excess ?? 0) > 0 ? <div data-testid="fact-excess" className="is-excess"><span>Excedente</span><b>{fmtQty(q.excess, q.unit)}</b></div> : null}
+              {!mixed && gap > 0 ? <div data-testid="fact-shortfall" className="is-short"><span>Faltante definitivo</span><b>{fmtQty(gap, q.unit)}</b></div> : null}
             </>
           ) : null}
         </div>
       )}
+      {cancelled || mixed || !q.requested || c.id < 2 ? null : <QuantityBar product={p} />}
+      {cancelled || mixed ? null : <PartialHistory product={p} />}
       {detailHref ? <a className="gp-more" href={detailHref} data-testid="ver-detalles">Ver detalles</a> : null}
     </article>
   );

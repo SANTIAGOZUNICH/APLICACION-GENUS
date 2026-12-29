@@ -54,7 +54,7 @@ describe.skipIf(Boolean(PROBLEM))(`Circuito completo de punta a punta en Postgre
     await (await import("@/lib/portal/push/push-trigger")).flushPortalPushTriggers();
     await (await push()).runPushWorker({ ...deps(), ...(now ? { now } : {}) });
   };
-  const outbox = async (c: { op: string; clientId: string }) => (await q("select event_type from portal_push_outbox where client_id = $1::uuid and order_ref = $2 order by created_at, id", [c.clientId, c.op])).map((r) => String(r.event_type));
+  const outbox = async (c: { op: string; clientId: string }) => (await q("select event_type from portal_push_outbox where client_id = $1::uuid and order_ref = $2 order by created_at, id", [c.clientId, c.op])).map((r) => String(r.event_type)).filter((t) => t !== "LISTO_PARCIAL"); // avisos de ESTADO; el parcial listo es aparte
   const portal = async (c: Chain) => (await (await data()).loadPortalOverview(c.clientId)).overview.products.find((p) => p.product === c.product)!;
   const genusEstado = async (c: Chain) => String((await pedidos.list(produccion as never, { op: c.op })).items.find((i) => i.id === c.pedidoId)!.estado);
   const persisted = async (c: Chain) => String((await q("select estado from production_pedidos where id = $1::uuid", [c.pedidoId]))[0]!.estado ?? "∅");

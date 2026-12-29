@@ -55,6 +55,7 @@ async function handlePost(
           finishedQty: body.finishedQty != null && String(body.finishedQty).trim() !== "" ? Number(String(body.finishedQty).replace(",", ".")) : null,
           observation: body.observation != null ? String(body.observation) : null,
           packingGroups: body.packingGroups ?? null,
+          confirmProduced: body.confirmProduced === true,
           idempotencyKey,
         },
         actor
@@ -145,6 +146,7 @@ async function handlePost(
           expectedVersion,
           idempotencyKey,
           // Entrega parcial: unidades entregadas ahora (omitido = todo el saldo).
+          partial: body.partial === true,
           deliverQuantity:
             body.deliverQuantity != null && String(body.deliverQuantity).trim() !== ""
               ? Number(String(body.deliverQuantity).replace(",", "."))

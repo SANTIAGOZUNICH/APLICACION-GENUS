@@ -115,8 +115,10 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     return { etag: res.headers.get("etag")!, body: (await res.json()) as { orders: Array<{ orderRef: string | null; id: string; status: { id: number; label: string }; progress: Record<string, number>; todoListo: boolean; deliveredAt: string | null; cancelled: boolean }>; products: Array<{ product: string; orderRef: string | null; commercial: { label: string; id: number }; quantities: { delivered: number; available: number; pending: number | null } }>; deliveries: unknown[] } };
   }
   const orderIn = (b: Awaited<ReturnType<typeof api>>["body"], op: string) => b.orders.find((o) => o.orderRef === op);
-  const events = (c: Cli, op: string) => q("select event_type, status, mode, title, body, id::text as id from portal_push_outbox where client_id = $1::uuid and order_ref = $2 and event_type <> 'prueba' order by created_at", [c.id, op]);
-  const sentTo = (p: string) => pushSvc.received.filter((x) => x.path.endsWith(p) && x.status === 201);
+  const events = (c: Cli, op: string) => q("select event_type, status, mode, title, body, id::text as id from portal_push_outbox where client_id = $1::uuid and order_ref = $2 and event_type not in ('prueba', 'LISTO_PARCIAL') order by created_at", [c.id, op]);
+  // Envíos de ESTADO del pedido; el de «parcial listo» es aparte (se verifica en el caso 6 y en parciales-circuito).
+  const allSentTo = (p: string) => pushSvc.received.filter((x) => x.path.endsWith(p) && x.status === 201);
+  const sentTo = (p: string) => allSentTo(p).filter((x) => (x.message as { title?: string } | null)?.title !== "¡Tu pedido tiene una entrega parcial lista!");
 
   async function addDevice(c: Cli, name: string, ua = "Mozilla/5.0 (Linux; Android 14) IT") {
     const ecdh = createECDH("prime256v1");
@@ -343,6 +345,7 @@ describe.skipIf(Boolean(PROBLEM))(`Portal: estado y notificaciones, circuito com
     expect((await events(A, OP)).map((e) => e.event_type)).toEqual(["RECIBIDO", "ELABORACION", "ENVASADO", "LISTO", "ENTREGADO"]);
     expect(sentTo("/devA1")).toHaveLength(5);
     expect(sentTo("/devA2")).toHaveLength(5);
+    expect(allSentTo("/devA1").length).toBeGreaterThan(sentTo("/devA1").length); // además llegó el aviso de parcial listo
     expect(await q("select count(*)::int as n from (select 1 from portal_push_outbox group by client_id, order_key, event_type, product_key having count(*) > 1) d")).toEqual([{ n: 0 }]);
     expect(pushSvc.received.filter((x) => x.status === 201).every((x) => x.vapidOk)).toBe(true);
   });

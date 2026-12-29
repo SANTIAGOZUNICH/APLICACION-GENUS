@@ -47,6 +47,9 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas flexibles en Postgres real${PROBLEM 
     const { deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
     return deliverWorkDurable({ workItemId, codigo: null, sourceSector: actor.sector, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, idempotencyKey: randomUUID(), ...over } as never, actor as never);
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const partial = (id: string, qty: number, realizadas: number | null, boxes: Boxes | null, extra: Record<string, unknown> = {}) =>
     deliver(masivo, id, { partial: true, deliverQuantity: qty, deliveryPackingGroups: boxes, completion: realizadas == null ? {} : { finishedQty: String(realizadas) }, ...extra });
   const lines = (id: string) => q("select quantity::float8 q, kind, cumulative_after::float8 cum, pending_after::float8 pend, packing_groups from work_item_delivery_lines where work_item_id = $1 and status = 'ACTIVA' order by sequence", [id]);
@@ -62,7 +65,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas flexibles en Postgres real${PROBLEM 
     await expect(partial(id, 700, 300, [{ cajas: 7, unidadesPorCaja: 100 }])).rejects.toThrow(/Si realmente se produjeron más unidades, confirmalo|realizadas/);
     expect((await lines(id)).map((l) => l.q)).toEqual([300]);
     const r = await partial(id, 700, 300, [{ cajas: 7, unidadesPorCaja: 100 }], { confirmProduced: true });
-    expect(r).toMatchObject({ delivered: 1000, pending: 0, complete: true });
+    expect(r).toMatchObject({ delivered: 1000, pending: 0, complete: false });
+    await close(id);
     expect((await item(id)).operational_status).toBe("entregado");
     expect(String((await item(id)).finished_qty)).toBe("1000"); // las realizadas se confirmaron de forma explícita
     const ev = await events(id, "PRODUCED_CONFIRMED");
@@ -76,7 +80,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas flexibles en Postgres real${PROBLEM 
     const r1 = await partial(id, 305, 305, [{ cajas: 3, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 5 }]);
     expect(r1).toMatchObject({ delivered: 305, pending: 695, complete: false });
     const r2 = await partial(id, 710, 305, [{ cajas: 7, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 10 }], { confirmProduced: true });
-    expect(r2).toMatchObject({ delivered: 1015, pending: 0, complete: true });
+    expect(r2).toMatchObject({ delivered: 1015, pending: 0, complete: false });
+    await close(id);
     const ls = await lines(id);
     expect(ls.map((l) => l.q)).toEqual([305, 710]);
     expect(ls.every((l) => Number(l.pend) >= 0)).toBe(true);
@@ -134,7 +139,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas flexibles en Postgres real${PROBLEM 
   it("Elaboración: 60 kg solicitados, 70 kg elaborados → Producción registra los 70 kg (confirmando los realizados)", { timeout: 60_000 }, async () => {
     const id = await newWork("ELABORACION", "60", "kg");
     const r = await deliver(prod, id, { partial: true, deliverQuantity: 70, confirmProduced: true, completion: { finishedQty: "60" } });
-    expect(r).toMatchObject({ delivered: 70, pending: 0, complete: true });
+    expect(r).toMatchObject({ delivered: 70, pending: 0, complete: false });
+    await close(id);
     expect(String((await item(id)).finished_qty)).toBe("70");
     expect(String((await item(id)).planned_quantity)).toBe("60");
   });

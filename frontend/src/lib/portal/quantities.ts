@@ -54,6 +54,8 @@ export function resolvePortalQuantities(input: {
   pedidoQ: number | null | undefined;
   /** Cierre definitivo por Producción (estado ENTREGADO manual). */
   closed: boolean;
+  /** Todos los trabajos se FINALIZARON explícitamente: lo que no se produjo es faltante definitivo, no pendiente. */
+  closedShort?: boolean;
   /** Finalización productiva real (entregas finales del último sector). */
   produced: number;
   /** Entregas efectivas registradas al cliente (suma de las vigentes). */
@@ -69,10 +71,10 @@ export function resolvePortalQuantities(input: {
     unit: PEDIDO_UNIT,
     requested,
     delivered,
-    pending: input.closed ? 0 : remaining(requested, produced),
+    pending: input.closed || input.closedShort ? 0 : remaining(requested, produced),
     available: input.closed ? 0 : availableToPickUp(produced, rec),
     mixedUnits: false,
-    productionGap: input.closed ? remaining(requested, delivered) : 0,
+    productionGap: input.closed ? remaining(requested, delivered) : input.closedShort ? remaining(requested, produced) : 0,
     excess: Math.max(0, Math.max(produced, delivered) - requested),
   };
 }

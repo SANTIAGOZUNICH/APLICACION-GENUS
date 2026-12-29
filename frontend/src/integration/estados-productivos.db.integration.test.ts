@@ -43,7 +43,8 @@ describe.skipIf(Boolean(PROBLEM))(`Estados productivos en Postgres real${PROBLEM
   const worker = async () => (await push()).runPushWorker(deps());
   const estado = async (pedidoId: string) => String((await q("select estado from production_pedidos where id = $1::uuid", [pedidoId]))[0]!.estado ?? "∅");
   const events = async (op: string, clientId = A.id) => (await q("select event_type, title, body, status from portal_push_outbox where client_id = $1::uuid and order_ref = $2 order by created_at", [clientId, op]));
-  const types = async (op: string, clientId = A.id) => (await events(op, clientId)).map((e) => String(e.event_type));
+  // Avisos de ESTADO del pedido. «LISTO_PARCIAL» (cantidad que ya se puede retirar) es un aviso aparte y se verifica en parciales-circuito.
+  const types = async (op: string, clientId = A.id) => (await events(op, clientId)).map((e) => String(e.event_type)).filter((t) => t !== "LISTO_PARCIAL");
   const product = async (name: string, clientId = A.id) => (await (await data()).loadPortalOverview(clientId)).overview.products.find((p) => p.product === name)!;
   const order = async (op: string, clientId = A.id) => (await (await data()).loadPortalOverview(clientId)).overview.orders.find((o) => o.orderRef === op)!;
 

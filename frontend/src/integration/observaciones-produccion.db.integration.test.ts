@@ -73,7 +73,7 @@ describe.skipIf(Boolean(PROBLEM))(`Observaciones de Producción en Postgres real
     await partial(masivo, id, 300, 700, "Etiquetas manchadas, se reimprimen");
     await partial(masivo, id, 100, 800, null); // sin observación: no genera nada
     const r4 = await partial(masivo, id, 200, 1000, "Entrega total sin novedades");
-    expect(r4.complete).toBe(true);
+    expect(r4).toMatchObject({ complete: false, pending: 0 }); // un parcial no finaliza el trabajo
 
     const feed = await (await svc()).getObservationFeed(prod as never, { q: CLIENT });
     expect(texts(feed)).toEqual(["Entrega total sin novedades", "Etiquetas manchadas, se reimprimen", "Faltan tapas en el lote"]); // recientes primero; la entrega sin texto no aparece
@@ -84,6 +84,7 @@ describe.skipIf(Boolean(PROBLEM))(`Observaciones de Producción en Postgres real
     expect(feed.items[0]).toMatchObject({ tipo: "TOTAL", quantity: 200 });
 
     // Historial del trabajo: cronológico, y sigue disponible DESPUÉS de finalizar (trabajo entregado).
+    await (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId: id }, { email: prod.email, sector: "PRODUCCION", displayName: "IT Producción" });
     expect((await q("select operational_status from work_items where id = $1", [id]))[0]!.operational_status).toBe("entregado");
     const w = await (await svc()).getWorkObservations(masivo as never, id);
     expect(texts(w)).toEqual(["Faltan tapas en el lote", "Etiquetas manchadas, se reimprimen", "Entrega total sin novedades"]);

@@ -179,3 +179,13 @@ describe("cantidades del Portal: pedido original de Producción", () => {
     expect(st(flow("ENTREGADO", []))).toMatchObject({ key: "ENTREGADO", pending: 0, available: 0 });
   });
 });
+
+describe("faltante definitivo (trabajos finalizados explícitamente)", () => {
+  const fallback = { unit: null, requested: null, delivered: 0, pending: null, available: 0, mixedUnits: false };
+  it("no queda pendiente ficticio: la diferencia es faltante", () => {
+    expect(resolvePortalQuantities({ pedidoQ: 5000, closed: false, closedShort: true, produced: 4800, clientDelivered: 0, fallback })).toMatchObject({ pending: 0, available: 4800, productionGap: 200, delivered: 0 });
+  });
+  it("sin cierre explícito sigue pendiente", () => {
+    expect(resolvePortalQuantities({ pedidoQ: 5000, closed: false, produced: 2500, clientDelivered: 0, fallback })).toMatchObject({ pending: 2500, available: 2500, productionGap: 0 });
+  });
+});

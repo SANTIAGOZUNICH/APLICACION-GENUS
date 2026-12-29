@@ -41,6 +41,9 @@ describe.skipIf(Boolean(PROBLEM))(`Envasado → Entregados: historial por sector
     if (finished) await q("update work_items set finished_qty = $1 where id = $2", [finished, id]);
     return id;
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const deliver = async (actor: typeof masivo | typeof prod | typeof premium, workItemId: string, qty: number, observations: string | null = null) => {
     const { deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
     return deliverWorkDurable(
@@ -83,6 +86,7 @@ describe.skipIf(Boolean(PROBLEM))(`Envasado → Entregados: historial por sector
     mine = (await page(masivo)).items.filter((d) => d.workItemId === id);
     expect(mine.map((d) => [d.quantity, d.tipo]).sort()).toEqual([[300, "PARCIAL"], [700, "TOTAL"]].sort());
     expect(mine[0]).toMatchObject({ client: CLIENT, originSector: "ENVASADO_MASIVO", deliveredBy: masivo.displayName });
+    await close(id);
     expect((await item(id)).operational_status).toBe("entregado");
   });
 

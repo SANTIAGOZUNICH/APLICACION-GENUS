@@ -72,7 +72,7 @@ async function loadFinalDeliveries(db: Tx, pedidoId: string) {
   if (!workIds.length) return { finals: [], produced: 0 };
   const input = await loadFacts(db as never, workIds);
   const rows = input.works.filter((w) => w.productionPedidoId === pedidoId);
-  const children = codificadoChildren(input.works);
+  const children = codificadoChildren(input.works, input.deliveries);
   const facts = rows.map((w) => toWorkFact(w, { events: input.events.filter((e) => e.workItemId === w.id), deliveries: input.deliveries.filter((d) => d.workItemId === w.id), hasCodificadoChild: children.has(w.id) }));
   const finals = finalDeliveriesOf(facts);
   return { finals, produced: sumDeliveries(finals) };

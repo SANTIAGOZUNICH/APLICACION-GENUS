@@ -39,6 +39,9 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado a Codificado${
     const r = await assignWorkItemDurable({ sector, client: CLIENT, product, plannedQuantity: qty, unit: "un.", plannedDate: "2031-06-10", line: "Línea 1", orderNumber: `OA-2026-${String(800000 + Math.floor(Math.random() * 99999)).padStart(6, "0")}`, packagingLote: "L-IT-CT", idempotencyKey: randomUUID() } as never, prod, randomUUID());
     return r.item.id as string;
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const transfer = async (actor: typeof masivo | typeof prod | typeof premium | typeof codif, id: string, quantity: number, finishedQty: number | null = null, key: string = randomUUID()) =>
     (await svc()).transferToCodificadoDurable({ workItemId: id, quantity, finishedQty, idempotencyKey: key }, actor as never);
   const row = async (id: string) => (await q("select sector, operational_status, planned_quantity, finished_qty, packaging_total_units, completed_at, via_codificado, parent_work_item_id from work_items where id = $1", [id]))[0]!;
@@ -87,7 +90,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado a Codificado${
     const r3 = await transfer(masivo, id, 500, 2000);
     expect(r3).toMatchObject({ complete: true, transfer: { seq: 3, cumulative: 2000, pending: 0 } });
     expect(r3.view.summary).toMatchObject({ received: 2000, notYetReceived: 0, pendingToTransfer: 0 });
-    expect((await row(id)).operational_status).toBe("completo");
+    expect((await row(id)).operational_status).not.toBe("completo");
     expect((await children(id))).toHaveLength(1);
     const child = await row(childId);
     expect(String(child.planned_quantity)).toBe("2000");

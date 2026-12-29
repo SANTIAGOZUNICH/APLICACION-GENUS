@@ -25,6 +25,7 @@ import { isNativeWorkItemId, isWorkItemReported, MIN_WORK_ITEM_REASON, workItemR
 import { VIEW_ARCHIVE_TOOLTIP } from "@/lib/work-view-archive";
 import type { WorkItem } from "@/types/operational/work-item";
 import { usePreviewSession } from "@/features/os/session/preview-context";
+import { PartialDeliveriesSection } from "./partial-deliveries-section";
 import { useRequiredWorkspace } from "@/features/os/workspace/workspace-provider";
 import { useReloadWorkItemPriorities, useWorkItemPrioritiesAvailable, useWorkItemSemanasPriority } from "../hooks/use-work-item-priorities";
 import type { useWorkItemCellEditing } from "../hooks/use-work-item-cells";
@@ -522,6 +523,8 @@ export function WorkItemCard(props: WorkItemCardsProps & { item: WorkItem }) {
           </>
         )}
       </div>
+
+      {variant === "envasado" && !archived && isNativeWorkItemId(item.id) && <PartialDeliveriesSection workItemId={item.id} />}
 
       {(isProduccion || item.notes) && (
         <div className="text-[12px] text-[#cfe0ea]">

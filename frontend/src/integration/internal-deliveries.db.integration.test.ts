@@ -41,6 +41,9 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
     if (finished) await q("update work_items set finished_qty = $1 where id = $2", [finished, id]);
     return id;
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const deliver = async (actor: typeof masivo | typeof prod | typeof premium, workItemId: string, qty: number, observations: string | null = null) => {
     const { deliverWorkDurable } = await import("@/lib/planning/work-item-progress-repository");
     return deliverWorkDurable(
@@ -65,7 +68,8 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
   it("1) pedido 2.000 con 2.050 realizadas: se entregan 2.050 (con observación opcional), se completa sin pendiente negativo y no cambia el pedido", async () => {
     const id = await newWork("ENVASADO_MASIVO", "2000", "2050");
     const r = await deliver(masivo, id, 2050, "50 unidades de más");
-    expect(r).toMatchObject({ complete: true, delivered: 2050, pending: 0 });
+    expect(r).toMatchObject({ complete: false, delivered: 2050, pending: 0 });
+    await close(id);
     expect((await lines(id))[0]).toMatchObject({ quantity: 2050, status: "ACTIVA", observations: "50 unidades de más" });
     expect(await item(id)).toMatchObject({ planned_quantity: "2000", operational_status: "entregado" });
     // sin la observación también (no es obligatoria) y sin textos automáticos de excedente
@@ -79,15 +83,16 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
     expect(JSON.stringify(list[0])).not.toMatch(/exced|sobreprod|adicional/i);
   });
 
-  it("2) entregas parciales 1.000 + 800 + 250 = 2.050: las tres se aceptan y el trabajo se completa en la tercera", async () => {
+  it("2) entregas parciales 1.000 + 800 + 250 = 2.050: las tres se aceptan y el trabajo se finaliza explícitamente", async () => {
     const id = await newWork("ENVASADO_PREMIUM", "2000", "2050");
     expect(await deliver(premium, id, 1000)).toMatchObject({ complete: false, pending: 1000 });
     expect(await deliver(premium, id, 800)).toMatchObject({ complete: false, pending: 200 });
-    expect(await deliver(premium, id, 250)).toMatchObject({ complete: true, delivered: 2050, pending: 0 });
+    expect(await deliver(premium, id, 250)).toMatchObject({ complete: false, delivered: 2050, pending: 0 });
+    await close(id);
     expect((await lines(id)).map((l) => Number(l.quantity))).toEqual([1000, 800, 250]);
     expect((await item(id)).planned_quantity).toBe("2000");
     // no se puede entregar más de lo realizado
-    await expect(deliver(premium, id, 1)).resolves.toMatchObject({ complete: true }); // ya estaba entregado: reintento sin efecto
+    await expect(deliver(premium, id, 1)).rejects.toThrow(/finalizado/); // finalizado: se rechaza, no se pierde en silencio
     expect((await lines(id)).length).toBe(3);
   });
 
@@ -100,6 +105,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
   it("5) editar una entrega de 2.000 a 2.050: actualiza totales, declara las realizadas, queda auditado y no toca el pedido", async () => {
     const id = await newWork("ENVASADO_MASIVO", "2000", "2000");
     await deliver(masivo, id, 2000);
+    await close(id);
     const [l] = await lines(id);
     const res = await (await ids()).editInternalDelivery(masivo as never, { kind: "PRODUCCION", id: String(l!.id), quantity: 2050, observations: "50 unidades de más", expectedVersion: 0 });
     expect(res.delivery).toMatchObject({ quantity: 2050, observations: "50 unidades de más", status: "ACTIVA", version: 1 });
@@ -116,6 +122,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
     const id = await newWork("ENVASADO_MASIVO", "2000", "2000");
     await deliver(masivo, id, 1200);
     await deliver(masivo, id, 800);
+    await close(id);
     expect((await item(id)).operational_status).toBe("entregado");
     const l2 = (await lines(id))[1]!;
     await expect((await ids()).cancelInternalDelivery(masivo as never, { kind: "PRODUCCION", id: String(l2.id), reason: "  " })).rejects.toThrow(/motivo/);
@@ -130,7 +137,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
     // cancelar dos veces: ya cancelada
     await expect((await ids()).cancelInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l2.id), reason: "otra vez" })).rejects.toThrow(/ya está cancelada/);
     // se puede entregar de nuevo lo que faltaba (800), sin duplicar cantidades
-    expect(await deliver(masivo, id, 800)).toMatchObject({ complete: true, delivered: 2000 });
+    expect(await deliver(masivo, id, 800)).toMatchObject({ complete: false, delivered: 2000, pending: 0 });
     expect((await lines(id)).filter((l) => l.status === "ACTIVA").reduce((s, l) => s + Number(l.quantity), 0)).toBe(2000);
     // cancelar TODAS las vigentes anula el agregado y permite empezar de cero
     for (const l of (await lines(id)).filter((x) => x.status === "ACTIVA")) await (await ids()).cancelInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l.id), reason: "error de carga" });

@@ -158,3 +158,46 @@ export function parseSubscriptionInput(v: unknown): { endpoint: string; p256dh: 
   if (!B64URL.test(p) || !B64URL.test(a)) return null;
   return { endpoint: o.endpoint, p256dh: p, auth: a };
 }
+
+// ───────────────────────── Parcial listo para retirar ─────────────────────────
+
+export const PUSH_PARTIAL_READY_TYPE = "LISTO_PARCIAL";
+/** Alta de la función: lo que ya estaba listo antes no se avisa al desplegar (sin retroactivos). */
+export const PARTIAL_READY_SINCE = "2026-12-29T00:00:00Z";
+
+export type PartialReadyProduct = {
+  orderKey: string;
+  orderRef: string | null;
+  orderOpaqueId: string;
+  productId: string;
+  name: string;
+  /** Disponible para retirar AHORA. */
+  available: number;
+  /** Pedido completo listo: lo cubre el aviso «LISTO», no se duplica. */
+  orderComplete: boolean;
+  availabilityHistory: ReadonlyArray<{ at: string; quantity: number }>;
+};
+
+export type PartialReadyDraft = { orderKey: string; orderRef: string | null; opaqueId: string; productKey: string; title: string; body: string };
+
+/** Clave estable: producto + acumulado producido (reintentos, recargas y correcciones a la baja no vuelven a avisar). */
+export const partialReadyProductKey = (productId: string, total: number) => `${productId}#${total}`;
+
+/**
+ * Avisa SOLO la cantidad nueva que quedó lista: acumulado listo − lo ya avisado (o lo que ya estaba listo al habilitar el piloto).
+ * Nunca más que lo que hoy está disponible para retirar.
+ */
+export function detectPartialReady(products: ReadonlyArray<PartialReadyProduct>, announced: ReadonlyMap<string, number>, baselineAt: string | null): PartialReadyDraft[] {
+  const out: PartialReadyDraft[] = [];
+  for (const p of products) {
+    if (p.orderComplete || !(p.available > 0)) continue;
+    const total = p.availabilityHistory.reduce((a, h) => a + h.quantity, 0);
+    const cutoff = Math.max(Date.parse(PARTIAL_READY_SINCE), baselineAt ? Date.parse(baselineAt) : 0);
+    const before = p.availabilityHistory.filter((h) => Date.parse(h.at) <= cutoff).reduce((a, h) => a + h.quantity, 0);
+    const fresh = Math.min(total - Math.max(before, announced.get(p.productId) ?? 0), p.available);
+    if (!(fresh > 1e-6)) continue;
+    const qty = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3, useGrouping: "always" }).format(fresh);
+    out.push({ orderKey: p.orderKey, orderRef: p.orderRef, opaqueId: p.orderOpaqueId, productKey: partialReadyProductKey(p.productId, total), title: "¡Tu pedido tiene una entrega parcial lista!", body: `Ya podés retirar ${qty} unidades de ${p.name}.` });
+  }
+  return out;
+}

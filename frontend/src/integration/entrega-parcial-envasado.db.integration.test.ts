@@ -50,13 +50,16 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado en Postgres re
       { email: actor.email, sector: actor.sector, displayName: actor.displayName }
     );
   };
+  /** «Finalizar trabajo»: un parcial ya no cierra solo, el cierre es explícito. */
+  const close = async (workItemId: string) =>
+    (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId }, { email: "it-close@laboratoriogenus.com.ar", sector: "PRODUCCION", displayName: "IT Producción" });
   const partial = (actor: typeof masivo | typeof premium, id: string, qty: number, realizadas: number, key: string) =>
     deliver(actor, id, { partial: true, deliverQuantity: qty, idempotencyKey: key, completion: { finishedQty: String(realizadas) } });
   const item = async (id: string) => (await q("select operational_status, planned_quantity, completed_at from work_items where id = $1", [id]))[0]!;
   const lines = (id: string) => q("select quantity, kind, status, cumulative_after, pending_after, delivered_by, delivered_by_sector, source_sector, sequence from work_item_delivery_lines where work_item_id = $1 order by sequence", [id]);
 
   for (const [label, actor, sector] of [["Envasado Masivo", masivo, "ENVASADO_MASIVO"], ["Envasado Premium", premium, "ENVASADO_PREMIUM"]] as const) {
-    it(`${label}: 2.000 u. → parcial 1.000 / 600 / 400; el trabajo se completa SOLO al entregar las 2.000`, async () => {
+    it(`${label}: 2.000 u. → parcial 1.000 / 600 / 400; el trabajo ningún parcial lo cierra; se finaliza explícitamente`, async () => {
       const id = await newWork(sector, "2000");
       const r1 = await partial(actor, id, 1000, 1000, `${RUN}-${sector}-a`);
       expect(r1).toMatchObject({ complete: false, delivered: 1000, pending: 1000 });
@@ -71,12 +74,13 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado en Postgres re
       expect(it1.operational_status).not.toBe("entregado");
 
       const r3 = await partial(actor, id, 400, 2000, `${RUN}-${sector}-c`);
-      expect(r3).toMatchObject({ complete: true, delivered: 2000, pending: 0 });
+      expect(r3).toMatchObject({ complete: false, delivered: 2000, pending: 0 });
+      await close(id);
       expect((await item(id)).operational_status).toBe("entregado");
 
       const ls = await lines(id);
       expect(ls.map((l) => Number(l.quantity))).toEqual([1000, 600, 400]);
-      expect(ls.map((l) => l.kind)).toEqual(["PARCIAL", "PARCIAL", "FINAL"]);
+      expect(ls.map((l) => l.kind)).toEqual(["PARCIAL", "PARCIAL", "PARCIAL"]);
       expect(ls.map((l) => Number(l.cumulative_after))).toEqual([1000, 1600, 2000]);
       expect(ls.map((l) => Number(l.pending_after))).toEqual([1000, 400, 0]);
       expect(ls.every((l) => l.delivered_by === actor.displayName && l.delivered_by_sector === sector && l.source_sector === sector)).toBe(true);
@@ -86,7 +90,7 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas parciales de Envasado en Postgres re
       expect(agg[0]).toMatchObject({ delivery_complete: true });
       // Auditoría: eventos de cada entrega.
       const ev = await q("select type from operational_events where work_item_id = $1 and type in ('WORK_DELIVERED','WORK_DELIVERED_PARTIAL') order by created_at", [id]);
-      expect(ev.map((e) => e.type)).toEqual(["WORK_DELIVERED_PARTIAL", "WORK_DELIVERED_PARTIAL", "WORK_DELIVERED"]);
+      expect(ev.map((e) => e.type)).toEqual(["WORK_DELIVERED_PARTIAL", "WORK_DELIVERED_PARTIAL", "WORK_DELIVERED_PARTIAL"]);
     });
   }
 
