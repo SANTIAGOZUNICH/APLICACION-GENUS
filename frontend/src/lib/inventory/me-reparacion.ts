@@ -31,9 +31,8 @@ type Row = Record<string, unknown> & { id: string; codigo?: string; preReinicio?
 const CAMPOS = ["codigo", "bultos", "cantidad", "total"] as const;
 
 /** Estado de la fila al momento del reinicio: el «antes» de la primera edición posterior de cada campo (o el valor actual). */
-function alReinicio(row: Row, audits: InventoryAudit[]): Record<string, unknown> {
+export function alReinicio(row: Record<string, unknown>, audits: InventoryAudit[]): Record<string, unknown> {
   const state: Record<string, unknown> = Object.fromEntries(CAMPOS.map((f) => [f, row[f] ?? null]));
-  state.codigoDesvinculado = row.codigoDesvinculado ?? null;
   const seen = new Set<string>();
   for (const a of audits) {
     const before = (a.before ?? {}) as Record<string, unknown>;
@@ -52,6 +51,9 @@ export function planReparacionMe(input: MeReparacionInput): MeReparacionPlan {
   for (const a of input.auditoria) byEntity.set(a.entityId, [...(byEntity.get(a.entityId) ?? []), a]);
   const filas: MeReparacionFila[] = [];
   const dudosas = new Map<string, string>();
+  /** Desde cuándo tiene cantidad cada fila reparable: un ajuste manual posterior pudo haberla compensado. */
+  const cargadaEl = new Map<string, string>();
+  const cantidadDe = (r: Row) => Number((r.total ?? r.cantidad ?? 0) as number);
   const scan = (recurso: MeReparacionFila["recurso"], rows: Row[]) => {
     for (const r of rows) {
       const codigo = normalizeMeCodigo(r.codigo ?? "");
@@ -62,6 +64,7 @@ export function planReparacionMe(input: MeReparacionInput): MeReparacionPlan {
       if (!codigo || anulada || !(Number(total) > 0)) continue;
       if (r.preReinicio) {
         const then = alReinicio(r, byEntity.get(r.id) ?? []);
+        if (meRowSinMovimiento(then)) cargadaEl.set(r.id, (byEntity.get(r.id) ?? []).find((a) => "cantidad" in ((a.before ?? {}) as object) || "total" in ((a.before ?? {}) as object))?.createdAt ?? String(r.updatedAt ?? ""));
         if (meRowSinMovimiento(then)) filas.push({ id: r.id, recurso, codigo, cantidad: Number(total), causa: "FILA_EN_BLANCO_DEL_REINICIO" });
         else if (normalizeMeCodigo(String(then.codigo ?? "")) !== codigo) dudosas.set(codigo, "Se reutilizó una fila histórica (anterior al reinicio) cambiándole el código: confirmá si es un ingreso nuevo.");
       } else if (recurso === "me_ingresos" && r.total == null) {
@@ -71,6 +74,14 @@ export function planReparacionMe(input: MeReparacionInput): MeReparacionPlan {
   };
   scan("me_ingresos", input.ingresos as unknown as Row[]);
   scan("me_salidas", input.salidas as unknown as Row[]);
+  // Lo mismo ya cargado otra vez (una fila que sí cuenta, u otra fila sin impacto idéntica): recuperar sumaría dos veces.
+  const porId = new Map([...input.ingresos, ...input.salidas].map((r) => [r.id, r as unknown as Row]));
+  const clave = (r: Row, recurso: string) => [recurso, normalizeMeCodigo(r.codigo ?? ""), cantidadDe(r), String(r.remitoNro ?? "").trim().toUpperCase()].join("|");
+  for (const f of filas) {
+    const mismas = (rows: Row[]) => rows.some((o) => o.id !== f.id && !o.preReinicio && !o.anulado && !o.reverted && normalizeMeCodigo(o.codigo ?? "") === f.codigo && cantidadDe(o) === f.cantidad);
+    if (mismas((f.recurso === "me_ingresos" ? input.ingresos : input.salidas) as unknown as Row[])) dudosas.set(f.codigo, "Ya hay otro registro vigente del mismo código y cantidad: puede haberse vuelto a cargar.");
+    if (filas.some((o) => o.id !== f.id && clave(porId.get(o.id)!, o.recurso) === clave(porId.get(f.id)!, f.recurso))) dudosas.set(f.codigo, "Hay dos registros idénticos sin impacto: confirmá si son dos recepciones distintas.");
+  }
 
   const fix = new Map(filas.map((f) => [f.id, f]));
   const repaired = <T extends { id: string }>(rows: T[]): T[] => rows.map((r) => (fix.has(r.id) ? { ...r, preReinicio: null, total: fix.get(r.id)!.cantidad } : r));
@@ -84,7 +95,8 @@ export function planReparacionMe(input: MeReparacionInput): MeReparacionPlan {
     const neto = input.ajustes.filter((a) => a.module === "ME" && !a.preReinicio && materialIds.has(a.entityId)).reduce((s, a) => s + a.diferencia, 0);
     const mine = filas.filter((f) => f.codigo === codigo);
     let revisar = dudosas.get(codigo) ?? null;
-    if (mine.length && Math.abs(neto) > 1e-9) revisar = `Tiene ajustes manuales posteriores (neto ${neto.toLocaleString("es-AR")}): puede haberse compensado a mano.`;
+    const despuesDeCargar = mine.some((f) => input.ajustes.some((a) => a.module === "ME" && !a.preReinicio && materialIds.has(a.entityId) && a.createdAt > (cargadaEl.get(f.id) ?? "9999")));
+    if (mine.length && (despuesDeCargar || Math.abs(neto) > 1e-9)) revisar = `Tiene ajustes manuales (neto ${neto.toLocaleString("es-AR")}) que pueden haber compensado el ingreso: revisalo antes de recuperar.`;
     if (mine.length && despues < 0) revisar = "Repararlo dejaría el stock negativo.";
     const item = { codigo, antes, despues, filas: mine, revisar };
     if (revisar) plan.revisar.push(item);

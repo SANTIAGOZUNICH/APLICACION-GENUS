@@ -21,12 +21,13 @@ export function meIngresoTotal(bultos: number | null | undefined, cantidad: numb
 }
 
 /**
- * Fila que NUNCA pudo mover stock (sin código y sin cantidad). El reinicio marcó como historial también las filas en blanco
- * de las planillas: lo que se escribe después en ellas es un movimiento NUEVO, no historial.
+ * Fila que NUNCA pudo mover stock (sin cantidad). El reinicio marcó como historial también las filas en blanco o a medio
+ * completar de las planillas: la cantidad que se escribe después en ellas es un movimiento NUEVO, no historial.
+ * Para un registro marcado, se evalúa su estado AL REINICIO (`alReinicio`), nunca el actual: vaciarlo no lo convierte en nuevo.
  */
-export function meRowSinMovimiento(row: { codigo?: unknown; bultos?: unknown; cantidad?: unknown; total?: unknown; codigoDesvinculado?: unknown }): boolean {
+export function meRowSinMovimiento(row: { cantidad?: unknown; total?: unknown }): boolean {
   const vacio = (v: unknown) => v == null || String(v).trim() === "" || Number(v) === 0;
-  return String(row.codigo ?? "").trim() === "" && String(row.codigoDesvinculado ?? "").trim() === "" && vacio(row.bultos) && vacio(row.cantidad) && vacio(row.total);
+  return vacio(row.cantidad) && vacio(row.total);
 }
 
 /**

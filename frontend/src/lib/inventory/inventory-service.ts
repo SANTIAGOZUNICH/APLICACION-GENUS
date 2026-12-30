@@ -293,7 +293,9 @@ export class InventoryService {
     }
     const bultos = parseOptionalNumber(input.bultos);
     const cantidad = parseOptionalNumber(input.cantidad);
-    const total = meIngresoTotal(bultos, cantidad);
+    // Un ingreso viejo sin total no empieza a sumar por editar otra cosa (eso pasa por la recuperación autorizada).
+    const legacySinTotal = existing && existing.total == null && existing.codigo && bultos === existing.bultos && cantidad === existing.cantidad;
+    const total = legacySinTotal ? null : meIngresoTotal(bultos, cantidad);
     const now = nowIso();
     const codigo = normalizeMeCodigo(input.codigo ?? existing?.codigo ?? "");
     if (!codigo) {
@@ -311,7 +313,7 @@ export class InventoryService {
     const row: MeIngresoRow = {
       id: existing?.id ?? input.id ?? randomUUID(),
       // El historial anterior al reinicio sigue siendo historial aunque se edite (salvo una fila que estaba en blanco).
-      preReinicio: existing && !meRowSinMovimiento(existing) ? (existing.preReinicio ?? null) : null,
+      preReinicio: existing && !(meRowSinMovimiento(existing) && existing.updatedAt === existing.createdAt) ? (existing.preReinicio ?? null) : null,
       fecha: input.fecha ?? existing?.fecha ?? todayIso(),
       ingresoNro: input.ingresoNro ?? existing?.ingresoNro ?? this.nextMeIngresoNro(),
       proveedor: input.proveedor ?? existing?.proveedor ?? "",
@@ -556,7 +558,7 @@ export class InventoryService {
     const row: MeSalidaRow = {
       id: existing?.id ?? input.id ?? randomUUID(),
       // El historial anterior al reinicio sigue siendo historial aunque se edite (salvo una fila que estaba en blanco).
-      preReinicio: existing && !meRowSinMovimiento(existing) ? (existing.preReinicio ?? null) : null,
+      preReinicio: existing && !(meRowSinMovimiento(existing) && existing.updatedAt === existing.createdAt) ? (existing.preReinicio ?? null) : null,
       fecha: input.fecha ?? existing?.fecha ?? todayIso(),
       egresoNro: input.egresoNro ?? existing?.egresoNro ?? this.nextMeEgresoNro(),
       cliente: input.cliente ?? existing?.cliente ?? "",

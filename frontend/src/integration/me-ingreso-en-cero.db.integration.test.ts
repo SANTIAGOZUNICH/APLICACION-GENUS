@@ -155,4 +155,81 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
     expect((await inventario("IT-CERO-F1"))[0]!.cantidadTotal).toBe(900);
     expect(await q("select 1 from inv_audit where payload->>'action' = 'reparacion_stock' and payload->>'entityId' = $1", [r1!.id])).toHaveLength(1);
   });
+
+  const reinicio = async () => {
+    const { ME_REINICIO_STATEMENTS } = await import("@/lib/inventory/me-reinicio");
+    await q("delete from inv_me_reinicios");
+    for (const stmt of ME_REINICIO_STATEMENTS) await q(stmt);
+  };
+  const matOf = async (cod: string) => (await mats(cod))[0]! as { id: string; payload: { updatedAt: string; cantidadPorBulto?: number | null } };
+  const stockCell = async (cod: string, field: "stockTotal" | "bultosStock", value: string, visto: string) => {
+    const m = await matOf(cod);
+    return (await mods()).plan.patchMeSheetCells(dep, "me_inventario", [{ id: String(m.id), field, value, expectedVersion: m.payload.updatedAt, expectedValue: visto }]);
+  };
+  const ingreso = async (cod: string, cantidad: string) => {
+    const b = await blank();
+    await cell(b.id, "codigo", cod);
+    await cell(b.id, "cantidad", cantidad);
+    return b.id;
+  };
+
+  it("revisión 1: ingreso cargado en una fila creada ANTES de mi ajuste — escribir sobre el número viejo no lo borra", { timeout: 60_000 }, async () => {
+    await ingreso("IT-CERO-G1", "50");
+    const vieja = await blank(); // la fila ya existía antes del ajuste
+    await stockCell("IT-CERO-G1", "stockTotal", "100", "50");
+    await cell(vieja.id, "codigo", "IT-CERO-G1");
+    await cell(vieja.id, "cantidad", "1000");
+    await expect(stockCell("IT-CERO-G1", "stockTotal", "90", "100")).rejects.toThrow(/cambió/);
+    expect(await stock("IT-CERO-G1")).toBe(1100);
+  });
+
+  it("revisión 6: mismo control al escribir BULTOS con resto", { timeout: 60_000 }, async () => {
+    await ingreso("IT-CERO-G6", "105");
+    await q("update inv_me_materials set payload = payload || '{\"cantidadPorBulto\":10}'::jsonb where payload->>'codigo' = 'IT-CERO-G6'");
+    await ingreso("IT-CERO-G6", "200");
+    await expect(stockCell("IT-CERO-G6", "bultosStock", "3", "10 completos + 5 unidades")).rejects.toThrow(/cambió/);
+    await stockCell("IT-CERO-G6", "bultosStock", "3", "30 completos + 5 unidades");
+    expect(await stock("IT-CERO-G6")).toBe(30);
+  });
+
+  it("revisión 2 y 5: vaciar y reescribir un histórico no lo revive; una fila a medio completar después del reinicio sí cuenta", { timeout: 90_000 }, async () => {
+    const h = await ingreso("IT-CERO-H1", "1000");
+    const media = await blank();
+    await reinicio();
+    await cell(h, "cantidad", "");
+    await cell(h, "codigo", "");
+    await cell(h, "codigo", "IT-CERO-H1");
+    await cell(h, "cantidad", "1000");
+    expect(await stock("IT-CERO-H1")).toBe(0);
+    await cell(media.id, "codigo", "IT-CERO-H2");
+    await q("update inv_me_ingresos set payload = payload || '{\"preReinicio\":\"me-reinicio-20261228\"}'::jsonb where id = $1::uuid", [media.id]); // código escrito antes de esta corrección
+    await cell(media.id, "cantidad", "40");
+    expect(await stock("IT-CERO-H2")).toBe(40);
+  });
+
+  it("revisión 4: editar el proveedor de un ingreso viejo sin total no suma stock por sí solo", { timeout: 60_000 }, async () => {
+    const id = await ingreso("IT-CERO-J1", "100");
+    await q("update inv_me_ingresos set payload = payload || '{\"total\":null}'::jsonb where id = $1::uuid", [id]);
+    await cell(id, "proveedor", "Otro");
+    expect(await stock("IT-CERO-J1")).toBe(0);
+    await cell(id, "cantidad", "120");
+    expect(await stock("IT-CERO-J1")).toBe(120);
+  });
+
+  it("revisión 3: la recuperación no suma dos veces lo que ya se volvió a cargar o a ajustar", { timeout: 90_000 }, async () => {
+    const [a, b] = [await blank(), await blank()];
+    await reinicio();
+    for (const [r, cod] of [[a, "IT-CERO-K1"], [b, "IT-CERO-K2"]] as const) {
+      await cell(r.id, "codigo", cod);
+      await cell(r.id, "cantidad", "1680");
+      await q("update inv_me_ingresos set payload = payload || '{\"preReinicio\":\"me-reinicio-20261228\"}'::jsonb where id = $1::uuid", [r.id]);
+    }
+    await ingreso("IT-CERO-K1", "1680"); // vuelto a cargar en otra fila
+    await stockCell("IT-CERO-K2", "stockTotal", "1680", "0"); // compensado a mano…
+    await stockCell("IT-CERO-K2", "stockTotal", "0", "1680"); // …y después usado: neto 0
+    const d = await (await import("@/lib/inventory/me-reparacion-db")).diagnosticarMeStock();
+    expect(d.reparables.map((c) => c.codigo)).not.toContain("IT-CERO-K1");
+    expect(d.reparables.map((c) => c.codigo)).not.toContain("IT-CERO-K2");
+    expect(d.revisar.map((c) => c.codigo)).toEqual(expect.arrayContaining(["IT-CERO-K1", "IT-CERO-K2"]));
+  });
 });

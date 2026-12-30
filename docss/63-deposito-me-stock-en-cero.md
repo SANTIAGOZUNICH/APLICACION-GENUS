@@ -37,7 +37,7 @@ No hay que volver a cargar los ingresos (se sumarían dos veces) ni ejecutar otr
 2. En el aviso amarillo, **Ver detalle**: código, stock hoy, stock correcto.
 3. Marcar «Revisé las cantidades y autorizo recuperarlas» y **Recuperar**.
 
-La reparación quita la marca solo de las filas demostrablemente vacías al reinicio (reconstruidas con la auditoría), no crea movimientos, se puede repetir sin efecto y deja `reparacion_stock` en la auditoría. Si un código tiene ajustes manuales posteriores con efecto neto, queda en «revisar».
+La reparación quita la marca solo de las filas demostrablemente vacías al reinicio (reconstruidas con la auditoría), no crea movimientos, se puede repetir sin efecto y deja `reparacion_stock` en la auditoría. Queda en «revisar» (sin reparar) un código con ajustes manuales que pudieron compensar el ingreso, con el mismo ingreso vuelto a cargar, o con dos registros idénticos sin impacto.
 
 API equivalente: `GET /api/v1/inventory/me-integridad-auditoria?vista=aviso` y `POST` con `{"confirmar":"REPARAR","codigos":[...]}`.
 

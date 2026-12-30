@@ -44,6 +44,7 @@ import { buildMeMovements, computeMeStock, type MeMovement } from "./me-stock-ca
 import type { StockAjuste } from "./memory-repo";
 import { canReadInventory, canWriteInventory } from "./rbac";
 import { reprocessIngreso } from "./me-producto-link";
+import { alReinicio } from "./me-reparacion";
 import { assertNoNewNegatives, MeNegativeStockError } from "./me-stock-guard";
 import type { InventoryAudit, MeIngresoRow, MeInventarioViewRow, MeMaterial, MeSalidaRow } from "./types";
 
@@ -80,6 +81,16 @@ function assertWrite(actor: InventoryActor, module: Parameters<typeof canWriteIn
 function assertRead(actor: InventoryActor, module: Parameters<typeof canReadInventory>[1]) {
   if (actor.isSuperadmin) return;
   if (!canReadInventory(actor.sector, module)) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver ${module}.`);
+}
+
+/** Ediciones de un registro posteriores al reinicio, en orden. */
+async function auditoriaDesdeReinicio(tx: Tx, entityId: string): Promise<InventoryAudit[]> {
+  const rows = await tx
+    .select({ payload: invAudit.payload })
+    .from(invAudit)
+    .where(sql`${invAudit.payload}->>'entityId' = ${entityId} and ${invAudit.createdAt} > coalesce((select created_at from inv_me_reinicios order by created_at limit 1), 'infinity'::timestamptz)`)
+    .orderBy(invAudit.createdAt);
+  return rows.map((r) => r.payload as InventoryAudit);
 }
 
 /** Candado transaccional por código: todo lo que cambia el stock de un código se serializa. */
@@ -245,9 +256,12 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (resource !== "me_inventario") {
         const bultos = next.bultos as number | null;
         const cantidad = next.cantidad as number | null;
-        next.total = resource === "me_ingresos" ? meIngresoTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
-        // Una fila en blanco que el reinicio marcó como historial y recién ahora se completa: es un movimiento nuevo.
-        if (meRowSinMovimiento(before as Record<string, unknown>)) delete next.preReinicio;
+        if (resource === "me_salidas") next.total = multiplyTotal(bultos, cantidad) ?? cantidad ?? null;
+        // Ingreso: el total solo se recalcula si cambian las cantidades (o recién se le pone código). Editar otra celda de un registro
+        // viejo sin total no suma stock por sí solo: eso pasa por el diagnóstico y la recuperación autorizada.
+        else if ("bultos" in patch || "cantidad" in patch || ("codigo" in patch && !String(before.codigo ?? "").trim())) next.total = meIngresoTotal(bultos, cantidad);
+        // Cantidad escrita en una fila que al reinicio no la tenía (en blanco o a medio completar): es un movimiento nuevo.
+        if (before.preReinicio && meRowSinMovimiento(alReinicio(before, await auditoriaDesdeReinicio(tx, id)))) delete next.preReinicio;
       }
       if (resource === "me_salidas") {
         if ("motivoSalida" in patch && !("descuentaStock" in patch)) {
@@ -412,13 +426,27 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       // …salvo que se haya escrito sobre un número VIEJO y el cambio venga de un ingreso/egreso ajeno: pisarlo lo borraría en silencio.
       // (Si lo último fue un ajuste de la misma persona —escribir dos veces seguidas— gana el último guardado.)
       if (op.c.expectedValue !== undefined) {
-        const seen = op.c.expectedValue.trim() === "" ? { ok: true as const, value: 0 } : validateMeSheetValue("me_inventario", op.c.field, op.c.expectedValue);
-        const per = op.c.field === "bultosStock" ? Number(mat.cantidadPorBulto) : 1;
-        if (seen.ok && Math.abs(Number(seen.value ?? 0) * per - stock) > Math.max(1e-6, op.c.field === "bultosStock" ? per * 0.01 : 0)) {
-          const last = buildMeMovements(oldCodigo, { ...data, materialIds: stockOf(oldCodigo, data).materialIds }).filter((m) => !m.anulado).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
-          if (!(last?.tipo === "AJUSTE" && last.usuario === actor.email)) {
-            return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
+        const bultosCell = op.c.field === "bultosStock";
+        const per = bultosCell ? Number(mat.cantidadPorBulto) : 1;
+        const written = op.c.expectedValue.trim();
+        const parsed = written === "" ? { ok: true as const, value: 0 } : validateMeSheetValue("me_inventario", op.c.field, written);
+        /** ¿Lo que la persona veía en la celda corresponde a este stock? (BULTOS puede verse como «3 completos + 5 unidades»). */
+        const sawStock = (n: number) => (parsed.ok ? Math.abs(Number(parsed.value ?? 0) * per - n) <= Math.max(1e-6, bultosCell ? per * 0.01 : 0) : written === formatMeBultosDisplay(n, per));
+        if (!sawStock(stock)) {
+          // Excepción: escribir dos veces seguidas. Vale solo si el stock es exactamente el que dejó mi último ajuste (nada ajeno entró después)
+          // y lo que veía es el valor anterior de mi propia cadena de ajustes.
+          const mine = data.ajustes.filter((x) => x.module === "ME" && !x.preReinicio && data.materials.some((m) => m.id === x.entityId)).sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+          let expectedNext = stock;
+          let ownChain = false;
+          for (const x of mine) {
+            if (x.actor !== actor.email || Math.abs(x.cantidadNueva - expectedNext) > 1e-6) break;
+            if (sawStock(x.cantidadAnterior)) {
+              ownChain = true;
+              break;
+            }
+            expectedNext = x.cantidadAnterior;
           }
+          if (!ownChain) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
         }
       }
       if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);
