@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAudit, invMeIngresos, invMeSalidas } from "@/lib/db/schema";
 import { triggerMeControlSync } from "@/lib/me-control/trigger";
+import { syncMeAfterWrite } from "@/lib/ubicaciones/me-sync-hooks";
 import { InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { auditRow, loadLedgerInputs, lockCodigos } from "./me-planilla-db";
 import { planReparacionMe, type MeReparacionPlan } from "./me-reparacion";
@@ -47,8 +48,20 @@ export async function repararMeStock(actor: InventoryActor, codigos: string[]): 
         await tx.insert(invAudit).values({ id: a.id, payload: a, createdAt: new Date(a.createdAt) });
       }
     }
-    return items.map(({ codigo, antes, despues }) => ({ codigo, antes, despues }));
+    return items.map(({ codigo, antes, despues, filas }) => ({
+      codigo,
+      antes,
+      despues,
+      ids: { me_ingresos: filas.filter((f) => f.recurso === "me_ingresos").map((f) => f.id), me_salidas: filas.filter((f) => f.recurso === "me_salidas").map((f) => f.id) },
+    }));
   });
-  if (done.length) triggerMeControlSync();
-  return { reparados: done };
+  if (done.length) {
+    triggerMeControlSync();
+    // El mapa toma la ubicación que ya tenía escrita cada ingreso recuperado (misma sincronización que una carga normal).
+    for (const recurso of ["me_ingresos", "me_salidas"] as const) {
+      const ids = done.flatMap((i) => i.ids[recurso]);
+      if (ids.length) await syncMeAfterWrite(actor, { resource: recurso, ids });
+    }
+  }
+  return { reparados: done.map(({ codigo, antes, despues }) => ({ codigo, antes, despues })) };
 }

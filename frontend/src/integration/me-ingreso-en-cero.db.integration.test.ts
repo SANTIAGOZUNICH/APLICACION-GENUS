@@ -138,6 +138,7 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
       await cell(r.id, "cantidad", "900");
       await q("update inv_me_ingresos set payload = payload || jsonb_build_object('preReinicio','me-reinicio-20261228') where id = $1::uuid", [r.id]); // como quedó en producción
     }
+    await q("update inv_me_ingresos set payload = payload || '{\"ubicacion\":\"A03\"}'::jsonb where id = $1::uuid", [r1!.id]);
     const { plan } = await mods();
     const m2 = (await mats("IT-CERO-F2"))[0]!;
     await plan.patchMeSheetCells(dep, "me_inventario", [{ id: String(m2.id), field: "stockTotal", value: "850", expectedVersion: (m2.payload as { updatedAt: string }).updatedAt }]); // alguien compensó a mano
@@ -148,11 +149,15 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
     expect(d.revisar.find((c) => c.codigo === "IT-CERO-F2")?.revisar).toMatch(/ajustes manuales/);
     expect(await stock("IT-CERO-F1")).toBe(0); // diagnosticar no modifica
     const admin = { ...dep, isSuperadmin: true };
-    expect((await rep.repararMeStock(admin, ["IT-CERO-F1", "IT-CERO-F2"])).reparados).toEqual([{ codigo: "IT-CERO-F1", antes: 0, despues: 900 }]);
+    // Dos confirmaciones a la vez (doble clic, dos administradores): una sola aplica.
+    const dobles = await Promise.all([rep.repararMeStock(admin, ["IT-CERO-F1", "IT-CERO-F2"]), rep.repararMeStock(admin, ["IT-CERO-F1"])]);
+    expect(dobles.flatMap((d) => d.reparados)).toEqual([{ codigo: "IT-CERO-F1", antes: 0, despues: 900 }]);
     expect((await rep.repararMeStock(admin, ["IT-CERO-F1"])).reparados).toEqual([]);
     expect(await stock("IT-CERO-F1")).toBe(900);
     expect(await stock("IT-CERO-F2")).toBe(850);
     expect((await inventario("IT-CERO-F1"))[0]!.cantidadTotal).toBe(900);
+    const mapa = await q("select l.code, i.quantity::float8 as quantity from deposito_ubicacion_items i join deposito_ubicaciones l on l.id = i.location_id where i.codigo = 'IT-CERO-F1'");
+    expect(mapa).toEqual([{ code: "A03", quantity: 900 }]); // el mapa queda sincronizado, sin duplicar
     expect(await q("select 1 from inv_audit where payload->>'action' = 'reparacion_stock' and payload->>'entityId' = $1", [r1!.id])).toHaveLength(1);
   });
 
