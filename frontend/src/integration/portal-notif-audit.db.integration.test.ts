@@ -104,9 +104,9 @@ describe.skipIf(Boolean(PROBLEM))(`AUDITORÍA portal${PROBLEM ? ` — saltado: $
     const rb = await assignWorkItemDurable({ sector: "ELABORACION", client: NB, product: "GEL AU", plannedQuantity: "100", unit: "un", branchOwner: "Cristian", productionPedidoId: pb.id, plannedDate: "2039-05-03", idempotencyKey: `au-b-${RUN}-1` } as never, produccion as never, randomUUID());
     await sendElaboracionToEnvasadoDurable({ workItemId: rb.item.id, destination: "ENVASADO_MASIVO", producedQuantity: "100", idempotencyKey: `au-b-${RUN}-env1` } as never, elab as never);
     await snap("trabajo en Envasado", cb, OPB);
-    await svc.update(produccion as never, pb.id, { op: OPB, cliente: NB, producto: "GEL AU", q: 100, estado: "LISTO PARA ENTREGAR" } as never);
+    await svc.update(produccion as never, pb.id, { op: OPB, cliente: NB, producto: "GEL AU", q: 100, estado: "LISTO PARA ENTREGAR", confirmClosureWithShortfall: true, closureReason: "auditoría" } as never);
     await snap("Producción pone estado «LISTO PARA ENTREGAR»", cb, OPB);
-    await svc.update(produccion as never, pb.id, { op: OPB, cliente: NB, producto: "GEL AU", q: 100, estado: "ENTREGADO" } as never);
+    await svc.update(produccion as never, pb.id, { op: OPB, cliente: NB, producto: "GEL AU", q: 100, estado: "ENTREGADO", confirmClosureWithShortfall: true, closureReason: "auditoría" } as never);
     await snap("Producción pone estado «ENTREGADO»", cb, OPB);
 
     // ── C: pedido SIN trabajos con estado manual

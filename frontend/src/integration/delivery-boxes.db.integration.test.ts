@@ -62,11 +62,17 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas en entregas y edición de trabajos entr
     expect((await q("select count(*)::int n from information_schema.columns where (table_name='work_item_codificado_transfers' and column_name='packing_groups') or (table_name='internal_delivery_changes' and column_name in ('old_packing','new_packing'))"))[0]!.n).toBe(3);
   });
 
-  it("4-6) entrega parcial con 8 × 100, con cajas incompletas (8 × 100 + 1 × 50) y sin información de cajas; cajas que no suman se rechazan", async () => {
+  it("4-6) entrega parcial con 8 × 100, con cajas incompletas (8 × 100 + 1 × 50) y sin información de cajas; cajas que no cuadran quedan como diferencia auditada", async () => {
     const id = await newWork("ENVASADO_MASIVO", "2000", "2050");
     await deliver(masivo, id, 800, [{ cajas: 8, unidadesPorCaja: 100 }]);
     await deliver(masivo, id, 850, [{ cajas: 8, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]);
-    await expect(deliver(masivo, id, 200, [{ cajas: 1, unidadesPorCaja: 100 }])).rejects.toThrow(/Las cajas suman 100 u\./);
+    // Cajas que no cuadran: no se bloquea ni se inventa nada; se guardan las dos cifras y la diferencia queda auditada para conciliar.
+    const other = await newWork("ENVASADO_MASIVO", "2000", "2050");
+    await deliver(masivo, other, 200, [{ cajas: 3, unidadesPorCaja: 100 }]);
+    expect((await lines(other)).map((l) => [Number(l.quantity), l.packing_groups])).toEqual([[200, [{ cajas: 3, unidadesPorCaja: 100 }]]]);
+    const diff = await q("select note from operational_events where work_item_id = $1 and type = 'DELIVERY_PACKING_DIFF'", [other]);
+    expect(diff).toHaveLength(1);
+    expect(String(diff[0]!.note)).toMatch(/diferencia=-100/);
     await deliver(masivo, id, 200); // sin detalle de cajas
     const ls = await lines(id);
     expect(ls.map((l) => [Number(l.quantity), l.packing_groups])).toEqual([
@@ -81,14 +87,21 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas en entregas y edición de trabajos entr
   it("1-3) editar un trabajo ENTREGADO de 2.000 a 2.050 y 20 × 100 → 20 × 100 + 1 × 50, sin crear entregas ni tocar el pedido", async () => {
     const id = await newWork("ENVASADO_MASIVO", "2000", "2000");
     await deliver(masivo, id, 2000, [{ cajas: 20, unidadesPorCaja: 100 }]);
+    expect((await item(id)).operational_status).not.toBe("entregado"); // un parcial no finaliza
+    await (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId: id }, prod as never);
     expect(await item(id)).toMatchObject({ operational_status: "entregado" });
     const svc = await ids();
     const [l] = await lines(id);
     const linesBefore = (await lines(id)).length;
-    // cambiar la cantidad sin tocar las cajas: se exige actualizar el desglose
-    await expect(svc.editDeliveredWork(prod as never, { workItemId: id, edits: [{ id: String(l!.id), quantity: 2050 }] })).rejects.toThrow(/actualizá también el desglose de cajas/);
-    // cajas que no suman la nueva cantidad: rechazado, sin redondear
-    await expect(svc.editDeliveredWork(prod as never, { workItemId: id, edits: [{ id: String(l!.id), quantity: 2050, packingGroups: [{ cajas: 21, unidadesPorCaja: 100 }] }] })).rejects.toThrow(/Las cajas suman 2100 u\./);
+    // corregir cantidad o cajas que no cuadran: se guarda lo declarado, sin inventar ni redondear cajas
+    const other = await newWork("ENVASADO_MASIVO", "2000", "2000");
+    await deliver(masivo, other, 2000, [{ cajas: 20, unidadesPorCaja: 100 }]);
+    await (await import("@/lib/planning/work-partials-service")).closeWork({ workItemId: other }, prod as never);
+    const [o] = await lines(other);
+    await svc.editDeliveredWork(prod as never, { workItemId: other, edits: [{ id: String(o!.id), quantity: 1950 }] });
+    expect((await lines(other)).map((x) => [Number(x.quantity), x.packing_groups])).toEqual([[1950, [{ cajas: 20, unidadesPorCaja: 100 }]]]);
+    await svc.editDeliveredWork(prod as never, { workItemId: other, edits: [{ id: String(o!.id), quantity: 2000, packingGroups: [{ cajas: 21, unidadesPorCaja: 100 }] }] });
+    expect((await lines(other)).map((x) => [Number(x.quantity), x.packing_groups])).toEqual([[2000, [{ cajas: 21, unidadesPorCaja: 100 }]]]);
     const res = await svc.editDeliveredWork(prod as never, { workItemId: id, edits: [{ id: String(l!.id), quantity: 2050, packingGroups: [{ cajas: 20, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }], observations: "Se contó una caja más", expectedVersion: 0 }] });
     expect(res.totals).toMatchObject({ delivered: 2050, cajas: 21, finishedQty: "2050" });
     expect(res.deliveries[0]).toMatchObject({ quantity: 2050, cajas: 21, observations: "Se contó una caja más", version: 1 });
@@ -157,7 +170,7 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas en entregas y edición de trabajos entr
     const e = await svc.editInternalDelivery(masivo as never, { kind: "CODIFICADO", id: t3.transfer.id, packingGroups: [{ cajas: 4, unidadesPorCaja: 100 }, { cajas: 2, unidadesPorCaja: 25 }] });
     expect(e.delivery).toMatchObject({ quantity: 450, cajas: 6 });
     // cantidades que no suman con las cajas actuales: rechazado
-    await expect(svc.editInternalDelivery(masivo as never, { kind: "CODIFICADO", id: t3.transfer.id, quantity: 500 })).rejects.toThrow(/actualizá también el desglose/);
+    await expect(svc.editInternalDelivery(masivo as never, { kind: "CODIFICADO", id: t3.transfer.id, quantity: 400 })).rejects.toThrow(/No se puede reducir esta entrega/); // Codificado ya procesó esas unidades
     // cancelar una entrega a Codificado: sus cajas dejan de verse como vigentes pero siguen en el historial
     const t1 = (await svc.listInternalDeliveries(prod as never, { workItemId: id })).find((d) => d.kind === "CODIFICADO" && d.sequence === 1)!;
     const childLines = (await q("select id from work_item_delivery_lines where work_item_id = $1", [childId])).length;
@@ -182,10 +195,11 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas en entregas y edición de trabajos entr
     void createRemitoDraftsFromDeliveries;
     const [rm] = await q("insert into remitos (remito_number, client_id_normalized, client_display, delivery_date, status) values ($1,'it-bx','IT BX', current_date, 'BORRADOR') returning id", [`IT-BX-${RUN}`]);
     await q("insert into remito_work_links (remito_id, work_item_id) values ($1, $2)", [rm!.id, `dl:${l1!.id}`]);
+    await q("insert into remito_lines (remito_id, work_item_id, total_units, cajas1, unidades1) values ($1, $2, 800, 8, 100)", [rm!.id, `dl:${l1!.id}`]); // el saldo se calcula por renglón
     const after = (await svc.listInternalDeliveries(prod as never, { workItemId: id })).find((d) => d.id === String(l1!.id))!;
     expect(after.remito).toMatchObject({ status: expect.any(String) });
-    await expect(svc.editInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l1!.id), quantity: 700, packingGroups: [{ cajas: 7, unidadesPorCaja: 100 }] })).rejects.toThrow(/ya figura en el remito/);
-    await expect(svc.cancelInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l1!.id), reason: "x" })).rejects.toThrow(/ya figura en el remito/);
+    await expect(svc.editInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l1!.id), quantity: 700, packingGroups: [{ cajas: 7, unidadesPorCaja: 100 }] })).rejects.toThrow(/figuran? en (el|los) remitos?/);
+    await expect(svc.cancelInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l1!.id), reason: "x" })).rejects.toThrow(/figuran? en (el|los) remitos?/);
     expect(Number((await lines(id))[0]!.quantity)).toBe(800); // intacta
     // la que no está en un remito sigue pudiendo corregirse
     await svc.editInternalDelivery(prod as never, { kind: "PRODUCCION", id: String(l2!.id), observations: "ok" });
@@ -219,7 +233,14 @@ describe.skipIf(Boolean(PROBLEM))(`Cajas en entregas y edición de trabajos entr
     );
     const svc = await ids();
     await expect(svc.editLegacyDelivery(masivo as never, { deliveryId: String(d!.id), quantity: 2050 })).rejects.toThrow(/Solo Producción/);
-    await expect(svc.editLegacyDelivery(prod as never, { deliveryId: String(d!.id), quantity: 2050 })).rejects.toThrow(/actualizá también el desglose/);
+    // cantidad que no cuadra con las cajas históricas: se guarda la cantidad y las cajas quedan como estaban
+    const otro = await newWork("ENVASADO_MASIVO", "2000");
+    const [d2] = await q(
+      `insert into work_item_deliveries (work_item_id, product, client, source_sector, quantity, unit, actual_delivered_at, delivered_by, delivered_by_sector, status, packing_groups)
+       values ($1, 'Serum histórico 2', $2, 'ENVASADO_MASIVO', '2000', 'un.', now(), 'hist', 'ENVASADO_MASIVO', 'ENTREGADO', $3::jsonb) returning id`,
+      [otro, CLIENT, JSON.stringify([{ cajas: 20, unidadesPorCaja: 100 }])]
+    );
+    expect(await svc.editLegacyDelivery(prod as never, { deliveryId: String(d2!.id), quantity: 1950 })).toMatchObject({ quantity: "1950", packingGroups: [{ cajas: 20, unidadesPorCaja: 100 }] });
     const r = await svc.editLegacyDelivery(prod as never, { deliveryId: String(d!.id), quantity: 2050, packingGroups: [{ cajas: 20, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }], observations: "Corregida" });
     expect(r).toMatchObject({ quantity: "2050", cajas: 21 });
     vi.resetModules();
