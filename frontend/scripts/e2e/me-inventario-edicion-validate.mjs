@@ -195,7 +195,8 @@ try {
   await post(dep.page, "me_stock", "create", { id: id2, codigo: "ZZED-LOC", descripcion: "Tapa", cliente: CLI, ubicacion: "C03", stockInicial: 300 });
   check("Material nuevo con C03 aparece en C03 del mapa (300)", await waitFor(async () => (await mapAt(dep.page, "C03"))?.items?.some((i) => i.codigo === "ZZED-LOC" && Number(i.quantity) === 300)));
   c = await cur("ZZED-LOC");
-  await adjust(dep.page, c.id, "ubicacion", "C04", c.ver, "C03"); // la pantalla informa lo que se veía en la celda
+  const mv = await adjust(dep.page, c.id, "ubicacion", "C04", c.ver, "C03"); // la UI real envía el valor previo (C03): la guarda de celda desactualizada rechaza expectedValue vacío sobre una celda con valor
+  check("Mover de C03 a C04 con el valor previo correcto se acepta (sin falso conflicto)", mv.ok(), String(mv.status()));
   check("Cambiar la ubicación a C04 lo mueve sin duplicar", await waitFor(async () => !(await mapAt(dep.page, "C03"))?.items?.some((i) => i.codigo === "ZZED-LOC") && (await mapAt(dep.page, "C04"))?.items?.some((i) => i.codigo === "ZZED-LOC" && Number(i.quantity) === 300)));
   const delRes = await dep.page.request.post("/api/v1/inventory", { data: { resource: "me_stock", action: "delete", id: id2, reason: "prueba" } });
   const ajAfter = await ajustes("ZZED-LOC");
