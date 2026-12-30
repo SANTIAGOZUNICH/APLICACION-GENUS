@@ -301,6 +301,7 @@ export function CodificadoOperationalView() {
         expectedVersion: null,
         idempotencyKey: payload.idempotencyKey,
         deliverQuantity: payload.deliverQuantity,
+        confirmProduced: payload.confirmProduced,
         partial: isPartial,
         deliveryPackingGroups: payload.deliveryPackingGroups ?? null,
         remito: payload.remito || null,

@@ -5,6 +5,7 @@ import { and, eq, or, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import {
   operationalEvents,
+  workItemCodificadoTransfers,
   productionPedidos,
   productionPedidoStatusEvents,
   workItemDeliveries,
@@ -714,6 +715,58 @@ export async function cancelCodificadoHandoffDurable(
 }
 
 /**
+ * Diferencia física REAL de recepción, declarada por Producción/Dirección con motivo. Queda como un movimiento propio (no se
+ * reescribe ningún envío anterior); si supera lo producido en Envasado, esas unidades se declaran producidas, también auditado.
+ */
+async function regularizeReceptionInTx(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  child: typeof workItems.$inferSelect,
+  quantity: number,
+  reason: string,
+  actor: PlanningActor,
+  key: string
+): Promise<void> {
+  const now = new Date();
+  const actorName = actor.displayName || actor.email;
+  const event = (workItemId: string, note: string) =>
+    tx.insert(operationalEvents).values({ workItemId, planningWeekId: child.planningWeekId, type: "RECEPTION_REGULARIZED", fromStatus: child.sector, toStatus: child.sector, actorEmail: actor.email, actorSector: actor.sector, note: note.slice(0, 500) });
+  let newReceived: number;
+  if (child.parentWorkItemId) {
+    const parentId = child.parentWorkItemId;
+    const [parent] = await tx.select().from(workItems).where(eq(workItems.id, parentId)).limit(1);
+    const [last] = await tx.select({ n: sql<number>`coalesce(max(${workItemCodificadoTransfers.seq}), 0)` }).from(workItemCodificadoTransfers).where(eq(workItemCodificadoTransfers.workItemId, parentId));
+    const transferred = (await sumActiveCodificadoTransfers(tx, parentId)) + quantity;
+    newReceived = transferred;
+    const out = transferred + (await sumActiveDeliveredUnits(tx, parentId));
+    const finished = parseQuantity(parent.finishedQty, parent.unit) ?? 0;
+    await tx.insert(workItemCodificadoTransfers).values({
+      workItemId: parentId,
+      codificadoItemId: child.id,
+      seq: Number(last?.n ?? 0) + 1,
+      quantity,
+      cumulative: transferred,
+      pending: Math.max(0, (parseQuantity(parent.plannedQuantity, parent.unit) ?? 0) - out),
+      originSector: parent.sector,
+      lote: parent.packagingLote,
+      vto: parent.packagingVto,
+      deliveredBy: actor.email,
+      deliveredByName: actorName,
+      deliveredBySector: String(actor.sector),
+      deliveredAt: now,
+      idempotencyKey: `reg:${key}`.slice(0, 160),
+      note: `Regularización de recepción: ${reason}`.slice(0, 500),
+    });
+    if (out > finished + 1e-6) await tx.update(workItems).set({ finishedQty: String(out), updatedAt: now }).where(eq(workItems.id, parentId));
+    await event(parentId, `+${quantity} recibidas en Codificado: ${reason}`);
+  } else {
+    newReceived = Number(child.packagingTotalUnits ?? 0) + quantity;
+  }
+  await tx.update(workItems).set({ packagingTotalUnits: Math.round(newReceived), updatedAt: now }).where(eq(workItems.id, child.id));
+  await event(child.id, `+${quantity} recibidas (total ${newReceived}): ${reason}`);
+}
+
+/**
  * Codificado ENTREGA — circuito sin Calidad: registra AUTOMÁTICAMENTE la entrega final (sin aprobación previa),
  * en la MISMA transacción que el cierre de Codificado. Contabiliza las unidades efectivamente entregadas, deja el
  * trabajo en `entregado` (o con saldo si la entrega es parcial), cierra el pedido cuando corresponde, y avisa a
@@ -740,6 +793,10 @@ export async function deliverFromCodificadoDurable(
     deliverQuantity?: number | null;
     /** Entrega PARCIAL: registra la cantidad y deja el trabajo abierto (nunca lo finaliza). */
     partial?: boolean;
+    /** Se produjeron más unidades que las registradas: se declaran en la MISMA operación (nunca por encima de lo recibido). */
+    confirmProduced?: boolean;
+    /** Llegaron más unidades que las registradas como recibidas: regularización auditada (solo Producción/Dirección). */
+    regularizeReason?: string | null;
     deliveryPackingGroups?: unknown;
     remito?: string | null;
     receivedBy?: string | null;
@@ -781,25 +838,34 @@ export async function deliverFromCodificadoDurable(
 
     const nextObservation = input.observation?.trim() || row.codificadoObservation || null;
 
-    // Trabajo de Codificado que recibe entregas parciales: solo se puede entregar lo ya recibido (y no entregado).
+    // RECEPTOR (recibe traspasos de Envasado, o el envío total): solo entrega lo recibido y todavía no entregado.
     let deliverQuantity = input.deliverQuantity ?? null;
-    if (row.parentWorkItemId) {
-      const [replay] = await tx
-        .select({ id: operationalEvents.id })
-        .from(operationalEvents)
-        .where(and(eq(operationalEvents.type, "DELIVERED_FROM_CODIFICADO"), eq(operationalEvents.note, idemRef)))
-        .limit(1);
-      if (!replay) {
-        const received = await sumActiveCodificadoTransfers(tx, row.parentWorkItemId);
-        const outSoFar = await sumActiveDeliveredUnits(tx, id);
-        const available = received - outSoFar;
-        if (available <= 1e-6) {
-          throw new PlanningValidationError("Codificado no tiene unidades recibidas pendientes de entregar: esperá una nueva entrega de Envasado.");
+    const [replay] = await tx
+      .select({ id: operationalEvents.id })
+      .from(operationalEvents)
+      .where(and(eq(operationalEvents.type, "DELIVERED_FROM_CODIFICADO"), eq(operationalEvents.note, idemRef)))
+      .limit(1);
+    if (!replay && (row.parentWorkItemId || (row.viaCodificado && row.packagingTotalUnits != null))) {
+      // Con el envío de Envasado bloqueado primero (mismo orden que un traspaso): dos operaciones a la vez se serializan.
+      if (row.parentWorkItemId) await tx.select({ id: workItems.id }).from(workItems).where(eq(workItems.id, row.parentWorkItemId)).for("update");
+      const [current] = await tx.select().from(workItems).where(eq(workItems.id, id)).for("update").limit(1);
+      const received = current!.parentWorkItemId ? await sumActiveCodificadoTransfers(tx, current!.parentWorkItemId) : Number(current!.packagingTotalUnits);
+      const outSoFar = await sumActiveDeliveredUnits(tx, id);
+      const available = Math.max(0, received - outSoFar);
+      if (current!.parentWorkItemId && deliverQuantity == null) deliverQuantity = available;
+      const missing = deliverQuantity == null ? 0 : deliverQuantity - available;
+      if (missing > 1e-6 || (current!.parentWorkItemId && !(deliverQuantity! > 0))) {
+        const reason = String(input.regularizeReason ?? "").trim();
+        if (!reason && current!.parentWorkItemId && available <= 1e-6) {
+          throw new PlanningValidationError("Codificado no tiene unidades recibidas pendientes de entregar: esperá una nueva entrega de Envasado. Si llegaron más, Producción puede regularizar la recepción indicando el motivo.");
         }
-        if (deliverQuantity == null) deliverQuantity = available;
-        else if (deliverQuantity > available + 1e-6) {
-          throw new PlanningValidationError(`Solo hay ${available} unidades recibidas sin entregar (recibidas ${received}, ya entregadas ${outSoFar}).`);
+        if (!reason || !(missing > 1e-6)) {
+          throw new PlanningValidationError(
+            `Solo hay ${available} unidades recibidas sin entregar (Codificado recibió ${received}, ya entregadas ${outSoFar}). Si llegaron más, Producción puede regularizar la recepción indicando el motivo.`
+          );
         }
+        if (sector === "CODIFICADO") throw new PlanningForbiddenError("Solo Producción o Dirección pueden regularizar una recepción.");
+        await regularizeReceptionInTx(tx, current!, missing, `${reason} (regularización al entregar)`, actor, key);
       }
     }
 
@@ -809,6 +875,7 @@ export async function deliverFromCodificadoDurable(
       idempotencyKey: `codificado:${key}`,
       quantity: deliverQuantity,
       partial: input.partial === true,
+      confirmProduced: input.confirmProduced === true,
       deliveryPackingGroups: input.deliveryPackingGroups ?? null,
       codigo: null,
       plannedDeliveryDate: input.plannedDeliveryDate ?? null,
