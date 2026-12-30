@@ -53,7 +53,7 @@ const ajustes = (code) => q(`select a.payload from inv_ajustes a join inv_me_mat
 const CODE = "ZZED-CIR";
 const G = '[data-testid$="-grid"]';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const OUT = process.env.GENUS_E2E_SCREENSHOTS ?? ".";
+const OUT = process.env.GENUS_E2E_SCREENSHOTS ?? (await import("node:os")).tmpdir();
 const open = async (p, view) => {
   await p.page.goto("/mi-trabajo");
   await nav(p.page, view);
