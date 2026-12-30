@@ -13,7 +13,7 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
   let pool: import("@neondatabase/serverless").Pool;
   const q = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows as Record<string, unknown>[];
   const clean = async () => {
-    for (const t of ["inv_me_ingresos", "inv_me_salidas", "inv_me_materials"]) await q(`delete from ${t} where payload->>'codigo' like 'IT-CERO-%'`);
+    for (const t of ["inv_me_ingresos", "inv_me_salidas", "inv_me_materials"]) await q(`delete from ${t} where payload->>'codigo' like 'IT-CERO-%' or payload->>'codigo' = '146-ME-GO-0410'`);
   };
   const mods = async () => ({ plan: await import("@/lib/inventory/me-planilla-db"), rows: await import("@/lib/inventory/sheet-rows") });
   /** El mismo camino que la API: hidratar, ejecutar el comando del servicio y persistir. */
@@ -50,6 +50,7 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
 
   beforeAll(async () => {
     process.env.DATABASE_URL = process.env.GENUS_E2E_DATABASE_URL!;
+    process.env.GENUS_ME_REPARACION_HABILITADA = "1"; // en la base de PRUEBA se ejercita la recuperación; en producción queda apagada (modo diagnóstico)
     const { Pool, neonConfig } = await import("@neondatabase/serverless");
     neonConfig.webSocketConstructor = (await import("ws")).default as never;
     pool = new Pool({ connectionString: process.env.GENUS_E2E_DATABASE_URL });
@@ -236,5 +237,59 @@ describe.skipIf(Boolean(PROBLEM))(`Ingresos ME: el material no puede quedar en 0
     expect(d.reparables.map((c) => c.codigo)).not.toContain("IT-CERO-K1");
     expect(d.reparables.map((c) => c.codigo)).not.toContain("IT-CERO-K2");
     expect(d.revisar.map((c) => c.codigo)).toEqual(expect.arrayContaining(["IT-CERO-K1", "IT-CERO-K2"]));
+  });
+
+  const marcar = (id: string) => q("update inv_me_ingresos set payload = payload || '{\"preReinicio\":\"me-reinicio-20261228\"}'::jsonb where id = $1::uuid", [id]);
+  const movimientos = async (cod: string) => ({
+    ingresos: (await q("select id::text, payload->>'total' t from inv_me_ingresos where payload->>'codigo' = $1 order by id", [cod])).map((r) => `${r.id}:${r.t}`),
+    salidas: Number((await q("select count(*)::int n from inv_me_salidas where payload->>'codigo' = $1", [cod]))[0]!.n),
+    ajustes: Number((await q("select count(*)::int n from inv_ajustes a join inv_me_materials m on m.id::text = a.payload->>'entityId' where m.payload->>'codigo' = $1", [cod]))[0]!.n),
+  });
+
+  it("modo diagnóstico (recuperación apagada): diagnosticar funciona, reparar se rechaza y no cambia nada", { timeout: 90_000 }, async () => {
+    await reinicio();
+    const id = await ingreso("IT-CERO-M1", "777");
+    await marcar(id);
+    const rep = await import("@/lib/inventory/me-reparacion-db");
+    const admin = { ...dep, isSuperadmin: true };
+    const antes = await movimientos("IT-CERO-M1");
+    process.env.GENUS_ME_REPARACION_HABILITADA = "0";
+    try {
+      expect((await rep.diagnosticarMeStock()).reparables.find((c) => c.codigo === "IT-CERO-M1")).toMatchObject({ antes: 0, despues: 777 });
+      await expect(rep.repararMeStock(admin, ["IT-CERO-M1"])).rejects.toThrow(/modo solo diagnóstico/);
+    } finally {
+      process.env.GENUS_ME_REPARACION_HABILITADA = "1";
+    }
+    expect(await stock("IT-CERO-M1")).toBe(0);
+    expect(await movimientos("IT-CERO-M1")).toEqual(antes);
+    expect(await q("select 1 from inv_audit where payload->>'action' = 'reparacion_stock' and payload->>'entityId' = $1", [id])).toHaveLength(0);
+  });
+
+  it("146-ME-GO-0410 queda excluido: nunca figura como recuperable ni se toca aunque se pida", { timeout: 90_000 }, async () => {
+    await reinicio();
+    const id = await ingreso("146-ME-GO-0410", "3100");
+    await marcar(id);
+    const rep = await import("@/lib/inventory/me-reparacion-db");
+    const antes = await movimientos("146-ME-GO-0410");
+    const d = await rep.diagnosticarMeStock();
+    expect(d.reparables.map((c) => c.codigo)).not.toContain("146-ME-GO-0410");
+    expect(d.revisar.find((c) => c.codigo === "146-ME-GO-0410")?.revisar).toMatch(/Excluido/);
+    expect((await rep.repararMeStock({ ...dep, isSuperadmin: true }, ["146-ME-GO-0410"])).reparados).toEqual([]);
+    expect(await stock("146-ME-GO-0410")).toBe(0);
+    expect(await movimientos("146-ME-GO-0410")).toEqual(antes);
+    expect((await q("select payload->>'preReinicio' p from inv_me_ingresos where id = $1::uuid", [id]))[0]!.p).toBe("me-reinicio-20261228");
+  });
+
+  it("recuperar un código como el 168 conserva sus movimientos originales (mismos ids y totales; no crea ingresos, egresos ni ajustes)", { timeout: 90_000 }, async () => {
+    await reinicio();
+    const id = await ingreso("IT-CERO-168", "379");
+    await marcar(id);
+    const rep = await import("@/lib/inventory/me-reparacion-db");
+    const antes = await movimientos("IT-CERO-168");
+    expect((await rep.repararMeStock({ ...dep, isSuperadmin: true }, ["IT-CERO-168"])).reparados).toEqual([{ codigo: "IT-CERO-168", antes: 0, despues: 379 }]);
+    expect(await movimientos("IT-CERO-168")).toEqual(antes);
+    expect(await stock("IT-CERO-168")).toBe(379);
+    expect((await rep.repararMeStock({ ...dep, isSuperadmin: true }, ["IT-CERO-168"])).reparados).toEqual([]);
+    expect(await stock("IT-CERO-168")).toBe(379);
   });
 });

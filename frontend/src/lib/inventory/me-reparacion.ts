@@ -15,6 +15,9 @@ import type { InventoryAudit, MeIngresoRow, MeMaterial, MeSalidaRow } from "./ty
 
 export type MeReparacionCausa = "FILA_EN_BLANCO_DEL_REINICIO" | "INGRESO_SIN_TOTAL";
 export type MeReparacionFila = { id: string; recurso: "me_ingresos" | "me_salidas"; codigo: string; cantidad: number; causa: MeReparacionCausa };
+/** Códigos que NUNCA se recuperan automáticamente (decisión de Dirección): quedan siempre en «revisar». */
+export const ME_REPARACION_EXCLUIDOS: ReadonlySet<string> = new Set(["146-ME-GO-0410"]);
+
 export type MeReparacionCodigo = { codigo: string; antes: number; despues: number; filas: MeReparacionFila[]; revisar: string | null };
 export type MeReparacionPlan = { reparables: MeReparacionCodigo[]; revisar: MeReparacionCodigo[] };
 
@@ -95,6 +98,7 @@ export function planReparacionMe(input: MeReparacionInput): MeReparacionPlan {
     const neto = input.ajustes.filter((a) => a.module === "ME" && !a.preReinicio && materialIds.has(a.entityId)).reduce((s, a) => s + a.diferencia, 0);
     const mine = filas.filter((f) => f.codigo === codigo);
     let revisar = dudosas.get(codigo) ?? null;
+    if (ME_REPARACION_EXCLUIDOS.has(codigo)) revisar = "Excluido de la recuperación automática por decisión de Dirección: se revisa a mano.";
     const despuesDeCargar = mine.some((f) => input.ajustes.some((a) => a.module === "ME" && !a.preReinicio && materialIds.has(a.entityId) && a.createdAt > (cargadaEl.get(f.id) ?? "9999")));
     if (mine.length && (despuesDeCargar || Math.abs(neto) > 1e-9)) revisar = `Tiene ajustes manuales (neto ${neto.toLocaleString("es-AR")}) que pueden haber compensado el ingreso: revisalo antes de recuperar.`;
     if (mine.length && despues < 0) revisar = "Repararlo dejaría el stock negativo.";

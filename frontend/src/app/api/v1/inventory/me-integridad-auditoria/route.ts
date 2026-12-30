@@ -5,7 +5,7 @@ import { ensureInventoryPersistenceReady, inventoryErrorResponse, resolveInvento
 import { InventoryForbiddenError, InventoryValidationError } from "@/lib/inventory/inventory-service";
 import type { StockAjuste } from "@/lib/inventory/memory-repo";
 import type { MeIngresoRow, MeMaterial, MeSalidaRow } from "@/lib/inventory/types";
-import { diagnosticarMeStock, repararMeStock } from "@/lib/inventory/me-reparacion-db";
+import { diagnosticarMeStock, reparacionHabilitada, repararMeStock } from "@/lib/inventory/me-reparacion-db";
 import { canWriteInventory } from "@/lib/inventory/rbac";
 import { auditMeIntegridad, resumenIntegridad } from "@/lib/ubicaciones/me-integridad-audit";
 import { sql } from "drizzle-orm";
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     if (new URL(request.url).searchParams.get("vista") === "aviso") {
       if (!actor.isSuperadmin && !canWriteInventory(actor.sector, "me_stock")) throw new InventoryForbiddenError("Sin permiso para ver el diagnóstico de stock.");
       const otros = (await auditar()).filter((f) => AVISAR.has(f.tipo)).map((f) => ({ codigo: f.codigo, detalle: f.detalle }));
-      return NextResponse.json({ readOnly: true, puedeReparar: Boolean(actor.isSuperadmin), otros, ...(await diagnosticarMeStock()) });
+      return NextResponse.json({ readOnly: true, puedeReparar: Boolean(actor.isSuperadmin) && reparacionHabilitada(), soloDiagnostico: !reparacionHabilitada(), otros, ...(await diagnosticarMeStock()) });
     }
     if (!actor.isSuperadmin) throw new InventoryForbiddenError("Solo Dirección puede ver la auditoría.");
     const findings = await auditar();

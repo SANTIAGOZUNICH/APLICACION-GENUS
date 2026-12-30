@@ -31,6 +31,10 @@ Las cantidades pueden cambiar mientras se siga cargando: el sistema recalcula el
 
 ## Recuperación
 
+**Estado al fusionar: modo SOLO DIAGNÓSTICO.** La recuperación está apagada por defecto: `POST` devuelve 403 y la pantalla muestra «Modo diagnóstico». Se habilita únicamente cuando Dirección lo autorice, configurando `GENUS_ME_REPARACION_HABILITADA=1` y redeplegando. Hasta entonces no se modifica ninguna existencia de producción (las 18.095 unidades siguen igual).
+
+**Excluido siempre:** `146-ME-GO-0410` (código en `ME_REPARACION_EXCLUIDOS`): figura en «revisar» y nunca se repara, aunque se pida. La recuperación del 168 (y cualquier otro código) conserva sus movimientos originales: no crea ni borra ingresos, egresos ni ajustes; solo quita la marca de historial de la fila existente.
+
 No hay que volver a cargar los ingresos (se sumarían dos veces) ni ejecutar otra vez el reinicio.
 
 1. Un usuario administrador (`GENUS_SUPERADMIN_EMAIL`) entra a **Ubicaciones** (o Inventario ME si su sector la tiene).

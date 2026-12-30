@@ -5,7 +5,7 @@ import { getDb } from "@/lib/db/client";
 import { invAudit, invMeIngresos, invMeSalidas } from "@/lib/db/schema";
 import { triggerMeControlSync } from "@/lib/me-control/trigger";
 import { syncMeAfterWrite } from "@/lib/ubicaciones/me-sync-hooks";
-import { InventoryValidationError, type InventoryActor } from "./inventory-service";
+import { InventoryForbiddenError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { auditRow, loadLedgerInputs, lockCodigos } from "./me-planilla-db";
 import { planReparacionMe, type MeReparacionPlan } from "./me-reparacion";
 import type { InventoryAudit } from "./types";
@@ -23,6 +23,9 @@ async function plan(tx: Tx | Db): Promise<MeReparacionPlan> {
   return planReparacionMe({ ...data, auditoria: rows.map((r) => r.payload as InventoryAudit) });
 }
 
+/** Modo diagnóstico por defecto: la recuperación solo se habilita con GENUS_ME_REPARACION_HABILITADA=1 (autorización posterior de Dirección). */
+export const reparacionHabilitada = () => process.env.GENUS_ME_REPARACION_HABILITADA === "1";
+
 /** Solo lectura. */
 export const diagnosticarMeStock = () => plan(getDb());
 
@@ -31,6 +34,7 @@ export const diagnosticarMeStock = () => plan(getDb());
  * Idempotente: lo ya reparado deja de figurar en el plan. No crea movimientos ni suma nada dos veces: habilita filas que ya existen.
  */
 export async function repararMeStock(actor: InventoryActor, codigos: string[]): Promise<{ reparados: Array<{ codigo: string; antes: number; despues: number }> }> {
+  if (!reparacionHabilitada()) throw new InventoryForbiddenError("La recuperación está deshabilitada: el sistema está en modo solo diagnóstico hasta que Dirección la autorice.");
   if (!codigos.length) throw new InventoryValidationError("Indicá qué códigos reparar.");
   const done = await getDb().transaction(async (tx) => {
     await lockCodigos(tx, codigos);

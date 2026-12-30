@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 type Item = { codigo: string; antes: number; despues: number; filas: Array<{ id: string }>; revisar: string | null };
-type Aviso = { puedeReparar: boolean; reparables: Item[]; revisar: Item[]; otros?: Array<{ codigo: string; detalle: string }> };
+type Aviso = { puedeReparar: boolean; soloDiagnostico?: boolean; reparables: Item[]; revisar: Item[]; otros?: Array<{ codigo: string; detalle: string }> };
 const URL_AVISO = "/api/v1/inventory/me-integridad-auditoria";
 const n = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 3 });
 
@@ -82,7 +82,7 @@ export function MeStockAviso({ onRepaired }: { onRepaired: () => void }) {
               ))}
             </tbody>
           </table>
-          {data.reparables.length > 0 && !data.puedeReparar && <p className="mt-2">La recuperación la confirma Dirección.</p>}
+          {data.reparables.length > 0 && !data.puedeReparar && <p className="mt-2">{data.soloDiagnostico ? "Modo diagnóstico: la recuperación está deshabilitada hasta que Dirección la autorice. No se modifica ninguna existencia." : "La recuperación la confirma Dirección."}</p>}
           {data.reparables.length > 0 && data.puedeReparar && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <label className="flex items-center gap-1">

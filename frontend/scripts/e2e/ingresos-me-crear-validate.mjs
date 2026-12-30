@@ -446,6 +446,13 @@ try {
     }
   }
   check("S7b) ambos ven las 30 filas (sin recargar)", s7a.ok && s7b.ok, `dep=${s7a.scr.length} gen=${s7b.scr.length}`);
+  // Igualdad EXACTA (no solo «contiene»): lo que cada sesión pinta == lo que hay en PostgreSQL, sin sobrantes ni faltantes (ni 121 contra 119).
+  { const dbSet = new Set((await dbRows()).map((r) => r.c).filter((c) => /^ZZC-/.test(c)));
+    for (const [name, pg] of [["Depósito", u.page], ["Depósito General", u2.page]]) {
+      let ok = false; let det = "";
+      for (let i = 0; i < 8 && !ok; i++) { const scr = new Set(await screenCodes(pg)); const falt = [...dbSet].filter((c) => !scr.has(c)); const sobr = [...scr].filter((c) => !dbSet.has(c)); ok = !falt.length && !sobr.length; det = `bd=${dbSet.size} pantalla=${scr.size} faltan=${JSON.stringify(falt.slice(0, 5))} sobran=${JSON.stringify(sobr.slice(0, 5))}`; if (!ok) await sleep(2000); }
+      check(`S7d) ${name}: filas en pantalla == filas en PostgreSQL (igualdad exacta, sin recargar)`, ok, det);
+    } }
   const dups = await q(`select payload->>'codigo' c, count(*)::int n from inv_me_ingresos where payload->>'codigo' like '${TAGC}-%' group by 1 having count(*)>1`);
   check("S7c) sin filas duplicadas", dups.length === 0, JSON.stringify(dups.slice(0, 3)));
   await u2.ctx.close();
