@@ -25,7 +25,7 @@ export function boxesSummary(groups: PackingGroup[], quantity: number): string {
 }
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `p-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
-export function PartialDeliveriesSection({ workItemId }: { workItemId: string }) {
+export function PartialDeliveriesSection({ workItemId, onChanged }: { workItemId: string; onChanged?: () => void }) {
   const id = workItemId.replace(/^native:/, "");
   const session = useOptionalPreviewSession();
   const email = session?.email;
@@ -37,6 +37,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
   const [showBoxes, setShowBoxes] = useState(false);
   const [boxes, setBoxes] = useState<PackingGroup[]>([]);
   const [loose, setLoose] = useState("");
+  const [observation, setObservation] = useState("");
   const [destination, setDestination] = useState<PartialDestination | null>(null);
   const [confirmMore, setConfirmMore] = useState(false);
   const [regularize, setRegularize] = useState("");
@@ -68,6 +69,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
     try {
       await action();
       done();
+      onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo completar la operación.");
     } finally {
@@ -77,12 +79,13 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
 
   const register = () =>
     run(
-      () => partialsAction(who, id, { action: "register", quantity, destination: dest, packingGroups: groups.length ? groups : null, confirmProduced: confirmMore, regularizeReason: regularize.trim() || null, idempotencyKey: key.current }),
+      () => partialsAction(who, id, { action: "register", quantity, destination: dest, packingGroups: groups.length ? groups : null, confirmProduced: confirmMore, regularizeReason: regularize.trim() || null, observation: observation.trim() || null, idempotencyKey: key.current }),
       () => {
         key.current = newKey();
         setTyped("");
         setBoxes([]);
         setLoose("");
+        setObservation("");
         setShowBoxes(false);
         setConfirmMore(false);
         setRegularize("");
@@ -151,6 +154,10 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
               {boxesProblem && <p className="text-[12px] text-amber-200">{boxesProblem}</p>}
             </div>
           )}
+          <label className="flex basis-full flex-col gap-1 text-[13px]">
+            Observaciones (opcional)
+            <textarea className={`${input} w-full`} rows={2} maxLength={500} data-testid="partials-observation" value={observation} onChange={(e) => { setObservation(e.target.value); key.current = newKey(); }} />
+          </label>
           {view.canRegularize && (/recibid|recibió/i.test(error ?? "") || regularize) && (
             <label className="flex basis-full flex-wrap items-center gap-2 text-[13px]">
               Regularizar recepción (queda auditado)

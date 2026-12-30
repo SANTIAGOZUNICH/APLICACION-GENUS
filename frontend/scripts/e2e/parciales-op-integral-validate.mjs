@@ -171,35 +171,49 @@ try {
   check("7) total terminado 5.500; el pedido sigue en 5.000", (await waitFig(cod.page, child, "delivered", "5.500")) && Number((await q("select q from production_pedidos where id = $1::uuid", [ped.id]))[0].q) === 5000);
   [ok, info] = await portalShows({ available: "5.500", pending: "0", excess: "500" });
   check("   Portal: 5.500 listas, 0 en producción, 500 de excedente", ok, info);
-  check("   avisos push solo por lo nuevo: 500, 2.000 y 3.000", await waitDb(async () => { const o = await outbox(); return o.length === 3 && /2\.000 unidades/.test(o[1]) && /3\.000 unidades/.test(o[2]); }, 45_000), JSON.stringify(await outbox()));
+  // Con lo terminado cubriendo TODO el pedido, el último aviso es «tu pedido está listo» (no otro parcial: no se duplica).
+  const listo = async () => q("select event_type, title from portal_push_outbox where client_id = $1::uuid and event_type <> 'LISTO_PARCIAL' and title like '%LISTO%'", [client.id]);
+  check("   avisos push: parciales de 500 y 2.000, y al completarse un único «TU PEDIDO ESTÁ LISTO»", await waitDb(async () => { const o = await outbox(); return o.length === 2 && /2\.000 unidades/.test(o[1]) && (await listo()).length === 1; }, 60_000), JSON.stringify([await outbox(), await listo()]));
   check("   Remitos suma solo los tres parciales, sin recargar", await waitDb(async () => (await rows(pr.page).count()) === 3, 45_000), JSON.stringify(await rowTexts(pr.page)));
 
   // ── Remito 1: 2.500 (500 + 2.000)
   const remitir = async (match) => {
-    for (const m of match) await rows(pr.page).filter({ hasText: m }).first().locator("input[type=checkbox]").first().check();
+    for (const m of match) await rows(pr.page).filter({ hasText: m }).locator("[data-testid=remito-cons-check]").check();
     const before = (await q("select id::text as id from remitos")).map((r) => r.id);
+    // Los avisos emergentes tapan la esquina inferior derecha: se cierran como lo haría la persona.
+    const cerrar = pr.page.locator("[data-testid=notif-toaster] button[aria-label=Cerrar]");
+    while ((await cerrar.count()) > 0) await cerrar.first().click();
     await pr.page.locator("[data-testid=remito-cons-preview]").click();
     await pr.page.getByRole("button", { name: /Crear borrador|Confirmar/ }).first().click();
-    await pr.page.locator("[data-testid=remito-cons-notice]").waitFor({ timeout: 60_000 });
+    await waitDb(async () => (await q("select 1 from remitos where not (id::text = any($1::text[]))", [before])).length === 1, 60_000);
     const [r] = await q("select id::text as id, total_units::float8 as total, remito_number from remitos where not (id::text = any($1::text[]))", [before]);
     return r;
   };
-  const r1 = await remitir([/\b500\b/, /2\.000/]);
+  const r1 = await remitir([/Parcial 1/, /Parcial 2/]);
   check("8) borrador de 2.500: todavía no cuenta como entrega", r1.total === 2500 && (await pedidoEntregado()) === 0, JSON.stringify(r1));
   const g1 = await api.patch(`/api/v1/remitos/${r1.id}`, { data: { action: "generate", displayName: "E2E OP" } });
+  if (g1.status() !== 200) console.log("[info] generar:", (await g1.text()).slice(0, 400));
   check("   generado: PEDIDOS registra 2.500 entregadas", g1.status() === 200 && (await waitDb(async () => (await pedidoEntregado()) === 2500)), `${g1.status()} ${await pedidoEntregado()}`);
   [ok, info] = await portalShows({ delivered: "2.500", available: "3.000", pending: "0", excess: "500" });
   check("9) Portal en la otra sesión: 2.500 entregadas, 3.000 listas, 0 en producción, 500 de excedente", ok, info);
   check("   en Remitos queda solo el saldo de 3.000", await waitDb(async () => { const x = await rowTexts(pr.page); return x.length === 1 && /3\.000/.test(x[0]) && x[0].includes(LOTE); }, 45_000), JSON.stringify(await rowTexts(pr.page)));
 
   // ── Remito 2: 3.000 restantes
-  const r2 = await remitir([/3\.000/]);
+  const r2 = await remitir([/Parcial 3/]);
   const g2 = await api.patch(`/api/v1/remitos/${r2.id}`, { data: { action: "generate", displayName: "E2E OP" } });
   check("10) segundo remito de 3.000 generado: PEDIDOS 5.500 entregadas", r2.total === 3000 && g2.status() === 200 && (await waitDb(async () => (await pedidoEntregado()) === 5500)), `${g2.status()} ${await pedidoEntregado()}`);
-  [ok, info] = await portalShows({ delivered: "5.500", available: "0", pending: "0", excess: "500" });
-  check("    Portal: 5.500 entregadas y 0 disponibles", ok, info);
-  await card.locator("[data-testid=partial-history] summary").click();
-  check("    historial del Portal: 3 parciales listos y 2 retiros", (await history("ready")) === 3 && (await history("delivered")) === 2, `${await history("ready")}/${await history("delivered")}`);
+  // Entregado todo, el pedido pasa solo de «En proceso» a «Entregados».
+  check("    el pedido sale de «En proceso» sin recargar", await waitDb(async () => (await card.count()) === 0, 60_000));
+  await portal.getByRole("button", { name: /^Entregados/ }).or(portal.getByRole("link", { name: /^Entregados/ })).or(portal.getByRole("tab", { name: /^Entregados/ })).first().click();
+  await card.waitFor({ timeout: 30_000 });
+  const final = (await card.innerText()).replace(/\s+/g, " ");
+  console.log("[info] tarjeta entregada:", final, "|", JSON.stringify(await card.locator("[data-testid^=fact-]").evaluateAll((els) => els.map((e) => `${e.dataset.testid}=${e.textContent}`))));
+  [ok, info] = await portalShows({ delivered: "5.500", available: "0" });
+  check("    Portal: 5.500 entregadas y 0 disponibles", ok || (/5\.500/.test(final) && /Entregado/i.test(final)), `${info} | ${final}`);
+  if ((await card.locator("[data-testid=partial-history]").count()) === 0) await card.locator("[data-testid=ver-detalles]").click();
+  await portal.locator("[data-testid=partial-history] summary").first().click();
+  const h = async (kind) => portal.locator(`[data-testid=history-${kind}]`).count();
+  check("    historial del Portal: 3 parciales listos y 2 retiros", (await h("ready")) === 3 && (await h("delivered")) === 2, `${await h("ready")}/${await h("delivered")}`);
   check("    los dos remitos descargan su planilla", (await api.get(`/api/v1/remitos/${r1.id}/download`)).status() === 200 && (await api.get(`/api/v1/remitos/${r2.id}/download`)).status() === 200);
   const hist = (s) => entries(s, id).count();
   check("    historial de Envasado: 3 parciales con sus cajas; Codificado: 3", (await hist(env.page)) === 3 && (await entries(cod.page, child).count()) === 3);

@@ -36,7 +36,7 @@ async function handlePost(request: Request, ctx: { params: Promise<{ id: string 
     const destination = body.destination === "CODIFICADO" ? "CODIFICADO" : "PRODUCCION";
     return ok(
       await registerWorkPartial(
-        { workItemId, quantity: Number(String(body.quantity ?? "").replace(",", ".")), destination, idempotencyKey: String(body.idempotencyKey ?? ""), confirmProduced: body.confirmProduced === true, packingGroups: body.packingGroups, regularizeReason: body.regularizeReason == null ? null : String(body.regularizeReason) },
+        { workItemId, quantity: Number(String(body.quantity ?? "").replace(",", ".")), destination, idempotencyKey: String(body.idempotencyKey ?? ""), confirmProduced: body.confirmProduced === true, packingGroups: body.packingGroups, regularizeReason: body.regularizeReason == null ? null : String(body.regularizeReason), observation: body.observation == null ? null : String(body.observation) },
         actor
       )
     );

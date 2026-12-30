@@ -67,12 +67,12 @@ try {
   await dlg.locator("[data-testid=deliver-box-upc-1]").fill("50");
   check("el total de cajas se calcula solo (9 cajas · 850 u.)", /9 cajas · 850 u\./.test(await dlg.locator("[data-testid=deliver-boxes-total]").innerText()));
   await page.screenshot({ path: `${OUT}/tablet-dialogo-cajas.png` });
-  // Mal: cambia el total de cajas → se rechaza sin guardar.
+  // Cambia el total de cajas: la diferencia se muestra con los números exactos ANTES de guardar (no bloquea: queda por conciliar).
   await dlg.locator("[data-testid=deliver-box-cajas-0]").fill("7");
-  await dlg.locator("[data-testid=confirm-deliver]").click();
-  check("cajas que no suman lo entregado se rechazan con mensaje claro", /suman 750 u\./.test(await dlg.locator("[data-testid=deliver-error]").innerText()));
+  check("cajas que no suman lo entregado se advierten con mensaje claro", /suman 750 u\. y la entrega es de 850 u\./.test(await dlg.locator("[data-testid=deliver-boxes-diff]").innerText()));
   check("y no se registró ninguna entrega", (await q("select 1 from work_item_delivery_lines where work_item_id = $1", [wid])).length === 0);
   await dlg.locator("[data-testid=deliver-box-cajas-0]").fill("8");
+  check("al corregir las cajas desaparece la advertencia", (await dlg.locator("[data-testid=deliver-boxes-diff]").count()) === 0);
   await dlg.locator("[data-testid=confirm-deliver]").click();
   await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async (e) => { console.log("DEBUG", await dlg.locator("[data-testid=deliver-error]").innerText().catch(() => "sin error visible"), JSON.stringify(await q("select quantity, status, packing_groups from work_item_delivery_lines where work_item_id = $1", [wid]))); await page.screenshot({ path: `${OUT}/debug.png` }); throw e; });
   const lines = await q("select quantity, packing_groups, kind from work_item_delivery_lines where work_item_id = $1 and status = 'ACTIVA'", [wid]);

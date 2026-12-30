@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { addPartial, finishFromCard, partialsIn } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -45,12 +46,7 @@ const rowsOf = (page) => page.locator("[data-testid=entregado-row]");
 async function deliverUi(page, product, qty) {
   await tab(page, "Semanas").click();
   await card(page, product).waitFor({ timeout: 120_000 });
-  await card(page, product).getByRole("button", { name: "Entregar parcial" }).click();
-  const dlg = page.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  await dlg.locator("[data-testid=deliver-quantity]").fill(String(qty));
-  await dlg.locator("[data-testid=confirm-deliver]").click();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 });
+  await addPartial(partialsIn(card(page, product)), { qty, destination: "PRODUCCION" });
 }
 const openEntregados = async (page) => { await tab(page, "Entregados").click(); await page.locator("[data-testid=envasado-entregados]").waitFor({ timeout: 60_000 }); };
 
@@ -107,7 +103,12 @@ try {
   await p.waitForFunction(() => document.querySelectorAll("[data-testid=entregado-row]").length >= 2, null, { timeout: 60_000 });
   const qtys = (await rowsOf(p).locator("[data-testid=entregado-qty]").allInnerTexts()).map((t) => t.replace(/\D/g, "")).sort();
   check("Entregados muestra AMBAS entregas (300 y 700) sin reemplazar la primera", JSON.stringify(qtys) === JSON.stringify(["300", "700"]), JSON.stringify(qtys));
-  check("el trabajo quedó entregado (sale de Pendientes por las reglas existentes)", (await status(ids.m)).operational_status === "entregado");
+  check("cubrir lo pedido con parciales NO finaliza el trabajo", (await status(ids.m)).operational_status !== "entregado");
+  await tab(p, "Semanas").click();
+  await finishFromCard(partialsIn(card(p, PM)));
+  check("el trabajo quedó entregado al «Finalizar» (sale de Pendientes por las reglas existentes)", await waitDb(async () => (await status(ids.m)).operational_status === "entregado"));
+  await openEntregados(p);
+  await p.waitForFunction(() => document.querySelectorAll("[data-testid=entregado-row]").length >= 2, null, { timeout: 60_000 });
   await rowsOf(p).first().locator("[data-testid=entregado-detalle]").click();
   check("el detalle muestra cajas y saldo (sin inventar datos)", /Sin detalle de cajas|cajas/i.test(await rowsOf(p).first().innerText()));
   await p.screenshot({ path: `${OUT}/1-masivo-entregados.png` });

@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { closeWorkApi, confirmPartial, fillPartial, finishFromCard, partialsIn, registerApi } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -51,21 +52,12 @@ const num = (t) => Number(String(t).replace(/[^\d,.-]/g, "").replace(/\./g, "").
 const toListMode = async (pg) => { const t = pg.getByText("Ver como lista"); await pg.locator("[data-testid=os-table-mode-toggle]").first().waitFor({ timeout: 120_000 }); if ((await t.count()) > 0) await t.first().click(); };
 
 /** Entrega parcial desde la tarjeta con cajas (opción A: sin escribir la cantidad, el total sale de las cajas). */
-async function partialWithBoxes(page, product, slots, { qty = null, obs = null } = {}) {
+async function partialWithBoxes(page, product, slots, { destination = "PRODUCCION" } = {}) {
   await card(page, product).waitFor({ timeout: 120_000 });
-  await card(page, product).getByRole("button", { name: "Entregar parcial" }).click();
-  const dlg = page.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  await dlg.locator("[data-testid=deliver-boxes-toggle]").click();
-  for (const [i, [cajas, upc]] of slots.entries()) {
-    await dlg.locator(`[data-testid=deliver-box-cajas-${i}]`).fill(String(cajas));
-    await dlg.locator(`[data-testid=deliver-box-upc-${i}]`).fill(String(upc));
-  }
-  if (qty != null) await dlg.locator("[data-testid=deliver-quantity]").fill(String(qty));
-  if (obs) await dlg.locator("[data-testid=deliver-observations]").fill(obs);
-  const totalText = await dlg.locator("[data-testid=deliver-boxes-total]").innerText();
-  await dlg.locator("[data-testid=confirm-deliver]").dblclick();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async () => console.log("DEBUG diálogo:", (await dlg.innerText()).replace(/\s+/g, " ").slice(-300)));
+  const s = partialsIn(card(page, product));
+  await fillPartial(s, { boxes: slots, destination });
+  const totalText = await s.locator("[data-testid=partials-boxes-total]").innerText();
+  await confirmPartial(s, { dbl: true });
   return totalText.replace(/\s+/g, " ");
 }
 
@@ -102,41 +94,34 @@ try {
   await q("update work_items set finished_qty = '2050', version = version + 1 where id = $1", [ids.A]);
   await mp.reload();
   const t1 = await partialWithBoxes(mp, P.A, [[8, 100]]);
-  check("4) entrega parcial de 8 cajas × 100: el total se calcula solo (800 u.) y el formulario lo muestra", /8 cajas · 800 u\./.test(t1), t1);
+  check("4) entrega parcial de 8 cajas × 100: el total se calcula solo (800 u.) y el formulario lo muestra", /Total: 800 un\. · 8 × 100 · 8 cajas$/.test(t1), t1);
   check("4) se registra UNA entrega de 800 u. con 8 × 100 (doble clic sin duplicar)", await waitDb(async () => (await lines(ids.A)).length === 1) && Number((await lines(ids.A))[0].quantity) === 800 && JSON.stringify((await lines(ids.A))[0].packing_groups) === JSON.stringify([{ cajas: 8, unidadesPorCaja: 100 }]));
-  await partialWithBoxes(mp, P.A, [[8, 100]], { obs: "segunda tanda" });
+  await partialWithBoxes(mp, P.A, [[8, 100]]);
   const t3 = await partialWithBoxes(mp, P.A, [[4, 100], [1, 50]]);
-  check("5) entrega parcial con cajas incompletas: 4 × 100 + 1 × 50 = 450 u. en 5 cajas", /5 cajas · 450 u\./.test(t3), t3);
+  check("5) entrega parcial con cajas incompletas: 4 × 100 + 1 × 50 = 450 u. en 5 cajas", /Total: 450 un\. · 4 × 100 \+ 1 × 50 · 5 cajas$/.test(t3), t3);
   const lsA = await lines(ids.A);
   check("   las tres entregas (800 + 800 + 450 = 2.050) quedan con su propio desglose, sin mezclar", lsA.length === 3 && lsA.map((l) => Number(l.quantity)).join() === "800,800,450" && JSON.stringify(lsA[2].packing_groups) === JSON.stringify([{ cajas: 4, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]));
-  check("   se completa (2.050 de 2.000 pedidos), el pedido sigue en 2.000 y el resumen suma 20 × 100 + 1 × 50", (await planned(ids.A)).operational_status === "entregado" && (await planned(ids.A)).planned_quantity === "2000" && JSON.stringify((await agg(ids.A)).packing_groups) === JSON.stringify([{ cajas: 20, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]));
+  check("   cubrir lo pedido con parciales NO finaliza el trabajo", (await planned(ids.A)).operational_status !== "entregado");
+  await finishFromCard(partialsIn(card(mp, P.A)));
+  check("   al «Finalizar» se completa (2.050 de 2.000 pedidos), el pedido sigue en 2.000 y el resumen suma 20 × 100 + 1 × 50", (await waitDb(async () => (await planned(ids.A)).operational_status === "entregado")) && (await planned(ids.A)).planned_quantity === "2000" && JSON.stringify((await agg(ids.A)).packing_groups) === JSON.stringify([{ cajas: 20, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]));
   // 6) sin información de cajas
   const noBoxes = await masApi.post("/api/v1/live-sync/operations", { data: { action: "deliver_work", workItemId: `native:${ids.B}`, actorSectorId: "ENVASADO_MASIVO", deliverQuantity: 2000, partial: true, idempotencyKey: `ecaj-${randomUUID()}`, actualDeliveredAt: new Date().toISOString(), sourceSector: "ENVASADO_MASIVO", product: "" } });
   check("6) entrega parcial SIN información de cajas: se acepta (el embalaje no es obligatorio)", noBoxes.status() === 200 && (await lines(ids.B))[0].packing_groups === null);
+  check("   (preparación) B se finaliza explícitamente", (await closeWorkApi(masApi, ids.B)).status() === 200 && (await planned(ids.B)).operational_status === "entregado");
   await mp.screenshot({ path: `${OUT}/1-envasado-parcial-cajas.png` });
 
   // ============ 9) Envasado Premium → Codificado con cajas (UI) → Codificado entrega a Producción ============
   const pre = await login(E2E_USERS.envasadoPremium);
   const pp0 = pre.page;
   await card(pp0, P.C).waitFor({ timeout: 120_000 });
-  await card(pp0, P.C).getByRole("button", { name: /Ver \/ Registrar avance/ }).click();
-  await pp0.getByRole("button", { name: /Entregar a Codificado/ }).first().click();
-  const dtc = pp0.locator("[data-testid=deliver-to-codificado-dialog]");
-  await dtc.waitFor({ timeout: 30_000 });
-  await dtc.locator("[data-testid=dtc-assigned]").filter({ hasText: /2\.000/ }).waitFor({ timeout: 30_000 });
-  await dtc.locator("[data-testid=dtc-qty]").fill("");
-  await dtc.locator("[data-testid=dtc-boxes-toggle]").click();
-  await dtc.locator("[data-testid=dtc-box-cajas-0]").fill("8");
-  await dtc.locator("[data-testid=dtc-box-upc-0]").fill("100");
-  await dtc.locator("[data-testid=dtc-observations]").fill("primera tanda");
-  await dtc.locator("[data-testid=dtc-confirm]").dblclick();
-  await dtc.waitFor({ state: "detached", timeout: 30_000 }).catch(async () => console.log("DEBUG dtc:", (await dtc.innerText()).replace(/\s+/g, " ").slice(-300)));
+  await partialWithBoxes(pp0, P.C, [[8, 100]], { destination: "CODIFICADO" });
   const trC = await transfers(ids.C);
   check("9) Premium entrega a Codificado 8 cajas × 100 (total calculado, sin escribir la cantidad): una sola entrega con su desglose", trC.length === 1 && Number(trC[0].quantity) === 800 && JSON.stringify(trC[0].packing_groups) === JSON.stringify([{ cajas: 8, unidadesPorCaja: 100 }]));
   const postT = (qty, boxes) => preApi.post(`/api/v1/work-items/${ids.C}/codificado`, { data: { action: "transfer", quantity: qty, finishedQty: 2050, packingGroups: boxes, idempotencyKey: randomUUID() } });
   check("   2.ª y 3.ª entregas a Codificado (8 × 100; 4 × 100 + 1 × 50)", (await postT(800, [{ cajas: 8, unidadesPorCaja: 100 }])).status() === 200 && (await postT(450, [{ cajas: 4, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }])).status() === 200);
-  const badT = await postT(100, [{ cajas: 1, unidadesPorCaja: 50 }]);
-  check("   cajas que no suman la cantidad se rechazan (400)", badT.status() === 400 && /suman 50/.test((await badT.json()).error ?? ""));
+  // Menos cajas que unidades = sueltas (permitido); MÁS unidades en cajas que las entregadas se rechaza.
+  const badT = await registerApi(preApi, ids.C, { quantity: 100, destination: "CODIFICADO", packingGroups: [{ cajas: 1, unidadesPorCaja: 150 }] });
+  check("   cajas que suman más que la cantidad se rechazan (400) y no registran nada", badT.status() === 400 && /suman 150/.test((await badT.json()).error ?? "") && (await transfers(ids.C)).length === 3);
   await pre.ctx.close();
   const childC = String((await q("select id from work_items where parent_work_item_id = $1", [ids.C]))[0].id);
   const deliverCod = await codApi.post(`/api/v1/work-items/${childC}/codificado`, { data: { action: "deliver", deliverQuantity: 2050, idempotencyKey: `ecaj-cod-${randomUUID()}` } });
@@ -171,13 +156,12 @@ try {
   check("7) editar el desglose: queda 4 × 100 + 2 × 25 (450 u. en 6 cajas), una sola modificación, resumen de la entrega actualizado", JSON.stringify(l3db.packing_groups) === JSON.stringify([{ cajas: 4, unidadesPorCaja: 100 }, { cajas: 2, unidadesPorCaja: 25 }]) && (await q("select count(*)::int n from internal_delivery_changes where delivery_id = $1", [l3db.id]))[0].n === 1 && JSON.stringify((await agg(ids.A)).packing_groups) === JSON.stringify([{ cajas: 20, unidadesPorCaja: 100 }, { cajas: 2, unidadesPorCaja: 25 }]));
   const aud = (await q("select old_packing, new_packing, actor_sector from internal_delivery_changes where delivery_id = $1", [l3db.id]))[0];
   check("   auditoría: cajas anteriores y nuevas, usuario y sector", JSON.stringify(aud.old_packing) === JSON.stringify([{ cajas: 4, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]) && aud.actor_sector === "PRODUCCION");
-  // cantidad cambia pero cajas no: rechazado en pantalla (validación de consistencia)
+  // cantidad cambia pero cajas no: se advierte la diferencia (no bloquea: queda por conciliar, #243/#245); no se guarda
   const l1 = (await rows()).find((r) => num(r.qty) === 800 && r.status === "ACTIVA");
   await pp.locator(`[data-delivery-id="${l1.id}"] [data-testid=ei-edit]`).click();
   await ed.locator("[data-testid=ei-edit-qty]").fill("900");
-  await ed.locator("[data-testid=ei-edit-save]").click();
-  const msgQty = await ed.locator("[data-testid=ei-edit-error]").innerText();
-  check("7) cambiar la cantidad sin ajustar las cajas se rechaza con mensaje claro (suman 800, la entrega pasa a 900)", /suman 800 u\./.test(msgQty) && Number((await lines(ids.A))[0].quantity) === 800, msgQty);
+  const msgQty = await ed.locator("[data-testid=ei-edit-boxes-diff]").innerText();
+  check("7) cambiar la cantidad sin ajustar las cajas se advierte antes de guardar con los números exactos (suman 800, la entrega pasa a 900) y nada cambia", /suman 800 u\. y la entrega es de 900 u\./.test(msgQty) && Number((await lines(ids.A))[0].quantity) === 800, msgQty);
   await pp.keyboard.press("Escape");
 
   // ============ 1-3) Entregados → «Editar trabajo entregado» ============
