@@ -127,4 +127,12 @@ describe.skipIf(Boolean(PROBLEM))(`Segunda entrega parcial con producción adici
     await reg(id, 10, "CODIFICADO", { confirmProduced: true, observation: "va sin estuche" });
     expect((await q("select note from work_item_codificado_transfers where work_item_id = $1 order by seq desc limit 1", [id]))[0]!.note).toBe("va sin estuche");
   });
+
+  it("después de anular un parcial, el siguiente no repite su número", { timeout: 60_000 }, async () => {
+    const id = await scenario("PRODUCCION"); // quedó anulado el 1 (266) y vigente el 2 (756)
+    await reg(id, 10, "PRODUCCION");
+    await reg(id, 10, "PRODUCCION");
+    const seqs = (await q("select sequence from work_item_delivery_lines where work_item_id = $1 order by sequence", [id])).map((r) => Number(r.sequence));
+    expect(seqs).toEqual([1, 2, 3, 4]);
+  });
 });
