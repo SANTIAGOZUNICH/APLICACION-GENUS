@@ -187,7 +187,22 @@ async function sweepGrid(page, kind, arg, cols) {
 }
 async function screenCodesOnce(page) {
   const cCode = await colIdx(page, "código");
-  return (await sweepGrid(page, "codes", null, { c: cCode })) ?? [];
+  // Lectura en UN solo paso con una ventana lo bastante alta como para pintar todas las filas (sin desplazar): el barrido por scroll podía
+  // perder filas cuando la sincronización en vivo repinta la hoja (y el scroll salta) a mitad del recorrido.
+  const vp = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: vp.width, height: 40_000 });
+    let last = -1; let codes = [];
+    for (let i = 0; i < 20; i++) {
+      await sleep(350);
+      const r = await page.evaluate(([G, c]) => { const cont = document.querySelector(`${G} .dsg-container`); if (!cont) return null; const out = new Set(); for (const row of document.querySelectorAll(`${G} .dsg-row:not(.dsg-row-header)`)) { const e = row.querySelector(`.genus-col-${c}`); const x = e ? (e.querySelector("input,textarea")?.value || e.innerText || "").trim() : ""; if (/^ZZC-/.test(x)) out.add(x); } return { codes: [...out].sort(), full: cont.clientHeight >= cont.scrollHeight - 4 }; }, [GRID, cCode]);
+      if (!r) continue;
+      codes = r.codes;
+      if (r.full && codes.length === last) return codes;
+      last = codes.length;
+    }
+    return codes.length ? codes : ((await sweepGrid(page, "codes", null, { c: cCode })) ?? []);
+  } finally { await page.setViewportSize(vp); await sleep(400); }
 }
 async function draftClickType(page, colTitle, value, tablet = false, rowCode = null, fromEnd = false) {
   const c = await colIdx(page, colTitle);
@@ -456,7 +471,7 @@ try {
   check("S9) PostgreSQL contiene exactamente las filas creadas (ni más ni menos)", ALL.length === finalDb.length && ALL.every((c) => finalDb.includes(c)), `creadas=${ALL.length} bd=${finalDb.length}`);
   if (ALL.length !== finalDb.length) console.log("[dbg] S9 faltan:", JSON.stringify(ALL.filter((c) => !finalDb.includes(c))), "sobran:", JSON.stringify(finalDb.filter((c) => !ALL.includes(c))), "dup ALL:", ALL.length - new Set(ALL).size);
   if (process.env.TRACE && ALL.length !== finalDb.length) console.log("[dbg] TRACE", JSON.stringify(await q(`select ts, oldc, newc, oldq, newq, qry from zz_trace where coalesce(newc,'')='' or coalesce(newc,'')<>coalesce(oldc,'') order by ts limit 8`)));
-  if (ALL.length !== finalDb.length) { console.log("[dbg] auditoría por acción:", JSON.stringify(await q(`select payload->>'action' a, payload->>'resource' r, count(*)::int n from inv_audit group by 1,2 order by 3 desc limit 15`))); console.log("[dbg] filas totales", JSON.stringify(await q(`select count(*)::int n, max(load_seq) m, count(*) filter (where coalesce(payload->>'anulado','')='true')::int an from inv_me_ingresos`))); { const ent = await q(`select payload->>'entityId' e from inv_audit where payload->'after'->>'codigo'='ZZC-0303' limit 1`); if (ent[0]) console.log("[dbg] historia de la fila de 0303", JSON.stringify((await q(`select payload->>'actor' ac, payload->>'action' a, payload->'before' b, payload->'after' af, created_at from inv_audit where payload->>'entityId'='${ent[0].e}' order by created_at`)))); else console.log("[dbg] 0303 sin auditoría de código"); }
+  if (ALL.length !== finalDb.length) { console.log("[dbg] auditoría por acción:", JSON.stringify(await q(`select payload->>'action' a, payload->>'resource' r, count(*)::int n from inv_audit group by 1,2 order by 3 desc limit 15`))); console.log("[dbg] filas totales", JSON.stringify(await q(`select count(*)::int n, max(load_seq) m, count(*) filter (where coalesce(payload->>'anulado','')='true')::int an from inv_me_ingresos`))); { const gone = ALL.filter((c) => !finalDb.includes(c)); for (const code of gone.slice(0, 4)) { const ents = await q(`select distinct payload->>'entityId' e from inv_audit where payload->'after'->>'codigo'=$1 or payload->'before'->>'codigo'=$1`, [code]); for (const en of ents) console.log(`[dbg] historia de la fila de ${code}`, JSON.stringify(await q(`select payload->>'actor' ac, payload->>'action' a, payload->'before' b, payload->'after' af, created_at from inv_audit where payload->>'entityId'=$1 order by created_at`, [en.e]))); if (!ents.length) console.log(`[dbg] ${code} sin auditoría de código`); } }
   console.log("[dbg] audit keys", JSON.stringify(await q(`select payload from inv_audit order by created_at desc limit 1`))); }
   if (ALL.length !== finalDb.length) { const miss = ALL.filter((c) => !finalDb.includes(c)); for (const m of miss.slice(0, 2)) { const num = Number(m.slice(-4)); const rows = await q(`select id, load_seq, payload->>'codigo' c, payload->>'cantidad' qn from inv_me_ingresos where payload->>'cantidad'='${10 + num}' or payload->>'codigo'='${m}'`); console.log("[dbg] fila de", m, JSON.stringify(rows)); for (const r of rows.slice(0, 2)) console.log("[dbg] auditoría", JSON.stringify((await q(`select created_at, payload->>'action' a, payload->>'actor' ac, payload->'before'->>'codigo' bc, payload->'after'->>'codigo' ac2 from inv_audit where payload->>'entityId'='${r.id}' order by created_at`)).slice(0, 14))); } }
   const sal = await q("select count(*)::int n from inv_me_salidas"); check("S9b) sin salidas ni movimientos ajenos", sal[0].n === 0);
