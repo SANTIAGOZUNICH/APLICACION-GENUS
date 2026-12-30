@@ -28,6 +28,7 @@ import {
 } from "@/lib/inventory/types";
 import { canWriteInventory } from "@/lib/inventory/rbac";
 import { useMeSheetEditing } from "@/features/os/operational/hooks/use-me-sheet-cells";
+import { MeStockAviso } from "@/features/os/operational/components/me-stock-aviso";
 import { MeStockDialog } from "@/features/os/operational/components/me-stock-dialog";
 import { MeHistoryDialog } from "@/features/os/operational/components/me-history-dialog";
 import { usePreviewSession, usePreviewContext } from "@/features/os/session/preview-context";
@@ -351,6 +352,7 @@ export function MeInventarioView() {
       <p className="mb-3 text-xs text-[var(--os-text-muted)]">
         Se edita como una planilla: escribí la CANTIDAD TOTAL deseada (queda como ajuste auditado), agregá materiales en las filas en blanco y completá las columnas en cualquier orden. Los ingresos, egresos y consumos de OA siguen sumando y restando sobre el mismo stock.
       </p>
+      <MeStockAviso onRepaired={() => void reload()} />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
           className="rounded border border-[var(--os-border)] px-3 py-1.5 text-sm"

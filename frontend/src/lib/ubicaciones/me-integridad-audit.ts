@@ -50,7 +50,7 @@ export function auditMeIntegridad(input: {
 }): MeIntegridadHallazgo[] {
   const out: MeIntegridadHallazgo[] = [];
   const add = (tipo: MeIntegridadTipo, codigo: string, detalle: string, ids: string[]) => out.push({ tipo, codigo, detalle, ids, propuesta: PROPUESTAS[tipo] });
-  const ingresos = input.ingresos.filter((i) => !i.anulado);
+  const ingresos = input.ingresos.filter((i) => !i.anulado && !i.preReinicio); // el historial anterior al reinicio no es una inconsistencia
   const matsByCode = new Map<string, MeMaterial[]>();
   for (const m of input.materials) {
     const c = normalizeMeCodigo(m.codigo);
@@ -75,7 +75,7 @@ export function auditMeIntegridad(input: {
   for (const [k, ids] of seenIng) if (ids.length > 1) add("INGRESO_DUPLICADO", k.split("|")[0]!, `${ids.length} ingresos idénticos (mismo remito, código, cantidad y fecha).`, ids);
   // Egresos duplicados: misma clave de idempotencia activa, o misma OA/línea/versión activa más de una vez.
   const seenSal = new Map<string, string[]>();
-  for (const s of input.salidas) {
+  for (const s of input.salidas.filter((x) => !x.preReinicio)) {
     if (s.reverted) continue;
     const key = s.idempotencyKey || (s.origen === "OA" && s.oaId && s.materialLineId ? `${s.oaId}|${s.materialLineId}|${s.oaVersion ?? ""}` : "");
     if (key) seenSal.set(key, [...(seenSal.get(key) ?? []), s.id]);
@@ -97,7 +97,7 @@ export function auditMeIntegridad(input: {
       }
     }
   }
-  for (const s of input.salidas) {
+  for (const s of input.salidas.filter((x) => !x.preReinicio)) {
     if (s.origen === "OA" && !s.reverted && (!s.materialId || !normalizeMeCodigo(s.codigo ?? ""))) add("CONSUMO_OA_SIN_MATERIAL", normalizeMeCodigo(s.codigo ?? ""), `Consumo de ${s.oaNumber ?? s.oaId} sin material vinculado.`, [s.id]);
   }
   for (const i of ingresos) {

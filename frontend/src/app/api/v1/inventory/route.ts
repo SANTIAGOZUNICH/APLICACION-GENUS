@@ -166,7 +166,7 @@ export async function POST(request: Request) {
     if (stockInicial > 0) {
       const mid = String((result as { id?: string } | null)?.id ?? "");
       const [row] = await getDb().select({ payload: invMeMaterials.payload }).from(invMeMaterials).where(eq(invMeMaterials.id, mid));
-      if (row) await patchMeSheetCells(actor, "me_inventario", [{ id: mid, field: "stockTotal", value: String(stockInicial), expectedVersion: (row.payload as { updatedAt: string }).updatedAt, expectedValue: "" }]);
+      if (row) await patchMeSheetCells(actor, "me_inventario", [{ id: mid, field: "stockTotal", value: String(stockInicial), expectedVersion: (row.payload as { updatedAt: string }).updatedAt }]);
     }
     if (body.resource === "me_ingresos" && body.action === "upsert") {
       // Alta o edición de un ingreso: se resuelve su pedido y se toma el snapshot de DIFERENCIA (best-effort, no deshace el ingreso).
