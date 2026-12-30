@@ -432,21 +432,12 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         const parsed = written === "" ? { ok: true as const, value: 0 } : validateMeSheetValue("me_inventario", op.c.field, written);
         /** ¿Lo que la persona veía en la celda corresponde a este stock? (BULTOS puede verse como «3 completos + 5 unidades»). */
         const sawStock = (n: number) => (parsed.ok ? Math.abs(Number(parsed.value ?? 0) * per - n) <= Math.max(1e-6, bultosCell ? per * 0.01 : 0) : written === formatMeBultosDisplay(n, per));
+        // Entre ajustes manuales gana el último guardado. Lo único que no se puede pisar sin verlo es un INGRESO o EGRESO
+        // que entró (o cambió) después del último ajuste de este código.
         if (!sawStock(stock)) {
-          // Excepción: escribir dos veces seguidas. Vale solo si el stock es exactamente el que dejó mi último ajuste (nada ajeno entró después)
-          // y lo que veía es el valor anterior de mi propia cadena de ajustes.
-          const mine = data.ajustes.filter((x) => x.module === "ME" && !x.preReinicio && data.materials.some((m) => m.id === x.entityId)).sort((x, y) => y.createdAt.localeCompare(x.createdAt));
-          let expectedNext = stock;
-          let ownChain = false;
-          for (const x of mine) {
-            if (x.actor !== actor.email || Math.abs(x.cantidadNueva - expectedNext) > 1e-6) break;
-            if (sawStock(x.cantidadAnterior)) {
-              ownChain = true;
-              break;
-            }
-            expectedNext = x.cantidadAnterior;
-          }
-          if (!ownChain) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
+          const lastAdjust = data.ajustes.filter((x) => x.module === "ME" && !x.preReinicio).reduce((m, x) => (x.createdAt > m ? x.createdAt : m), "");
+          const unseen = [...data.ingresos, ...data.salidas].some((r) => !r.preReinicio && normalizeMeCodigo(r.codigo) === oldCodigo && (r.updatedAt || r.createdAt) > lastAdjust);
+          if (unseen) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
         }
       }
       if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);

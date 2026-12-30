@@ -180,15 +180,22 @@ try {
   check("Ninguna operación simultánea termina en error 500 (sin interbloqueos)", ops.every((o) => o.status() < 500) && ops.every((o) => [200, 409, 422].includes(o.status())), ops.map((o) => o.status()).join(","));
   const rowsC = Number((await q("select count(*)::int n from inv_me_materials where payload->>'codigo' = 'ZZED-001' and coalesce((payload->>'archived')::boolean,false)=false"))[0].n);
   check("Sin duplicar el material tras la concurrencia", rowsC === 1);
-  const dis = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "1000", c.ver, String(base));
-  check("Escribir el stock final deseado nunca da un conflicto falso (gana el último guardado; la diferencia queda en el ajuste)", dis.ok() && (await stockDb("ZZED-001")) === 1000, String(dis.status()));
+  // Un ingreso que la pantalla todavía no mostraba no se pisa en silencio; con el número actual a la vista, gana lo que se escribe.
+  await post(dg.page, "me_ingresos", "upsert", { id: crypto.randomUUID(), fecha: "2026-11-08", proveedor: "Prov", cliente: CLI, remitoNro: "ZED-R3", codigo: "ZZED-001", descripcionInsumo: "Envase 30 ml", bultos: 1, cantidad: 70 });
+  const antes = await stockDb("ZZED-001");
+  const viejo = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "1000", c.ver, String(antes - 70));
+  check("Escribir sobre un número anterior a un ingreso nuevo no lo borra (409, stock intacto)", viejo.status() === 409 && (await stockDb("ZZED-001")) === antes, String(viejo.status()));
+  const dis = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "1000", c.ver, String(antes));
+  check("Con el número actual a la vista se guarda el stock final escrito", dis.ok() && (await stockDb("ZZED-001")) === 1000, String(dis.status()));
+  const otra = await adjust(dep.page, (await cur("ZZED-001")).id, "stockTotal", "900", c.ver, String(antes));
+  check("Escribir dos veces seguidas no da un conflicto falso (entre ajustes gana el último)", otra.ok() && (await stockDb("ZZED-001")) === 900, String(otra.status()));
 
   // 8) Ubicaciones directas en Inventario: crear, mover, y borrar fila conserva movimientos
   const id2 = crypto.randomUUID();
   await post(dep.page, "me_stock", "create", { id: id2, codigo: "ZZED-LOC", descripcion: "Tapa", cliente: CLI, ubicacion: "C03", stockInicial: 300 });
   check("Material nuevo con C03 aparece en C03 del mapa (300)", await waitFor(async () => (await mapAt(dep.page, "C03"))?.items?.some((i) => i.codigo === "ZZED-LOC" && Number(i.quantity) === 300)));
   c = await cur("ZZED-LOC");
-  await adjust(dep.page, c.id, "ubicacion", "C04", c.ver);
+  await adjust(dep.page, c.id, "ubicacion", "C04", c.ver, "C03"); // la pantalla informa lo que se veía en la celda
   check("Cambiar la ubicación a C04 lo mueve sin duplicar", await waitFor(async () => !(await mapAt(dep.page, "C03"))?.items?.some((i) => i.codigo === "ZZED-LOC") && (await mapAt(dep.page, "C04"))?.items?.some((i) => i.codigo === "ZZED-LOC" && Number(i.quantity) === 300)));
   const delRes = await dep.page.request.post("/api/v1/inventory", { data: { resource: "me_stock", action: "delete", id: id2, reason: "prueba" } });
   const ajAfter = await ajustes("ZZED-LOC");

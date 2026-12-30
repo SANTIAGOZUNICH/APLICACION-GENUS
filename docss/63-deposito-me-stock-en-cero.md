@@ -5,7 +5,7 @@
 1. **Filas en blanco marcadas por el reinicio (#320).** El reinicio marcó `preReinicio` en **todos** los registros, también en las filas vacías del final de la planilla. Lo que se escribe después en ellas crea el material, pero el cálculo de stock las ignora: aparece en 0.
 2. **Cantidad sin bultos.** En Ingresos ME el total era `bultos × cantidad`; sin «Bultos» quedaba vacío y sumaba 0.
 
-Además, dos defectos relacionados: editar un ingreso o egreso histórico desde el formulario podía quitarle la marca y volver a sumarlo; y un ajuste manual escrito sobre un número viejo pisaba en silencio un ingreso que hubiera entrado mientras tanto.
+Además, dos defectos relacionados: editar un ingreso o egreso histórico desde el formulario podía quitarle la marca y volver a sumarlo; y un ajuste manual escrito sobre un número viejo pisaba en silencio un ingreso que hubiera entrado mientras tanto (ahora se avisa solo en ese caso; entre ajustes manuales sigue ganando el último).
 
 ## Diagnóstico de producción (solo lectura, 30/12/2026 ≈12:30 UTC)
 
