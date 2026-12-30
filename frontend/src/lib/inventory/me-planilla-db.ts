@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAjustes, invAudit, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { formatMeBultosDisplay, multiplyTotal } from "./calcs";
+import { formatMeBultosDisplay, meIngresoTotal, meRowSinMovimiento, multiplyTotal } from "./calcs";
 import { InventoryForbiddenError, InventoryNotFoundError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { normalizeMeCodigo } from "./me-codigo";
 import {
@@ -229,7 +229,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       delete patch.total;
       const bultos = "bultos" in patch ? (patch.bultos as number | null) : ((rows.get(id)!.bultos as number | null | undefined) ?? null);
       patch.cantidad = total == null ? null : bultos && bultos > 0 ? Math.round((total / bultos) * 1e6) / 1e6 : total;
-      // Un ingreso sin bultos no suma (TOTAL = bultos × cantidad): al escribir el total se toma como 1 bulto.
+      // Total escrito a mano en un ingreso sin bultos: se toma como 1 bulto.
       if (resource === "me_ingresos" && total != null && !(bultos && bultos > 0)) patch.bultos = 1;
     }
     // Armar cada fila nueva y validar reglas de negocio (anti doble descuento, duplicados).
@@ -245,7 +245,9 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (resource !== "me_inventario") {
         const bultos = next.bultos as number | null;
         const cantidad = next.cantidad as number | null;
-        next.total = resource === "me_ingresos" ? multiplyTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
+        next.total = resource === "me_ingresos" ? meIngresoTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
+        // Una fila en blanco que el reinicio marcó como historial y recién ahora se completa: es un movimiento nuevo.
+        if (meRowSinMovimiento(before as Record<string, unknown>)) delete next.preReinicio;
       }
       if (resource === "me_salidas") {
         if ("motivoSalida" in patch && !("descuentaStock" in patch)) {
@@ -405,8 +407,20 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         if (!(per > 0)) return fail("INVALID", "Para escribir bultos completá antes «Cant. por bulto» del material (o escribí la CANTIDAD TOTAL).");
         target = Math.round(target * per * 1e6) / 1e6;
       }
-      // El valor escrito es el stock FINAL deseado: gana el último guardado (la diferencia contra el stock real de ese instante queda en el ajuste auditado). Sin falsos conflictos al escribir seguido.
+      // El valor escrito es el stock FINAL deseado y la diferencia contra el stock real queda en el ajuste auditado.
       if (Math.abs(target - stock) < 1e-9) continue; // ya es ese valor: nada que ajustar
+      // …salvo que se haya escrito sobre un número VIEJO y el cambio venga de un ingreso/egreso ajeno: pisarlo lo borraría en silencio.
+      // (Si lo último fue un ajuste de la misma persona —escribir dos veces seguidas— gana el último guardado.)
+      if (op.c.expectedValue !== undefined) {
+        const seen = op.c.expectedValue.trim() === "" ? { ok: true as const, value: 0 } : validateMeSheetValue("me_inventario", op.c.field, op.c.expectedValue);
+        const per = op.c.field === "bultosStock" ? Number(mat.cantidadPorBulto) : 1;
+        if (seen.ok && Math.abs(Number(seen.value ?? 0) * per - stock) > Math.max(1e-6, op.c.field === "bultosStock" ? per * 0.01 : 0)) {
+          const last = buildMeMovements(oldCodigo, { ...data, materialIds: stockOf(oldCodigo, data).materialIds }).filter((m) => !m.anulado).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+          if (!(last?.tipo === "AJUSTE" && last.usuario === actor.email)) {
+            return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
+          }
+        }
+      }
       if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);
       await adjustInTx(tx, actor, { materialId: mat.id, newStock: target, motivo: reasons.get(mat.id) ?? ME_SHEET_AUTO_ADJUST_REASON, tipo: "CORRECCION_ERROR_REGISTRO", stockNow: stock, material: mat });
       const at = items.findIndex((x) => x.id === mat.id);
