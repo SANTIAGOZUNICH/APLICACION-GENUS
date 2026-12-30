@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import { invAjustes, invAudit, invMeIngresos, invMeMaterials, invMeSalidas } from "@/lib/db/schema";
-import { formatMeBultosDisplay, multiplyTotal } from "./calcs";
+import { formatMeBultosDisplay, meIngresoTotal, meRowSinMovimiento, multiplyTotal } from "./calcs";
 import { InventoryForbiddenError, InventoryNotFoundError, InventoryValidationError, type InventoryActor } from "./inventory-service";
 import { normalizeMeCodigo } from "./me-codigo";
 import {
@@ -44,6 +44,7 @@ import { buildMeMovements, computeMeStock, type MeMovement } from "./me-stock-ca
 import type { StockAjuste } from "./memory-repo";
 import { canReadInventory, canWriteInventory } from "./rbac";
 import { reprocessIngreso } from "./me-producto-link";
+import { alReinicio } from "./me-reparacion";
 import { assertNoNewNegatives, MeNegativeStockError } from "./me-stock-guard";
 import type { InventoryAudit, MeIngresoRow, MeInventarioViewRow, MeMaterial, MeSalidaRow } from "./types";
 
@@ -80,6 +81,16 @@ function assertWrite(actor: InventoryActor, module: Parameters<typeof canWriteIn
 function assertRead(actor: InventoryActor, module: Parameters<typeof canReadInventory>[1]) {
   if (actor.isSuperadmin) return;
   if (!canReadInventory(actor.sector, module)) throw new InventoryForbiddenError(`Sector ${actor.sector} no puede ver ${module}.`);
+}
+
+/** Ediciones de un registro posteriores al reinicio, en orden. */
+async function auditoriaDesdeReinicio(tx: Tx, entityId: string): Promise<InventoryAudit[]> {
+  const rows = await tx
+    .select({ payload: invAudit.payload })
+    .from(invAudit)
+    .where(sql`${invAudit.payload}->>'entityId' = ${entityId} and ${invAudit.createdAt} > coalesce((select created_at from inv_me_reinicios order by created_at limit 1), 'infinity'::timestamptz)`)
+    .orderBy(invAudit.createdAt);
+  return rows.map((r) => r.payload as InventoryAudit);
 }
 
 /** Candado transaccional por código: todo lo que cambia el stock de un código se serializa. */
@@ -229,7 +240,7 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       delete patch.total;
       const bultos = "bultos" in patch ? (patch.bultos as number | null) : ((rows.get(id)!.bultos as number | null | undefined) ?? null);
       patch.cantidad = total == null ? null : bultos && bultos > 0 ? Math.round((total / bultos) * 1e6) / 1e6 : total;
-      // Un ingreso sin bultos no suma (TOTAL = bultos × cantidad): al escribir el total se toma como 1 bulto.
+      // Total escrito a mano en un ingreso sin bultos: se toma como 1 bulto.
       if (resource === "me_ingresos" && total != null && !(bultos && bultos > 0)) patch.bultos = 1;
     }
     // Armar cada fila nueva y validar reglas de negocio (anti doble descuento, duplicados).
@@ -245,7 +256,12 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
       if (resource !== "me_inventario") {
         const bultos = next.bultos as number | null;
         const cantidad = next.cantidad as number | null;
-        next.total = resource === "me_ingresos" ? multiplyTotal(bultos, cantidad) : (multiplyTotal(bultos, cantidad) ?? cantidad ?? null);
+        if (resource === "me_salidas") next.total = multiplyTotal(bultos, cantidad) ?? cantidad ?? null;
+        // Ingreso: el total solo se recalcula si cambian las cantidades (o recién se le pone código). Editar otra celda de un registro
+        // viejo sin total no suma stock por sí solo: eso pasa por el diagnóstico y la recuperación autorizada.
+        else if ("bultos" in patch || "cantidad" in patch || ("codigo" in patch && !String(before.codigo ?? "").trim())) next.total = meIngresoTotal(bultos, cantidad);
+        // Cantidad escrita en una fila que al reinicio no la tenía (en blanco o a medio completar): es un movimiento nuevo.
+        if (before.preReinicio && meRowSinMovimiento(alReinicio(before, await auditoriaDesdeReinicio(tx, id)))) delete next.preReinicio;
       }
       if (resource === "me_salidas") {
         if ("motivoSalida" in patch && !("descuentaStock" in patch)) {
@@ -405,8 +421,25 @@ async function patchMeSheetCellsImpl(actor: InventoryActor, resource: MeSheetRes
         if (!(per > 0)) return fail("INVALID", "Para escribir bultos completá antes «Cant. por bulto» del material (o escribí la CANTIDAD TOTAL).");
         target = Math.round(target * per * 1e6) / 1e6;
       }
-      // El valor escrito es el stock FINAL deseado: gana el último guardado (la diferencia contra el stock real de ese instante queda en el ajuste auditado). Sin falsos conflictos al escribir seguido.
+      // El valor escrito es el stock FINAL deseado y la diferencia contra el stock real queda en el ajuste auditado.
       if (Math.abs(target - stock) < 1e-9) continue; // ya es ese valor: nada que ajustar
+      // …salvo que se haya escrito sobre un número VIEJO y el cambio venga de un ingreso/egreso ajeno: pisarlo lo borraría en silencio.
+      // (Si lo último fue un ajuste de la misma persona —escribir dos veces seguidas— gana el último guardado.)
+      if (op.c.expectedValue !== undefined) {
+        const bultosCell = op.c.field === "bultosStock";
+        const per = bultosCell ? Number(mat.cantidadPorBulto) : 1;
+        const written = op.c.expectedValue.trim();
+        const parsed = written === "" ? { ok: true as const, value: 0 } : validateMeSheetValue("me_inventario", op.c.field, written);
+        /** ¿Lo que la persona veía en la celda corresponde a este stock? (BULTOS puede verse como «3 completos + 5 unidades»). */
+        const sawStock = (n: number) => (parsed.ok ? Math.abs(Number(parsed.value ?? 0) * per - n) <= Math.max(1e-6, bultosCell ? per * 0.01 : 0) : written === formatMeBultosDisplay(n, per));
+        // Entre ajustes manuales gana el último guardado. Lo único que no se puede pisar sin verlo es un INGRESO o EGRESO
+        // que entró (o cambió) después del último ajuste de este código.
+        if (!sawStock(stock)) {
+          const lastAdjust = data.ajustes.filter((x) => x.module === "ME" && !x.preReinicio).reduce((m, x) => (x.createdAt > m ? x.createdAt : m), "");
+          const unseen = [...data.ingresos, ...data.salidas].some((r) => !r.preReinicio && normalizeMeCodigo(r.codigo) === oldCodigo && (r.updatedAt || r.createdAt) > lastAdjust);
+          if (unseen) return fail("CONFLICT", `El stock de ${oldCodigo} cambió mientras editabas (ahora ${stock.toLocaleString("es-AR")}): no se pisó nada. Revisá el número y volvé a escribirlo.`);
+        }
+      }
       if (target < 0) return fail("INVALID", `El stock no puede quedar negativo (${oldCodigo}: se pidió ${target.toLocaleString("es-AR")}).`);
       await adjustInTx(tx, actor, { materialId: mat.id, newStock: target, motivo: reasons.get(mat.id) ?? ME_SHEET_AUTO_ADJUST_REASON, tipo: "CORRECCION_ERROR_REGISTRO", stockNow: stock, material: mat });
       const at = items.findIndex((x) => x.id === mat.id);

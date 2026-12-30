@@ -20,7 +20,7 @@ import { ExcelPasteDialog } from "@/features/os/operational/components/excel-pas
 import { OperationalTable, type OperationalTableColumn } from "@/features/os/operational/components/operational-ui";
 import {
 } from "../components/list-selection-mode";
-import { displayCell, multiplyTotal, parseOptionalNumber } from "@/lib/inventory/calcs";
+import { displayCell, meIngresoTotal, parseOptionalNumber } from "@/lib/inventory/calcs";
 import { ME_INGRESO_COLUMNS, type MeIngresoRow } from "@/lib/inventory/types";
 import { canWriteInventory } from "@/lib/inventory/rbac";
 import { MeDiferenciaCell, MePedidoPicker, ingresoDifClass, ingresoDifText, ingresoPrevisto, previstoText, useIngresoDiferencias } from "@/features/os/operational/components/me-diferencia-cell";
@@ -453,7 +453,7 @@ export function MeIngresosView() {
   }
 
   const liveTotal = form
-    ? multiplyTotal(parseOptionalNumber(form.bultos), parseOptionalNumber(form.cantidad))
+    ? meIngresoTotal(parseOptionalNumber(form.bultos), parseOptionalNumber(form.cantidad))
     : null;
 
   return (

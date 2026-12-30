@@ -38,3 +38,4 @@ parciales-circuito
 remito-entrega-cliente
 parciales-cajas-remitos
 segundo-parcial
+me-ingreso-en-cero

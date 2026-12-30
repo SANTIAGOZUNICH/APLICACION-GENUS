@@ -12,6 +12,25 @@ export function multiplyTotal(
 }
 
 /**
+ * TOTAL de un INGRESO ME — una sola regla para planilla, formulario, Excel e importación:
+ * sin cantidad no hay total (incompleto); sin bultos, la CANTIDAD es el total; con bultos, bultos × cantidad.
+ */
+export function meIngresoTotal(bultos: number | null | undefined, cantidad: number | null | undefined): number | null {
+  if (cantidad == null) return null;
+  return multiplyTotal(bultos ?? 1, cantidad);
+}
+
+/**
+ * Fila que NUNCA pudo mover stock (sin cantidad). El reinicio marcó como historial también las filas en blanco o a medio
+ * completar de las planillas: la cantidad que se escribe después en ellas es un movimiento NUEVO, no historial.
+ * Para un registro marcado, se evalúa su estado AL REINICIO (`alReinicio`), nunca el actual: vaciarlo no lo convierte en nuevo.
+ */
+export function meRowSinMovimiento(row: { cantidad?: unknown; total?: unknown }): boolean {
+  const vacio = (v: unknown) => v == null || String(v).trim() === "" || Number(v) === 0;
+  return vacio(row.cantidad) && vacio(row.total);
+}
+
+/**
  * Presentación de bultos a partir de stock total y cantidad por bulto.
  * No inventa conversión si falta cantidadPorBulto.
  */
