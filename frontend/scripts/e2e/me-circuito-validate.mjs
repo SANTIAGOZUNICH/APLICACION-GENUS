@@ -183,6 +183,22 @@ try {
   const listo = await waitFor(async () => (await stockDb("ZZED-ROTO")) === 1680);
   await open(dep, "Inventario ME");
   check("Tras confirmar, PostgreSQL y la pantalla de Depósito muestran 1.680", listo && (await waitFor(async () => (await seen(dep.page, "ZZED-ROTO")) === "1680")), `db=${await stockDb("ZZED-ROTO")}`);
+
+  // Cantidades con y sin bultos, completando las columnas en CUALQUIER orden (6 órdenes con bultos, 2 sin bultos), escritas en las celdas.
+  const C = { c: ["código", null], b: ["bultos", "4"], q: ["cantidad", "250"] };
+  const orders = ["cbq", "cqb", "bcq", "bqc", "qcb", "qbc", "cq", "qc"];
+  await open(dep, "Ingresos ME");
+  for (const [i, order] of orders.entries()) {
+    for (const k of order) await type(dep.page, 4 + i, C[k][0], k === "c" ? `ZZED-ORD${i}` : C[k][1]);
+  }
+  for (const [i, order] of orders.entries()) {
+    const code = `ZZED-ORD${i}`;
+    const expected = order.includes("b") ? 1000 : 250;
+    await open(dg, "Inventario ME");
+    const ui = await waitFor(async () => (await seen(dg.page, code)) === String(expected));
+    const nombres = [...order].map((k) => C[k][0]).join(" → ");
+    check(`Orden ${nombres}: Inventario ME muestra ${expected}, un solo material`, ui && (await stockDb(code)) === expected && Number((await q("select count(*)::int n from inv_me_materials where payload->>'codigo' = $1", [code]))[0].n) === 1, `pantalla=${await seen(dg.page, code)} db=${await stockDb(code)}`);
+  }
 } catch (err) {
   check("sin errores inesperados", false, String(err?.stack ?? err).slice(0, 900));
 } finally {
