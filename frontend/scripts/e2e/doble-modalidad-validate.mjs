@@ -245,8 +245,12 @@ try {
   const [, , ] = await Promise.all([fillFrom(dep.page, cCode, "ZZD-CON-001", cQty, ["1000"]), ingresar(dg.page, "ZZD-CON-001", 50, 200, "C02"), sleep(10)]);
   await settle(dep.page);
   const fin = await (async () => { await sleep(3000); return ledger("ZZD-CON-001"); })();
-  check("Edición manual + ingreso simultáneos: el stock es 1.000 (ingreso antes) o 1.050 (ingreso después), nunca otro valor", fin === 1000 || fin === 1050, String(fin));
-  check("Sin colores de advertencia, sin 409 ni 5xx", (await warnCells(dep.page)).length === 0 && (await warnCells(dg.page)).length === 0 && bad.length === 0, bad.join(","));
+  // Regla del PR #329: un ajuste manual escrito sobre un número DESACTUALIZADO (entró un ingreso que la persona no vio) da CONFLICTO y no pisa el ingreso.
+  // Resultados válidos: el manual gana (1.000), entra después (1.050) o el manual es rechazado con un 409 explícito y el ingreso se conserva (828 + 50 = 878).
+  const manual409 = bad.filter((b) => /e2e-deposito@genus\.test 409/.test(b)).length;
+  const okFin = fin === 1000 || fin === 1050 || (fin === expected + 50 && manual409 === 1);
+  check("Edición manual + ingreso simultáneos: 1.000 (manual), 1.050 (ingreso después) o conflicto 409 explícito que conserva el ingreso (878); nunca otro valor ni un ingreso perdido", okFin, `stock=${fin} 409=${manual409}`);
+  check("Sin colores de advertencia ni 5xx; el único 409 admitido es el del ajuste manual desactualizado", (await warnCells(dep.page)).length === 0 && (await warnCells(dg.page)).length === 0 && bad.length === manual409 && manual409 <= 1, bad.join(","));
   check("Sin stocks negativos nuevos", Number((await q("select count(*)::int n from inv_me_materials where (payload->>'stockActual')::numeric < 0 and payload->>'codigo' like 'ZZD-%'"))[0].n) === 0);
 } catch (e) {
   check(`Excepción: ${String(e.message).slice(0, 300)}`, false);
