@@ -37,3 +37,4 @@ remito-consolidado
 parciales-circuito
 remito-entrega-cliente
 parciales-cajas-remitos
+segundo-parcial

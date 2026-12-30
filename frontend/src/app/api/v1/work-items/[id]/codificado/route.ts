@@ -147,6 +147,7 @@ async function handlePost(
           idempotencyKey,
           // Entrega parcial: unidades entregadas ahora (omitido = todo el saldo).
           partial: body.partial === true,
+          confirmProduced: body.confirmProduced === true,
           deliverQuantity:
             body.deliverQuantity != null && String(body.deliverQuantity).trim() !== ""
               ? Number(String(body.deliverQuantity).replace(",", "."))

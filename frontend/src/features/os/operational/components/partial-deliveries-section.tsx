@@ -39,6 +39,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
   const [loose, setLoose] = useState("");
   const [destination, setDestination] = useState<PartialDestination | null>(null);
   const [confirmMore, setConfirmMore] = useState(false);
+  const [regularize, setRegularize] = useState("");
   const [editing, setEditing] = useState<{ id: string; mode: "edit" | "cancel"; value: string } | null>(null);
   const [closing, setClosing] = useState<null | "close" | "shortfall">(null);
   const [reason, setReason] = useState<string | null>(null);
@@ -76,7 +77,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
 
   const register = () =>
     run(
-      () => partialsAction(who, id, { action: "register", quantity, destination: dest, packingGroups: groups.length ? groups : null, confirmProduced: confirmMore, idempotencyKey: key.current }),
+      () => partialsAction(who, id, { action: "register", quantity, destination: dest, packingGroups: groups.length ? groups : null, confirmProduced: confirmMore, regularizeReason: regularize.trim() || null, idempotencyKey: key.current }),
       () => {
         key.current = newKey();
         setTyped("");
@@ -84,6 +85,7 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
         setLoose("");
         setShowBoxes(false);
         setConfirmMore(false);
+        setRegularize("");
         setAdding(false);
       }
     );
@@ -148,6 +150,12 @@ export function PartialDeliveriesSection({ workItemId }: { workItemId: string })
               </p>
               {boxesProblem && <p className="text-[12px] text-amber-200">{boxesProblem}</p>}
             </div>
+          )}
+          {view.canRegularize && (/recibid|recibió/i.test(error ?? "") || regularize) && (
+            <label className="flex basis-full flex-wrap items-center gap-2 text-[13px]">
+              Regularizar recepción (queda auditado)
+              <input className={`${input} flex-1`} placeholder="Motivo de la diferencia" data-testid="partials-regularize" value={regularize} onChange={(e) => setRegularize(e.target.value)} />
+            </label>
           )}
           {view.received == null && (/realiz/i.test(error ?? "") || confirmMore) && (
             <label className="flex basis-full items-center gap-2 text-[13px]">

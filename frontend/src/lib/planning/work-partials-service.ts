@@ -65,6 +65,8 @@ export type WorkPartialsView = {
   canRegister: boolean;
   canClose: boolean;
   canReopen: boolean;
+  /** Producción/Dirección sobre un receptor: puede declarar una diferencia física de recepción. */
+  canRegularize: boolean;
   entries: PartialEntry[];
   /** Solo receptor: cada envío recibido de Envasado, con sus cajas. */
   incoming: Array<{ quantity: number; at: string; packingGroups: DeliveryPackingGroup[] }>;
@@ -172,6 +174,7 @@ function buildView(s: Loaded, changes: Changes, actor: PlanningActor): WorkParti
     canRegister: published && !s.closed && mine,
     canClose: published && !s.closed && mine && real > 0,
     canReopen: s.closed && !s.untracked && isAdmin(actorSector),
+    canRegularize: published && !s.closed && isAdmin(actorSector) && row.sector === "CODIFICADO" && (row.parentWorkItemId != null || (row.viaCodificado === true && row.packagingTotalUnits != null)),
     entries,
     incoming: s.incoming.map((t: Transfer) => ({ quantity: Number(t.quantity), at: t.deliveredAt.toISOString(), packingGroups: asGroups(t.packingGroups) })),
   };
@@ -201,7 +204,7 @@ export async function getWorkPartialsBatch(workItemIds: string[], actor: Plannin
 }
 
 export async function registerWorkPartial(
-  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean; packingGroups?: unknown },
+  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean; packingGroups?: unknown; regularizeReason?: string | null },
   actor: PlanningActor
 ): Promise<WorkPartialsView> {
   const id = norm(input.workItemId);
@@ -218,7 +221,7 @@ export async function registerWorkPartial(
   if (input.destination === "CODIFICADO") {
     await transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: input.idempotencyKey, confirmProduced: input.confirmProduced, packingGroups }, actor);
   } else if (s.row.sector === "CODIFICADO") {
-    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups }, actor);
+    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups, confirmProduced: input.confirmProduced, regularizeReason: input.regularizeReason }, actor);
   } else {
     await deliverWorkDurable(
       { workItemId: id, codigo: null, sourceSector: s.row.sector as SectorId, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: true, deliverQuantity: quantity, confirmProduced: input.confirmProduced, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups },

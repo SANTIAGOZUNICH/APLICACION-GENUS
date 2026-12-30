@@ -46,6 +46,7 @@ export async function postCodificadoHandoff(
     /** deliver — entrega parcial: unidades entregadas ahora (omitido = todo el saldo). */
     deliverQuantity?: number | null;
     partial?: boolean;
+    confirmProduced?: boolean;
     deliveryPackingGroups?: Array<{ cajas: number; unidadesPorCaja: number }> | null;
     remito?: string | null;
     receivedBy?: string | null;
