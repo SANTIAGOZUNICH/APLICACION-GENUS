@@ -290,6 +290,19 @@ async function waitDbHas(codes, ms = 60_000) {
 async function waitScreenHas(page, codes, ms = 40_000) {
   const end = Date.now() + ms; let scr = [];
   while (Date.now() < end) { scr = await screenCodes(page); if (codes.every((c) => scr.includes(c))) return { ok: true, scr }; await sleep(1500); }
+  if (process.env.DIAG_SCREEN) {
+    // ¿Faltan en el servidor, en el estado del cliente o solo en lo pintado por la hoja virtualizada?
+    const miss = codes.filter((c) => !scr.includes(c));
+    const server = await page.evaluate(async () => (await (await fetch("/api/v1/inventory?resource=me_ingresos&includeAnulado=true", { cache: "no-store" })).json()).data?.map((x) => x.codigo));
+    console.log("[diag] faltan en pantalla", JSON.stringify(miss), "· en el servidor:", JSON.stringify(miss.map((c) => server?.includes(c))), "· filas del servidor:", server?.length);
+    console.log("[diag] BD:", JSON.stringify(await q("select payload->>'codigo' c, load_seq::int s from inv_me_ingresos where payload->>'codigo' = any($1)", [miss])));
+    for (let k = 0; k < 3; k++) {
+      const dims = await page.evaluate((G) => { const c = document.querySelector(`${G} .dsg-container`); return { alto: c.scrollHeight, visible: c.clientHeight, pie: document.body.innerText.match(/\d+ filas?[^\n]*/)?.[0] ?? null }; }, GRID);
+      const again = await screenCodes(page);
+      console.log("[diag] reescaneo", k, again.length, "faltan", JSON.stringify(miss.filter((c) => !again.includes(c))), JSON.stringify(dims));
+      await sleep(10_000);
+    }
+  }
   return { ok: false, scr };
 }
 /** Valores de la fila `code` tal como se ven (código, fecha, cantidad, proveedor). */
