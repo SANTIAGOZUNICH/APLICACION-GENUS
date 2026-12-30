@@ -86,8 +86,9 @@ describe.skipIf(Boolean(PROBLEM))(`Entregas internas: más de lo pedido, editar 
 
   it("2) entregas parciales 1.000 + 800 + 250 = 2.050: las tres se aceptan y el trabajo se finaliza explícitamente", async () => {
     const id = await newWork("ENVASADO_PREMIUM", "2000", "2050");
-    expect(await deliver(premium, id, 1000)).toMatchObject({ complete: false, pending: 1000 });
-    expect(await deliver(premium, id, 800)).toMatchObject({ complete: false, pending: 200 });
+    // «pending» = realizado (2.050) todavía sin entregar, no contra lo pedido.
+    expect(await deliver(premium, id, 1000)).toMatchObject({ complete: false, pending: 1050 });
+    expect(await deliver(premium, id, 800)).toMatchObject({ complete: false, pending: 250 });
     expect(await deliver(premium, id, 250)).toMatchObject({ complete: false, delivered: 2050, pending: 0 });
     await close(id);
     expect((await lines(id)).map((l) => Number(l.quantity))).toEqual([1000, 800, 250]);

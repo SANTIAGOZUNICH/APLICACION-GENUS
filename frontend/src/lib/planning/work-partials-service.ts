@@ -204,9 +204,10 @@ export async function getWorkPartialsBatch(workItemIds: string[], actor: Plannin
 }
 
 export async function registerWorkPartial(
-  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean; packingGroups?: unknown; regularizeReason?: string | null },
+  input: { workItemId: string; quantity: number; destination: PartialDestination; idempotencyKey: string; confirmProduced?: boolean; packingGroups?: unknown; regularizeReason?: string | null; observation?: string | null },
   actor: PlanningActor
 ): Promise<WorkPartialsView> {
+  const observation = String(input.observation ?? "").trim().slice(0, 500) || null;
   const id = norm(input.workItemId);
   const quantity = Number(input.quantity);
   if (!Number.isFinite(quantity) || quantity <= 0) throw new PlanningValidationError("La cantidad a entregar debe ser mayor que 0.");
@@ -219,12 +220,12 @@ export async function registerWorkPartial(
   const s = await load(getDb(), id);
   if (s.closed) throw new PlanningValidationError("El trabajo está finalizado: pedí a Producción que lo reabra para seguir entregando.");
   if (input.destination === "CODIFICADO") {
-    await transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: input.idempotencyKey, confirmProduced: input.confirmProduced, packingGroups }, actor);
+    await transferToCodificadoDurable({ workItemId: id, quantity, idempotencyKey: input.idempotencyKey, confirmProduced: input.confirmProduced, packingGroups, observation }, actor);
   } else if (s.row.sector === "CODIFICADO") {
-    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups, confirmProduced: input.confirmProduced, regularizeReason: input.regularizeReason }, actor);
+    await deliverFromCodificadoDurable({ workItemId: id, deliverQuantity: quantity, partial: true, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups, confirmProduced: input.confirmProduced, regularizeReason: input.regularizeReason, observation }, actor);
   } else {
     await deliverWorkDurable(
-      { workItemId: id, codigo: null, sourceSector: s.row.sector as SectorId, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: null, partial: true, deliverQuantity: quantity, confirmProduced: input.confirmProduced, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups },
+      { workItemId: id, codigo: null, sourceSector: s.row.sector as SectorId, plannedDeliveryDate: null, actualDeliveredAt: new Date().toISOString(), remito: null, receivedBy: null, observations: observation, partial: true, deliverQuantity: quantity, confirmProduced: input.confirmProduced, idempotencyKey: input.idempotencyKey, deliveryPackingGroups: packingGroups },
       { email: actor.email, sector: actor.sector, displayName: actor.displayName }
     );
   }

@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { addPartial, closeWorkApi, finishFromCard, partialsIn } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -92,16 +93,14 @@ try {
   await q("update work_items set finished_qty = '2050', version = version + 1 where id = $1", [ids.A]);
   await mp.reload();
   await card(mp, PRODUCTS.A).waitFor({ timeout: 120_000 });
-  await card(mp, PRODUCTS.A).getByRole("button", { name: "Entregar parcial" }).click();
-  const dlg = mp.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  await dlg.locator("[data-testid=deliver-quantity]").fill("2050");
-  await dlg.locator("[data-testid=deliver-observations]").fill("50 unidades de más");
-  await dlg.locator("[data-testid=confirm-deliver]").dblclick();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async () => console.log("DEBUG diálogo:", (await dlg.innerText()).replace(/\s+/g, " ").slice(-300)));
+  await addPartial(partialsIn(card(mp, PRODUCTS.A)), { qty: 2050, destination: "PRODUCCION", obs: "50 unidades de más" }, { dbl: true });
   check("1) pedido 2.000 → Envasado Masivo entrega 2.050 desde la pantalla (doble clic: una sola entrega)", await waitDb(async () => (await lines(ids.A)).length === 1) && Number((await lines(ids.A))[0].quantity) === 2050);
   let st = await wi(ids.A);
-  check("   el trabajo queda entregado, sin pendiente negativo, y la cantidad pedida sigue en 2.000", st.operational_status === "entregado" && String(st.planned_quantity) === "2000" && Number((await lines(ids.A))[0].pending_after) === 0, JSON.stringify(st));
+  check("   el parcial no finaliza el trabajo por sí solo", st.operational_status !== "entregado");
+  await finishFromCard(partialsIn(card(mp, PRODUCTS.A)));
+  await waitDb(async () => (await wi(ids.A)).operational_status === "entregado");
+  st = await wi(ids.A);
+  check("   al «Finalizar» queda entregado, sin pendiente negativo, y la cantidad pedida sigue en 2.000", st.operational_status === "entregado" && String(st.planned_quantity) === "2000" && Number((await lines(ids.A))[0].pending_after) === 0, JSON.stringify(st));
   check("3) la observación opcional «50 unidades de más» quedó en la entrega", (await lines(ids.A))[0].observations === "50 unidades de más");
 
   // Entregas parciales 1.000 + 800 + 250 (Premium) por la misma ruta de la pantalla
@@ -109,11 +108,12 @@ try {
   const r1 = await deliverApi(preApi, "ENVASADO_PREMIUM", ids.B, 1000);
   const r2 = await deliverApi(preApi, "ENVASADO_PREMIUM", ids.B, 800);
   const r3 = await deliverApi(preApi, "ENVASADO_PREMIUM", ids.B, 250);
-  check("2) entregas parciales 1.000 + 800 + 250 = 2.050: las tres se aceptan y se completa", [r1, r2, r3].every((r) => r.status() === 200) && (await lines(ids.B)).length === 3 && (await wi(ids.B)).operational_status === "entregado");
+  check("2) entregas parciales 1.000 + 800 + 250 = 2.050: las tres se aceptan sin finalizar el trabajo", [r1, r2, r3].every((r) => r.status() === 200) && (await lines(ids.B)).length === 3 && (await wi(ids.B)).operational_status !== "entregado");
+  check("   al finalizarlo explícitamente queda entregado", (await closeWorkApi(preApi, ids.B)).status() === 200 && (await wi(ids.B)).operational_status === "entregado");
 
   // Trabajo C: entrega de 2.000 (para editarla a 2.050 desde la pantalla)
   await q("update work_items set finished_qty = '2000' where id = $1", [ids.C]);
-  check("   (preparación) entrega de 2.000 en el trabajo C", (await deliverApi(masApi, "ENVASADO_MASIVO", ids.C, 2000)).status() === 200);
+  check("   (preparación) entrega de 2.000 en el trabajo C y trabajo finalizado", (await deliverApi(masApi, "ENVASADO_MASIVO", ids.C, 2000)).status() === 200 && (await closeWorkApi(masApi, ids.C)).status() === 200);
   // Trabajo D: dos entregas a Codificado 800 + 700 (movimiento interno)
   const t1 = await transferApi(masApi, ids.D, 800, 800);
   const t2 = await transferApi(masApi, ids.D, 700, 1500);
@@ -129,7 +129,8 @@ try {
   await search(mp, PRODUCTS.A);
   let rows = await rowsOf(mp);
   const rowA = rows.find((r) => r.product === PRODUCTS.A);
-  check("4) el informe muestra Cliente, Producto y «2.050 un.» como entrega normal", rowA && rowA.client === CLI && num(rowA.qty) === 2050 && rowA.obs.trim() === "50 unidades de más", JSON.stringify(rowA));
+  check("4) el informe muestra Cliente, Producto y «2.050 un.» como entrega normal", rowA && rowA.client === CLI && num(rowA.qty) === 2050, JSON.stringify(rowA));
+  check("4) el informe muestra la observación «50 unidades de más»", rowA?.obs?.trim() === "50 unidades de más", JSON.stringify(rowA?.obs));
   const headers = (await mp.locator("[data-testid=ei-table] thead th").allInnerTexts()).map((t) => t.trim().toLowerCase());
   check("   sin columnas ni textos de excedente / sobreproducción / unidades adicionales", !/exced|sobrepro|adicional/i.test(headers.join(" ") + (await mp.locator("[data-testid=ei-table]").innerText())), headers.join(" | "));
   await mp.screenshot({ path: `${OUT}/1-envasado-informe.png` });

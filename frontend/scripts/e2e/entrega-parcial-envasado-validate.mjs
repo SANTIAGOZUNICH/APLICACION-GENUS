@@ -1,10 +1,11 @@
 // E2E en Chromium real: ENTREGAS PARCIALES de Envasado Masivo y Premium → Producción. Base DESCARTABLE; login real.
-// Trabajo de 2.000 u.: «Entregar parcial» 1.000 → 600 → 400. El trabajo sigue pendiente en Envasado hasta completar; Producción ve cada entrega.
+// Trabajo de 2.000 u.: «ENTREGAS PARCIALES [+]» 1.000 → 600 → 400. El trabajo sigue abierto hasta «Finalizar»; Producción ve cada entrega.
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { addPartial, figure, fillPartial, finishFromCard, confirmPartial, openPartialForm, partialsIn, rejectedPartial } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -40,6 +41,7 @@ async function login(user, viewport = { width: 1400, height: 900 }) {
   return { ctx, page };
 }
 const card = (page, product) => page.locator("[data-testid=work-item-card]", { hasText: product }).first();
+const sec = (page, product) => partialsIn(card(page, product));
 
 try {
   await q("update work_items set deleted_at = now() where notes like $1 and deleted_at is null", [`${TAG}%`]);
@@ -67,33 +69,33 @@ try {
   const p = env.page;
   const prod = "ORIGINAL BLACK AFTER SHAVE EPAR";
   await card(p, prod).waitFor({ timeout: 120_000 });
-  check("la tarjeta del trabajo tiene el botón «Entregar parcial»", (await card(p, prod).getByRole("button", { name: "Entregar parcial" }).count()) === 1);
+  await sec(p, prod).waitFor({ timeout: 60_000 });
+  check("la tarjeta del trabajo tiene el único botón «ENTREGAS PARCIALES [+]» (sin el viejo «Entregar parcial»)", (await card(p, prod).locator("[data-testid=partials-add]").count()) === 1 && (await card(p, prod).getByRole("button", { name: /^Entregar parcial$/ }).count()) === 0);
 
   // Avance: 1.000 terminadas (como si el operario guardó su avance)
   await q("update work_items set finished_qty = '1000' where id = $1", [ids.masivo]);
   await p.reload();
   await card(p, prod).waitFor({ timeout: 120_000 });
-  await card(p, prod).getByRole("button", { name: "Entregar parcial" }).click();
-  const dlg = p.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  const txt = (await dlg.innerText()).replace(/\s+/g, " ");
-  check("ventana simple: cliente, producto, total, ya entregado, pendiente y «Cantidad a entregar ahora»", /CLIENTE EPAR SA/.test(txt) && /ORIGINAL BLACK AFTER SHAVE EPAR/.test(txt) && /Cantidad total del trabajo/.test(txt) && /2000/.test(txt) && /Ya entregado/.test(txt) && /Pendiente de entregar/.test(txt) && /Cantidad a entregar ahora/.test(txt));
-  check("no pide motivos, remito ni autorizaciones; tiene Cancelar y Confirmar entrega", (await dlg.locator("[data-testid=deliver-remito]").count()) === 0 && (await dlg.locator("[data-testid=deliver-boxes-toggle]").count()) === 1 && (await dlg.locator("textarea").count()) === 1 && /Cancelar/.test(txt) && /Confirmar entrega/.test(txt));
+  const s = sec(p, prod);
+  await openPartialForm(s);
+  const txt = (await card(p, prod).innerText()).replace(/\s+/g, " ");
+  check("tarjeta simple: cliente, producto, solicitada, producida, ya entregada, disponible, falta del pedido y «Cantidad a entregar»", /CLIENTE EPAR SA/.test(txt) && /ORIGINAL BLACK AFTER SHAVE EPAR/.test(txt) && (await figure(s, "requested")) === "2.000" && (await figure(s, "produced")) === "1.000" && (await figure(s, "delivered")) === "0" && (await figure(s, "available")) === "1.000" && (await figure(s, "pending")) === "1.000" && (await s.getByLabel("Cantidad a entregar").count()) === 1);
+  check("no pide motivos, remito ni autorizaciones; tiene cerrar (×) y Confirmar entrega", (await s.locator("[data-testid=partials-confirm-produced], [data-testid=partials-regularize], [data-testid=deliver-remito]").count()) === 0 && (await s.locator("[data-testid=partials-boxes-toggle]").count()) === 1 && (await s.locator("[data-testid=partials-add]").innerText()).trim() === "×" && (await s.locator("[data-testid=partials-confirm]").innerText()) === "Confirmar entrega");
+  check("el alta del parcial permite una observación opcional", (await s.locator("textarea").count()) === 1);
   await p.screenshot({ path: `${OUT}/1-dialogo-parcial.png` });
 
   // Validaciones en pantalla
-  await dlg.locator("[data-testid=deliver-quantity]").fill("1500");
-  await dlg.locator("[data-testid=confirm-deliver]").click();
-  const err1 = await dlg.locator("[data-testid=deliver-error]").innerText();
+  await fillPartial(s, { qty: 1500, destination: "PRODUCCION" });
+  const err1 = (await rejectedPartial(p, s)).text;
   check("entregar más de lo terminado se rechaza con mensaje claro y no registra nada", /realizadas/.test(err1) && (await lines(ids.masivo)).length === 0, `${err1} | finished_qty=${(await q("select finished_qty from work_items where id = $1", [ids.masivo]))[0].finished_qty} | líneas=${(await lines(ids.masivo)).length}`);
-  await dlg.locator("[data-testid=deliver-quantity]").fill("2500");
-  await dlg.locator("[data-testid=confirm-deliver]").click();
-  check("entregar más de lo realizado se rechaza", /realizadas/.test(await dlg.locator("[data-testid=deliver-error]").innerText()));
+  await fillPartial(s, { qty: 2500 });
+  const err2 = await rejectedPartial(p, s);
+  check("entregar más de lo realizado se rechaza", err2.status === 400 && /realizadas/.test(err2.text) && (await lines(ids.masivo)).length === 0);
+  check("superar lo realizado exige una confirmación explícita (casilla sin marcar)", (await s.locator("[data-testid=partials-confirm-produced]").count()) === 1 && !(await s.locator("[data-testid=partials-confirm-produced]").isChecked()));
 
   // 1.ª parcial: 1.000, con DOBLE CLIC
-  await dlg.locator("[data-testid=deliver-quantity]").fill("1000");
-  await dlg.locator("[data-testid=confirm-deliver]").dblclick();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async (e) => { console.log("DEBUG diálogo abierto:", (await dlg.innerText()).replace(/\s+/g, " ").slice(0, 500), "| líneas:", JSON.stringify(await lines(ids.masivo))); await p.screenshot({ path: `${OUT}/debug.png` }); throw e; });
+  await fillPartial(s, { qty: 1000 });
+  await confirmPartial(s, { dbl: true });
   check("1.ª entrega parcial de 1.000: se registra UNA vez (doble clic sin duplicar)", await waitDb(async () => (await lines(ids.masivo)).length === 1));
   let ls = await lines(ids.masivo);
   check("renglón PARCIAL de 1.000, acumulado 1.000, saldo 1.000, con usuario y sector", ls[0].kind === "PARCIAL" && Number(ls[0].quantity) === 1000 && Number(ls[0].cumulative_after) === 1000 && Number(ls[0].pending_after) === 1000 && ls[0].delivered_by_sector === "ENVASADO_MASIVO" && /Envasado/.test(ls[0].delivered_by));
@@ -127,19 +129,16 @@ try {
     await q("update work_items set finished_qty = $2 where id = $1", [ids.masivo, String(finished)]);
     await p.reload();
     await card(p, prod).waitFor({ timeout: 120_000 });
-    await card(p, prod).getByRole("button", { name: "Entregar parcial" }).click();
-    const d = p.locator("[data-testid=deliver-work-dialog]");
-    await d.waitFor({ timeout: 30_000 });
-    await d.locator("[data-testid=deliver-quantity]").fill(String(qty));
-    await d.locator("[data-testid=confirm-deliver]").click();
-    await d.waitFor({ state: "detached", timeout: 30_000 });
+    await addPartial(sec(p, prod), { qty, destination: "PRODUCCION" });
   };
   await deliverFromCard(600, 1600);
   ls = await lines(ids.masivo);
   check("2.ª entrega de 600: acumulado 1.600, saldo 400, el trabajo sigue pendiente", ls.length === 2 && Number(ls[1].cumulative_after) === 1600 && Number(ls[1].pending_after) === 400 && (await status(ids.masivo)).operational_status !== "entregado");
   await deliverFromCard(400, 2000);
   ls = await lines(ids.masivo);
-  check("3.ª entrega de 400: acumulado 2.000, saldo 0, renglón FINAL y trabajo ENTREGADO solo ahora", ls.length === 3 && ls[2].kind === "FINAL" && Number(ls[2].cumulative_after) === 2000 && (await status(ids.masivo)).operational_status === "entregado");
+  check("3.ª entrega de 400: acumulado 2.000, saldo 0, renglón PARCIAL y el trabajo NO se finaliza solo", ls.length === 3 && ls[2].kind === "PARCIAL" && Number(ls[2].cumulative_after) === 2000 && Number(ls[2].pending_after) === 0 && (await status(ids.masivo)).operational_status !== "entregado");
+  await finishFromCard(sec(p, prod));
+  check("«Finalizar trabajo» (explícito) deja el trabajo ENTREGADO solo ahora, sin renglones nuevos", (await waitDb(async () => (await status(ids.masivo)).operational_status === "entregado")) && (await lines(ids.masivo)).length === 3);
   check("las tres entregas quedaron como registros independientes (1.000 / 600 / 400)", JSON.stringify(ls.map((l) => Number(l.quantity))) === "[1000,600,400]");
 
   // Producción: historial con acumulado, saldo y usuario
@@ -150,7 +149,7 @@ try {
   const hist = pr.page.locator("[data-testid=detail-delivery-lines]");
   await hist.waitFor({ timeout: 30_000 });
   const ht = (await hist.innerText()).replace(/\s+/g, " ");
-  check("historial en Producción: 3 entregas con cantidad, acumulado, saldo, usuario y sector", /#1/.test(ht) && /acumulado 1000/.test(ht) && /saldo 1000/.test(ht) && /acumulado 1600/.test(ht) && /saldo 400/.test(ht) && /acumulado 2000/.test(ht) && /\(final\)/.test(ht) && /Envasado/.test(ht), ht.slice(0, 300));
+  check("historial en Producción: 3 entregas con cantidad, acumulado, saldo, usuario y sector", /#1/.test(ht) && /acumulado 1000/.test(ht) && /saldo 1000/.test(ht) && /acumulado 1600/.test(ht) && /saldo 400/.test(ht) && /acumulado 2000/.test(ht) && /saldo 0\b/.test(ht) && (ht.match(/\(parcial\)/g) ?? []).length === 3 && !/\(final\)/.test(ht) && /Envasado/.test(ht), ht.slice(0, 300));
   await pr.page.screenshot({ path: `${OUT}/4-historial-produccion.png` });
   await pr.ctx.close();
   await env.ctx.close();
@@ -162,12 +161,7 @@ try {
   await q("update work_items set finished_qty = '1000' where id = $1", [ids.premium]);
   await pre.page.reload();
   await card(pre.page, prodP).waitFor({ timeout: 120_000 });
-  await card(pre.page, prodP).getByRole("button", { name: "Entregar parcial" }).click();
-  const dp = pre.page.locator("[data-testid=deliver-work-dialog]");
-  await dp.waitFor({ timeout: 30_000 });
-  await dp.locator("[data-testid=deliver-quantity]").fill("1000");
-  await dp.locator("[data-testid=confirm-deliver]").click();
-  await dp.waitFor({ state: "detached", timeout: 30_000 });
+  await addPartial(sec(pre.page, prodP), { qty: 1000, destination: "PRODUCCION" });
   const lp = await lines(ids.premium);
   check("Envasado Premium: entrega parcial de 1.000 registrada y el trabajo sigue pendiente", lp.length === 1 && lp[0].delivered_by_sector === "ENVASADO_PREMIUM" && (await status(ids.premium)).operational_status !== "entregado");
   await pre.page.screenshot({ path: `${OUT}/5-premium.png` });

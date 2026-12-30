@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { confirmPartial, fillPartial, partialsIn } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -41,26 +42,17 @@ async function login(user, viewport = { width: 1400, height: 900 }) {
 const card = (page, product) => page.locator("[data-testid=work-item-card]", { hasText: product }).first();
 
 const FOUR = [
-  { qty: 500, boxes: [[5, 100]], obs: "uno" },
-  { qty: 600, boxes: [[6, 100]], obs: "dos" },
-  { qty: 450, boxes: [[4, 100], [1, 50]], obs: "tres" },
-  { qty: 470, boxes: [[4, 100], [1, 70]], obs: "cuatro" },
+  { qty: 500, boxes: [[5, 100]] },
+  { qty: 600, boxes: [[6, 100]] },
+  { qty: 450, boxes: [[4, 100], [1, 50]] },
+  { qty: 470, boxes: [[4, 100], [1, 70]] },
 ];
 async function deliverBoxes(page, product, f) {
   await card(page, product).waitFor({ timeout: 120_000 });
-  await card(page, product).getByRole("button", { name: "Entregar parcial" }).click();
-  const dlg = page.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  await dlg.locator("[data-testid=deliver-quantity]").fill(String(f.qty));
-  await dlg.locator("[data-testid=deliver-observations]").fill(f.obs).catch(() => undefined);
-  if ((await dlg.locator("[data-testid=deliver-box-cajas-0]").count()) === 0) await dlg.locator("[data-testid=deliver-boxes-toggle]").click();
-  for (let i = 0; i < f.boxes.length; i++) {
-    if ((await dlg.locator(`[data-testid=deliver-box-cajas-${i}]`).count()) === 0) await dlg.locator("[data-testid=deliver-box-add-slot]").click();
-    await dlg.locator(`[data-testid=deliver-box-cajas-${i}]`).fill(String(f.boxes[i][0]));
-    await dlg.locator(`[data-testid=deliver-box-upc-${i}]`).fill(String(f.boxes[i][1]));
-  }
-  await dlg.locator("[data-testid=confirm-deliver]").click();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async () => console.log("DEBUG dlg:", (await dlg.locator("[data-testid=deliver-error]").innerText().catch(() => "?"))));
+  const s = partialsIn(card(page, product));
+  await fillPartial(s, { boxes: f.boxes, destination: "PRODUCCION" });
+  check(`las cajas calculan solas la cantidad (${f.qty})`, (await s.locator("[data-testid=partials-quantity]").inputValue()) === String(f.qty));
+  await confirmPartial(s);
 }
 
 try {

@@ -568,13 +568,19 @@ export async function recordDeliveryInTx(tx: Tx, params: RecordDeliveryParams): 
     if (resolved && resolved.source === "TRABAJO") linePacking = resolved.groups;
   }
   if (stepQuantity != null) {
+    // Número del parcial: el último usado en el trabajo (incluidos los anulados) + 1. Contar solo los vigentes repetía números tras anular.
+    const [last] = await tx
+      .select({ n: sql<number>`coalesce(max(${workItemDeliveryLines.sequence}), 0)` })
+      .from(workItemDeliveryLines)
+      .where(eq(workItemDeliveryLines.workItemId, params.workItemId));
+    const nextSequence = Number(last?.n ?? 0) + 1;
     const [insertedLine] = await tx
       .insert(workItemDeliveryLines)
       .values({
         workItemId: params.workItemId,
         deliveryId: delivery.id,
         idempotencyKey: key,
-        sequence: lineCount + 1,
+        sequence: nextSequence,
         quantity: stepQuantity,
         unit: canonical.unit,
         kind: complete ? "FINAL" : "PARCIAL",

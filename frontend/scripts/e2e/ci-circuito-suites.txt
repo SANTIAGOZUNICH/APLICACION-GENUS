@@ -39,3 +39,6 @@ remito-entrega-cliente
 parciales-cajas-remitos
 segundo-parcial
 me-ingreso-en-cero
+delivery-boxes
+internal-deliveries
+portal-notif-audit

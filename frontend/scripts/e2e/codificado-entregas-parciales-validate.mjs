@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { confirmPartial, figure, fillPartial, partialsIn } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -46,24 +47,13 @@ const nav = (page, label) => page.getByRole("button", { name: new RegExp(`^${lab
 const toListMode = async (pg) => { const t = pg.getByText("Ver como lista"); await pg.locator("[data-testid=os-table-mode-toggle]").first().waitFor({ timeout: 120_000 }).catch(() => undefined); if ((await t.count()) > 0) await t.first().click().catch(() => undefined); };
 const num = (t) => Number(String(t).replace(/[^\d,.-]/g, "").replace(/\./g, "").replace(",", "."));
 
-/** «Entregar parcial» desde el trabajo abierto en Codificado, con cajas (sin escribir la cantidad: el total sale de las cajas). */
+/** «ENTREGAS PARCIALES [+]» del trabajo abierto en Codificado, con cajas (sin escribir la cantidad: el total sale de las cajas). */
 async function partial(page, slots, { qty = null, obs = null } = {}) {
-  await page.locator("[data-testid=codificado-deliver-partial]").click();
-  const dlg = page.locator("[data-testid=deliver-work-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  if (slots.length) {
-    await dlg.locator("[data-testid=deliver-boxes-toggle]").click();
-    for (const [i, [cajas, upc]] of slots.entries()) {
-      await dlg.locator(`[data-testid=deliver-box-cajas-${i}]`).fill(String(cajas));
-      await dlg.locator(`[data-testid=deliver-box-upc-${i}]`).fill(String(upc));
-    }
-  }
-  if (qty != null) await dlg.locator("[data-testid=deliver-quantity]").fill(String(qty));
-  if (obs) await dlg.locator("[data-testid=deliver-observations]").fill(obs);
-  const totalText = slots.length ? (await dlg.locator("[data-testid=deliver-boxes-total]").innerText()).replace(/\s+/g, " ") : "";
-  const balance = (await dlg.locator("[data-testid=deliver-balance]").innerText()).replace(/\s+/g, " ");
-  await dlg.locator("[data-testid=confirm-deliver]").dblclick();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 }).catch(async () => console.log("DEBUG diálogo:", (await dlg.innerText()).replace(/\s+/g, " ").slice(-300)));
+  const s = partialsIn(page.getByRole("dialog"));
+  await fillPartial(s, { boxes: slots, qty, obs });
+  const totalText = slots.length ? (await s.locator("[data-testid=partials-boxes-total]").innerText()).replace(/\s+/g, " ") : "";
+  const balance = `recibidas ${await figure(s, "received")} · disponibles ${await figure(s, "available")}`;
+  await confirmPartial(s, { dbl: true });
   return { totalText, balance };
 }
 
@@ -98,20 +88,29 @@ try {
   await c.getByRole("button", { name: /Ver como lista/ }).click({ timeout: 60_000 }).catch(() => undefined);
   await c.getByText(/Recibidas 2050/).first().waitFor({ timeout: 120_000 }).catch(async (e) => { await c.screenshot({ path: `${OUT}/debug-codificado.png` }); console.log("DEBUG:", (await c.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 700)); throw e; });
   await c.getByRole("button", { name: /^Abrir/ }).first().click();
-  await c.locator("[data-testid=codificado-deliver-partial]").waitFor({ timeout: 30_000 });
-  check("0) el trabajo de Codificado ofrece «Entregar parcial» además de «Entregar» (igual que Envasado)", (await c.locator("[data-testid=codificado-deliver]").count()) === 1);
+  const dsec = partialsIn(c.getByRole("dialog"));
+  await dsec.locator("[data-testid=partials-add]").waitFor({ timeout: 30_000 });
+  check("0) el trabajo de Codificado ofrece «ENTREGAS PARCIALES [+]» además de «Entregar» (igual que Envasado)", (await dsec.locator("[data-testid=partials-add]").count()) === 1 && (await c.locator("[data-testid=codificado-deliver]").count()) === 1);
 
+  await dsec.locator("[data-testid=partials-add]").click();
+  check("   el alta del parcial permite una observación opcional", (await dsec.locator("[data-testid=partials-form] textarea").count()) === 1);
   const a = await partial(c, [[8, 100]], { obs: "primera tanda" });
-  check("1-2) 8 cajas × 100: el total se calcula solo (800 u.) y el diálogo muestra el saldo (recibidas 2.050)", /8 cajas · 800 u\./.test(a.totalText) && /2\.?050/.test(a.balance), `${a.totalText} | ${a.balance}`);
-  check("   se registra UNA entrega de 800 con 8 × 100, origen Codificado (el doble clic no duplica)", await waitDb(async () => (await lines(ids.child)).length === 1) && (await lines(ids.child))[0].quantity === 800 && (await lines(ids.child))[0].source_sector === "CODIFICADO" && JSON.stringify((await lines(ids.child))[0].packing_groups) === JSON.stringify([{ cajas: 8, unidadesPorCaja: 100 }]) && (await lines(ids.child))[0].observations === "primera tanda");
-  await c.locator("[data-testid=wd-list]").waitFor({ timeout: 30_000 });
+  check("1-2) 8 cajas × 100: el total se calcula solo (800 u.) y el diálogo muestra el saldo (recibidas 2.050)", /Total: 800 un\. · 8 × 100 · 8 cajas$/.test(a.totalText) && a.balance === "recibidas 2.050 · disponibles 2.050", `${a.totalText} | ${a.balance}`);
+  check("   se registra UNA entrega de 800 con 8 × 100, origen Codificado (el doble clic no duplica)", await waitDb(async () => (await lines(ids.child)).length === 1) && (await lines(ids.child))[0].quantity === 800 && (await lines(ids.child))[0].source_sector === "CODIFICADO" && JSON.stringify((await lines(ids.child))[0].packing_groups) === JSON.stringify([{ cajas: 8, unidadesPorCaja: 100 }]));
+  check("   la observación «primera tanda» quedó guardada en esa entrega", (await lines(ids.child))[0].observations === "primera tanda", String((await lines(ids.child))[0].observations));
+  check("   la lista «Entregas a Producción» del trabajo abierto muestra la entrega recién hecha sin reabrirlo", await c.locator("[data-testid=wd-row]").first().waitFor({ timeout: 30_000 }).then(() => true).catch(() => false));
   await partial(c, [[6, 100]]);
+  check("   y suma la segunda sin reabrir", await c.locator("[data-testid=wd-row]").nth(1).waitFor({ timeout: 15_000 }).then(() => true).catch(() => false));
+  // Se reabre el trabajo para verificar el resto sobre datos recién leídos.
+  await c.reload();
+  await c.getByRole("button", { name: /Ver como lista/ }).click({ timeout: 60_000 }).catch(() => undefined);
+  await c.getByRole("button", { name: /^Abrir/ }).first().click({ timeout: 120_000 });
   await c.locator("[data-testid=wd-row]").nth(1).waitFor({ timeout: 30_000 });
   const mid = (await c.locator("[data-testid=wd-total]").innerText()).replace(/\s+/g, " ");
   check("4) con el trabajo abierto, Codificado consulta sus entregas anteriores una por una y el total acumulado (1.400 u. en 14 cajas · 2 entregas)", (await c.locator("[data-testid=wd-row]").count()) === 2 && /1\.400 u\. en 14 cajas/.test(mid) && /2 entregas/.test(mid), mid);
   await c.screenshot({ path: `${OUT}/1-codificado-entregas.png` });
   const b3 = await partial(c, [[6, 100], [1, 50]]);
-  check("   cajas incompletas: 6 × 100 + 1 × 50 = 650 u. en 7 cajas", /7 cajas · 650 u\./.test(b3.totalText), b3.totalText);
+  check("   cajas incompletas: 6 × 100 + 1 × 50 = 650 u. en 7 cajas", /Total: 650 un\. · 6 × 100 \+ 1 × 50 · 7 cajas$/.test(b3.totalText), b3.totalText);
   const ls = await lines(ids.child);
   check("3) tres entregas independientes (800 + 600 + 650 = 2.050), cada una con su desglose", ls.length === 3 && ls.map((l) => l.quantity).join() === "800,600,650" && JSON.stringify(ls[2].packing_groups) === JSON.stringify([{ cajas: 6, unidadesPorCaja: 100 }, { cajas: 1, unidadesPorCaja: 50 }]));
   const done = (await q("select operational_status from work_items where id = $1", [ids.child]))[0].operational_status;

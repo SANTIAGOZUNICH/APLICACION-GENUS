@@ -1,10 +1,11 @@
 // E2E en Chromium real: ENTREGAS PARCIALES de Envasado → CODIFICADO. Base DESCARTABLE; logins reales.
-// Trabajo de 2.000 u.: «Entregar a Codificado» 800 → 700 → 500. Codificado recibe y trabaja de inmediato; Envasado sigue abierto.
+// Trabajo de 2.000 u.: «ENTREGAS PARCIALES [+]» → Codificado 800 → 700 → 500. Codificado recibe y trabaja de inmediato; Envasado sigue abierto hasta «Finalizar».
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { chromium, request as pwRequest } from "playwright";
 import { assertE2eEnvironment, assertMarkedDatabase } from "./e2e-safety.mjs";
 import { E2E_PASSWORD, E2E_USERS } from "./e2e-fixtures.mjs";
+import { addPartial, confirmPartial, figure, fillPartial, finishFromCard, openPartialForm, partialsIn, rejectedPartial } from "./partials-ui.mjs";
 
 const require = createRequire(import.meta.url);
 const { Pool, neonConfig } = require("@neondatabase/serverless");
@@ -40,6 +41,7 @@ async function login(user, viewport = { width: 1400, height: 1000 }) {
   return { ctx, page };
 }
 const card = (page, product) => page.locator("[data-testid=work-item-card]", { hasText: product }).first();
+const sec = (page, product) => partialsIn(card(page, product));
 const num = async (loc) => Number((await loc.innerText()).replace(/\./g, "").replace(",", ".").trim());
 const cleanup = async () => {
   await q("update work_items set deleted_at = now() where notes like $1 and deleted_at is null", [`${TAG}%`]).catch(() => undefined);
@@ -74,34 +76,37 @@ try {
   const env = await login(E2E_USERS.envasado);
   const p = env.page;
   await card(p, PROD).waitFor({ timeout: 120_000 });
+  const s = sec(p, PROD);
+  await s.locator("[data-testid=partials-add]").waitFor({ timeout: 30_000 });
+  check("el trabajo de Envasado tiene el botón «ENTREGAS PARCIALES [+]»", /Entregas parciales/i.test(await s.innerText()) && (await s.locator("[data-testid=partials-add]").count()) === 1);
+  await openPartialForm(s);
+  const ct = (await card(p, PROD).innerText()).replace(/\s+/g, " ");
+  check("la tarjeta muestra cliente, producto, solicitada, ya entregada y pendiente", ct.includes(CLI) && ct.includes(PROD) && (await figure(s, "requested")) === "2.000" && (await figure(s, "delivered")) === "0" && (await figure(s, "pending")) === "2.000");
   await card(p, PROD).getByRole("button", { name: /Ver \/ Registrar avance/ }).click();
-  const btn = p.locator("[data-testid=deliver-to-codificado-btn]");
-  await btn.waitFor({ timeout: 30_000 });
-  check("el trabajo de Envasado tiene el botón «Entregar a Codificado»", /Entregar a Codificado/.test(await btn.innerText()));
-  await btn.click();
-  const dlg = p.locator("[data-testid=deliver-to-codificado-dialog]");
-  await dlg.waitFor({ timeout: 30_000 });
-  await dlg.locator("[data-testid=dtc-assigned]").filter({ hasText: /2\.000/ }).waitFor({ timeout: 30_000 });
-  check("el diálogo muestra cliente, producto, lote, asignada, ya entregada y pendiente", (await dlg.locator("[data-testid=dtc-client]").innerText()) === CLI && (await dlg.locator("[data-testid=dtc-product]").innerText()) === PROD && /L-CTRF-01/.test(await dlg.locator("[data-testid=dtc-lote]").innerText()) && (await num(dlg.locator("[data-testid=dtc-assigned]"))) === 2000 && (await num(dlg.locator("[data-testid=dtc-transferred]"))) === 0 && (await num(dlg.locator("[data-testid=dtc-pending]"))) === 2000);
-  check("tiene el campo editable «Cantidad a entregar ahora»", (await dlg.locator("[data-testid=dtc-qty]").count()) === 1 && /Cantidad a entregar ahora/.test(await dlg.innerText()));
+  await p.getByRole("dialog").first().waitFor({ timeout: 30_000 });
+  const drawerText = await p.getByRole("dialog").first().innerText();
+  check("Envasado ve el lote del trabajo antes de entregar (tarjeta o detalle)", ct.includes("L-CTRF-01") || drawerText.includes("L-CTRF-01"));
+  await p.keyboard.press("Escape");
+  await openPartialForm(s);
+  await fillPartial(s, { destination: "CODIFICADO" });
+  check("tiene el campo editable «Cantidad a entregar»", (await s.getByLabel("Cantidad a entregar").count()) === 1 && (await s.getByLabel("Cantidad a entregar").isEditable()));
   await p.screenshot({ path: `${OUT}/1-dialogo.png` });
 
-  // No se puede entregar más de lo terminado: 900 con 800 terminadas
-  await dlg.locator("[data-testid=dtc-finished]").fill("800");
-  await dlg.locator("[data-testid=dtc-qty]").fill("900");
-  await dlg.locator("[data-testid=dtc-confirm]").click();
-  check("no deja entregar más de lo terminado (900 con 800 terminadas)", /Solo hay 800/.test(await dlg.locator("[data-testid=dtc-error]").innerText()) && (await transfers(ids.main)).length === 0);
-  await dlg.locator("[data-testid=dtc-qty]").fill("0");
-  await dlg.locator("[data-testid=dtc-confirm]").click();
-  check("no deja entregar una cantidad en cero", (await dlg.locator("[data-testid=dtc-error]").count()) === 1 && (await transfers(ids.main)).length === 0);
+  // No se puede entregar más de lo terminado sin confirmarlo: 900 con 800 terminadas
+  await q("update work_items set finished_qty = '800' where id = $1", [ids.main]);
+  await fillPartial(s, { qty: 900 });
+  const over = await rejectedPartial(p, s);
+  check("no deja entregar más de lo terminado (900 con 800 terminadas)", over.status === 400 && /Solo hay 800/.test(over.text) && (await transfers(ids.main)).length === 0, over.text);
+  await fillPartial(s, { qty: 0 });
+  const zero = await rejectedPartial(p, s);
+  check("no deja entregar una cantidad en cero", zero.status === 400 && /mayor que 0/.test(zero.text) && (await transfers(ids.main)).length === 0, zero.text);
 
   // 1ª entrega: 800 (doble clic: no duplica)
-  await dlg.locator("[data-testid=dtc-finished]").fill("800");
-  await dlg.locator("[data-testid=dtc-qty]").fill("800");
-  await dlg.locator("[data-testid=dtc-confirm]").dblclick();
-  await dlg.waitFor({ state: "detached", timeout: 30_000 });
+  await fillPartial(s, { qty: 800 });
+  await confirmPartial(s, { dbl: true });
   let t = await transfers(ids.main);
   check("entrega de 800: un solo movimiento (el doble clic no duplica), con lote y usuario", t.length === 1 && Number(t[0].quantity) === 800 && Number(t[0].cumulative) === 800 && Number(t[0].pending) === 1200 && t[0].lote === "L-CTRF-01" && t[0].origin_sector === "ENVASADO_MASIVO" && t[0].delivered_by === E2E_USERS.envasado.email, JSON.stringify(t));
+  await card(p, PROD).getByRole("button", { name: /Ver \/ Registrar avance/ }).click();
   const sum = p.locator("[data-testid=envasado-cod-summary]");
   await sum.waitFor({ timeout: 30_000 });
   await p.waitForFunction(() => /1\.200/.test(document.querySelector("[data-testid=env-pending]")?.textContent ?? ""), null, { timeout: 30_000 });
@@ -109,6 +114,7 @@ try {
   const w1 = (await q("select operational_status, sector, planned_quantity from work_items where id = $1", [ids.main]))[0];
   check("el trabajo de Envasado sigue pendiente en Envasado (no se completó ni se movió)", w1.sector === "ENVASADO_MASIVO" && w1.operational_status !== "completo" && w1.operational_status !== "entregado" && String(w1.planned_quantity) === "2000");
   await p.screenshot({ path: `${OUT}/2-envasado-800.png` });
+  await p.keyboard.press("Escape");
 
   // ================= CODIFICADO recibe =================
   const cod = await login(E2E_USERS.codificado);
@@ -119,9 +125,10 @@ try {
   const rr = (await c.locator("[data-testid=cod-receipt-row]").filter({ hasText: CLI }).first().innerText()).replace(/\s+/g, " ");
   check("la entrega aparece SOLA en la bandeja de Codificado (cliente, producto, lote, origen, cantidad, fecha y usuario)", rr.includes(CLI) && rr.includes(PROD) && rr.includes("L-CTRF-01") && /Envasado Masivo/.test(rr) && /800/.test(rr) && /\d{1,2}\/\d{1,2}\/\d{4}/.test(rr) && /E2E Envasado/.test(rr), rr);
   await c.getByRole("button", { name: /Ver como lista/ }).click({ timeout: 30_000 }).catch(() => undefined); // la grilla Excel no expone el texto de las celdas
-  const recib = c.getByText(/Recibidas 800 de 2000/).first();
+  const recib = c.getByText(/^Recibidas 800$/).first();
   await recib.waitFor({ timeout: 60_000 }).catch(async (e) => { await c.screenshot({ path: `${OUT}/debug-codificado.png` }); console.log("DEBUG codificado:", (await c.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 900)); throw e; });
-  check("en la lista de Codificado el trabajo figura como «Recibidas 800 de 2000» (un solo trabajo)", (await c.getByText(/Recibidas \d+ de/).count()) >= 1);
+  const codSec = partialsIn(c.locator("[data-testid=codificado-partial-cards] article").filter({ hasText: CLI }).filter({ hasText: PROD }));
+  check("en Codificado el trabajo figura como «Recibidas 800», con solicitada 2.000 y recibida 800 (un solo trabajo)", (await c.getByText(/^Recibidas \d+$/).count()) >= 1 && (await c.locator("[data-testid=codificado-partial-cards] article").filter({ hasText: CLI }).count()) === 1 && (await figure(codSec, "requested")) === "2.000" && (await figure(codSec, "received")) === "800");
   await c.getByRole("button", { name: /^Abrir/ }).first().click();
   const panel = c.locator("[data-testid=cod-received-panel]");
   await panel.waitFor({ timeout: 30_000 });
@@ -138,17 +145,12 @@ try {
 
   // 2ª y 3ª entrega desde la UI de Envasado
   const deliver = async (finished, qty, alreadyTransferred) => {
+    await q("update work_items set finished_qty = $2 where id = $1", [ids.main, String(finished)]);
     await p.keyboard.press("Escape").catch(() => undefined);
     await card(p, PROD).waitFor({ timeout: 60_000 });
-    await card(p, PROD).getByRole("button", { name: /Ver \/ Registrar avance/ }).click();
-    await p.locator("[data-testid=deliver-to-codificado-btn]").click();
-    const d = p.locator("[data-testid=deliver-to-codificado-dialog]");
-    await d.waitFor({ timeout: 30_000 });
-    await d.locator("[data-testid=dtc-transferred]").filter({ hasText: new RegExp(`^${String(alreadyTransferred).replace(/(\d)(?=(\d{3})+$)/g, "$1\\.")}$`) }).waitFor({ timeout: 30_000 });
-    await d.locator("[data-testid=dtc-finished]").fill(String(finished));
-    await d.locator("[data-testid=dtc-qty]").fill(String(qty));
-    await d.locator("[data-testid=dtc-confirm]").click();
-    await d.waitFor({ state: "detached", timeout: 30_000 });
+    const shown = String(alreadyTransferred).replace(/(\d)(?=(\d{3})+$)/g, "$1.");
+    await sec(p, PROD).locator("[data-testid=partials-delivered]", { hasText: shown }).waitFor({ timeout: 30_000 });
+    await addPartial(sec(p, PROD), { qty, destination: "CODIFICADO" });
   };
   await deliver(1500, 700, 800);
   t = await transfers(ids.main);
@@ -158,7 +160,10 @@ try {
   await deliver(2000, 500, 1500);
   t = await transfers(ids.main);
   check("entrega final de 500: total 2.000 en tres movimientos independientes", t.length === 3 && t.map((x) => Number(x.quantity)).join(",") === "800,700,500" && Number(t[2].cumulative) === 2000 && Number(t[2].pending) === 0);
-  check("recién ahora el trabajo de Envasado queda completo", (await q("select operational_status from work_items where id = $1", [ids.main]))[0].operational_status === "completo");
+  const st = async () => (await q("select operational_status from work_items where id = $1", [ids.main]))[0].operational_status;
+  check("entregar el total NO finaliza solo el trabajo de Envasado", !["completo", "entregado"].includes(await st()));
+  await finishFromCard(sec(p, PROD));
+  check("recién al «Finalizar» el trabajo de Envasado queda completo", await (async () => { for (let i = 0; i < 100; i++) { if ((await st()) === "completo") return true; await new Promise((r) => setTimeout(r, 300)); } return false; })());
   await c.waitForFunction(() => /^2\.000$/.test((document.querySelector("[data-testid=cod-received]")?.textContent ?? "").trim()), null, { timeout: 60_000 });
   check("Codificado ve recibidas 2.000 y 0 sin recibir", (await num(panel.locator("[data-testid=cod-not-received]"))) === 0);
 
@@ -166,7 +171,8 @@ try {
   await c.reload();
   await c.locator("[data-testid=cod-receipts]").waitFor({ timeout: 120_000 });
   check("después de recargar siguen las tres entregas en la bandeja de Codificado", (await c.locator("[data-testid=cod-receipt-row]").filter({ hasText: CLI }).count()) === 3);
-  await c.getByText(/Recibidas 2000 de 2000/).first().waitFor({ timeout: 60_000 });
+  await c.getByText(/^Recibidas 2000$/).first().waitFor({ timeout: 60_000 });
+  check("tras recargar: solicitada 2.000 y recibida 2.000", (await figure(codSec, "requested")) === "2.000" && (await figure(codSec, "received")) === "2.000");
   await c.getByRole("button", { name: /^Abrir/ }).first().click();
   await c.locator("[data-testid=cod-received-panel]").waitFor({ timeout: 30_000 });
   check("y el avance de Codificado (500 codificadas) se conservó", (await num(c.locator("[data-testid=cod-coded]"))) === 500);

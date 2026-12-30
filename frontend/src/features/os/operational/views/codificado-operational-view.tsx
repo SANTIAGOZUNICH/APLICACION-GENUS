@@ -592,7 +592,7 @@ export function CodificadoOperationalView() {
                   />
                 ) : null}
 
-                {isNativeWorkItemId(selected.id) && <div className="rounded-lg bg-[#10304a]"><PartialDeliveriesSection workItemId={selected.id} /></div>}
+                {isNativeWorkItemId(selected.id) && <div className="rounded-lg bg-[#10304a]"><PartialDeliveriesSection workItemId={selected.id} onChanged={() => setDeliveriesTick((t) => t + 1)} /></div>}
                 <WorkDeliveriesList workItemId={selected.id} tick={deliveriesTick} />
 
                 <PackagingQuantitiesBlock
