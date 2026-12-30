@@ -191,7 +191,7 @@ try {
   }
   // Usuario «atrapado» en lista (preferencia guardada) y lista sin resultados: vuelve a planilla con el selector.
   await dep.page.evaluate(() => localStorage.setItem("genus_os_table_mode:me-inventario", "list"));
-  await dep.page.reload(); await dep.page.getByTestId("os-table-mode-list-active").waitFor({ timeout: 120_000 });
+  await dep.page.goto("/mi-trabajo"); await nav(dep.page, "Inventario ME"); await dep.page.getByTestId("os-table-mode-list-active").waitFor({ timeout: 120_000 });
   check("Preferencia «lista» guardada: se ve la lista y el selector permanente", (await dep.page.getByTestId("os-table-mode-toggle").count()) === 1);
   await dep.page.getByPlaceholder("Buscar…").first().fill("zzzz-no-existe").catch(() => undefined);
   await sleep(600);
